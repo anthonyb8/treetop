@@ -1,14 +1,11 @@
 <script lang="ts">
-  import { waiting } from "../waiting.svelte";
   import { link, nav } from "../nav.svelte";
 
-  /** The screens treetop has, as Tab switches them in the terminal, what
-   *  waits on you in every workspace, and what the screen on show starts,
-   *  one tap away. */
-  let { tab }: { tab: "trees" | "waiting" | "issues" } = $props();
+  /** The screens treetop has, as Tab switches them in the terminal, and
+   *  what the screen on show starts, one tap away. */
+  let { tab }: { tab: "trees" | "issues" } = $props();
 
   let canAdd = $derived(tab !== "issues" || nav.canCreate);
-  let count = $derived(waiting.list?.entries.length ?? 0);
 </script>
 
 <nav aria-label="Screens">
@@ -17,13 +14,6 @@
       stroke-linecap="round" aria-hidden="true"><path d="M10 4h4M8 8h8M6 12h12M4 16h16M12 19.5v1.5" /></svg>
     <span>Trees</span>
     {#if nav.needs > 0}<span class="badge" aria-label="{nav.needs} waiting on you">{nav.needs}</span>{/if}
-  </a>
-  <a class="tab" class:on={tab === "waiting"} href="/waiting" onclick={link} aria-current={tab === "waiting" ? "page" : undefined}>
-    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
-      stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"
-      ><circle cx="12" cy="12" r="8.5" /><circle cx="12" cy="12" r="3" /></svg>
-    <span>Waiting</span>
-    {#if count > 0}<span class="badge" aria-label="{count} waiting in every workspace">{count}</span>{/if}
   </a>
   <a class="tab" class:on={tab === "issues"} href="/issues" onclick={link} aria-current={tab === "issues" ? "page" : undefined}>
     <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"

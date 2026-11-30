@@ -3,7 +3,6 @@
   import { fly } from "svelte/transition";
   import PortToast from "./components/PortToast.svelte";
   import TabBar from "./components/TabBar.svelte";
-  import { watchWaiting } from "./waiting.svelte";
   import { nav, parse } from "./nav.svelte";
   import Chat from "./screens/Chat.svelte";
   import Issue from "./screens/Issue.svelte";
@@ -12,7 +11,6 @@
   import NewAgent from "./screens/NewAgent.svelte";
   import Pool from "./screens/Pool.svelte";
   import Tree from "./screens/Tree.svelte";
-  import Waiting from "./screens/Waiting.svelte";
 
   // The screens stack as a native app's do: the pool and the issues stay
   // underneath, scrolled where they were, and each deeper screen slides over
@@ -21,21 +19,17 @@
   const slide = { x: window.innerWidth, duration: 280, easing: cubicOut, opacity: 1 };
 
   let isIssueRoute = $derived(route.screen === "issues" || route.screen === "issue" || route.screen === "issue-form");
-  // A tree opened from an issue, or from what waits, keeps that tab
-  // underneath it.
-  let tab = $state<"trees" | "waiting" | "issues">("trees");
+  // A tree opened from an issue keeps that tab underneath it.
+  let tab = $state<"trees" | "issues">("trees");
   let hasOpenedIssues = $state(false);
   $effect(() => {
     if (route.screen === "pool") tab = "trees";
-    if (route.screen === "waiting") tab = "waiting";
     if (isIssueRoute) {
       tab = "issues";
       hasOpenedIssues = true;
     }
   });
-  let isRoot = $derived(route.screen === "pool" || route.screen === "waiting" || route.screen === "issues");
-  // What waits is asked for on every screen, so its tab's count is current.
-  $effect(() => watchWaiting());
+  let isRoot = $derived(route.screen === "pool" || route.screen === "issues");
   let tree = $derived(
     route.screen === "tree" || route.screen === "chat" || (route.screen === "new" && route.tree !== null)
       ? route.tree
@@ -47,7 +41,6 @@
   <div class="layer root" inert={!isRoot}>
     <div class="pages">
       <div class="page" class:shown={tab === "trees"}><Pool /></div>
-      <div class="page" class:shown={tab === "waiting"}><Waiting /></div>
       {#if hasOpenedIssues}
         <div class="page" class:shown={tab === "issues"}><Issues isActive={route.screen === "issues"} /></div>
       {/if}

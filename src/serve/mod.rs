@@ -17,16 +17,13 @@ mod chat;
 mod install;
 mod issues;
 mod pool;
-mod push;
 mod tree;
-mod waiting;
-
-pub use pool::title;
 
 use std::collections::HashMap;
 use std::io::{IsTerminal as _, Read};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 
@@ -67,36 +64,36 @@ pub struct Pool {
     pub checkout: PathBuf,
     /// Lists the pool again now, after an action changed it.
     kick: Mutex<std::sync::mpsc::Sender<()>>,
-    /// Where pushes go, when the server can send them.
-    push: Option<Arc<push::Push>>,
-    /// What pushes are judged against: the pool as last seen, once it has
-    /// been read in full, and what of it has been read so far.
-    seen: Mutex<Watch>,
+    /// Its agents' reports have been read once, so `treetop status` can
+    /// say what they reported.
+    has_reports: AtomicBool,
     /// The merged tickets last looked at, and what they left ready.
     ready: Mutex<(Merged, Vec<String>)>,
-    /// The other workspaces' agents and PRs, read slowly for what waits from
-    /// the first time the phone asks for it.
-    away: Mutex<Option<Away>>,
     pub app: Mutex<App>,
 }
 
-/// The other workspaces' reading, and whether a round of it has come in
-/// with their PRs as well as their agents.
-struct Away {
-    reader: crate::inbox::Reader<crate::inbox::AwayRound>,
-    is_read: bool,
-}
-
 impl Pool {
+    /// A pool showing `app`, with no clocks behind it, for a test.
+    #[cfg(test)]
+    pub fn stub(app: App) -> Pool {
+        Pool {
+            name: "app".into(),
+            checkout: PathBuf::from("/nowhere"),
+            kick: Mutex::new(std::sync::mpsc::channel().0),
+            has_reports: AtomicBool::new(false),
+            ready: Mutex::default(),
+            app: Mutex::new(app),
+        }
+    }
+
     /// The pool of `checkout`, set up as the screen sets one up, with its
     /// clocks started and their updates applied as they come.
-    fn spawn(checkout: PathBuf, push: Option<Arc<push::Push>>) -> Arc<Pool> {
+    fn spawn(checkout: PathBuf) -> Arc<Pool> {
         let mut app = App::new(None);
         app.checkout = checkout.clone();
         app.user = crate::branch::user();
         app.ship_plugins = ship::plugins(&checkout).0;
         app.base = diff::base(&checkout);
-        app.pools = crate::inbox::other_pools(&checkout);
         if let Some(mut cached) = cache::read(&checkout) {
             cached.insert(0, treehouse::main_tree(&checkout));
             app.set_cached(cached);
@@ -106,10 +103,8 @@ impl Pool {
             name: workspaces::name(&checkout),
             checkout,
             kick: Mutex::new(refresher.kicker()),
-            push,
-            seen: Mutex::new(Watch::default()),
+            has_reports: AtomicBool::new(false),
             ready: Mutex::default(),
-            away: Mutex::new(None),
             app: Mutex::new(app),
         });
         thread::spawn({
@@ -129,11 +124,7 @@ impl Pool {
     /// has been read in full and at most as often as `clock` allows.
     fn snapshot(&self, clock: &mut crate::snapshot::Clock) {
         let app = self.app.lock().unwrap_or_else(PoisonError::into_inner);
-        let has_reports = self
-            .seen
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .has_reports;
+        let has_reports = self.has_reports.load(Ordering::Relaxed);
         if !app.is_agents_read || !has_reports || !app.is_work_read || !clock.is_due() {
             return;
         }
@@ -178,37 +169,6 @@ impl Pool {
         app.trees.iter().any(|t| t.ports().contains(&port))
     }
 
-    /// Gives `app` the other workspaces' agents and PRs as last read,
-    /// starting their reading the first time, and says whether any round
-    /// of it has come in yet.
-    fn read_away(&self, app: &mut App) -> bool {
-        let mut away = self.away.lock().unwrap_or_else(PoisonError::into_inner);
-        let away = away.get_or_insert_with(|| Away {
-            reader: crate::inbox::spawn_reader(
-                self.checkout.clone(),
-                crate::inbox::AwayRound::default(),
-            ),
-            is_read: false,
-        });
-        while let Ok(live) = away.reader.rounds.try_recv() {
-            away.is_read |= live.trees.keys().all(|c| live.ships_read.contains(c));
-            app.away_live = live.trees;
-            app.away_ships = live.ships_read;
-        }
-        away.is_read
-    }
-
-    /// The pool's agents, reports and PRs have been read, so what `app`
-    /// says of them is how they stand rather than not known yet. As for
-    /// pushes, a repository whose ship plugins cannot say is not waited on
-    /// past SHIP_WAIT.
-    fn is_read(&self, app: &App) -> bool {
-        self.seen
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .is_read(app)
-    }
-
     /// The tree called `name` as the pool last read it.
     pub fn tree(&self, name: &str) -> Option<crate::pool::Tree> {
         let app = self.app.lock().unwrap_or_else(PoisonError::into_inner);
@@ -240,11 +200,8 @@ impl Pool {
 
     fn apply(&self, update: Update) {
         let mut app = self.app.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut watch = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
-        match &update {
-            Update::Reports(_) => watch.has_reports = true,
-            Update::Ship(_) => watch.has_ship = true,
-            _ => {}
+        if let Update::Reports(_) = &update {
+            self.has_reports.store(true, Ordering::Relaxed);
         }
         match update {
             Update::ListingStarted => app.start_listing(),
@@ -255,12 +212,7 @@ impl Pool {
             }
             Update::Processes(processes) => app.apply_processes(&processes),
             Update::Work(work) => app.apply_work(&work),
-            Update::Reports(reports) => {
-                // Another workspace leases trees as its agents start, so its
-                // cache is read again to place their reports.
-                app.pools = crate::inbox::other_pools(&self.checkout);
-                app.apply_reports(reports);
-            }
+            Update::Reports(reports) => app.apply_reports(reports),
             Update::Sidecars(sidecars) => app.apply_sidecars(sidecars),
             Update::Ship(answer) => {
                 app.apply_ship(answer);
@@ -273,83 +225,11 @@ impl Pool {
             Update::Agents(agents) => app.apply_agents(&agents),
             Update::Shares(shares) => app.apply_shares(shares),
         }
-        // What waits, and pushes, are judged once the pool has been read in
-        // full: agents, reports and PRs. Until then a change is only the
-        // reading catching up, and pushing it would buzz the phone with the
-        // whole pool.
-        if !watch.is_read(&app) {
-            return;
-        }
-        // Keeps each waiting thing's age, from when it was first seen, for
-        // the phone's list as much as for pushes.
-        app.watch_waiting();
-        let Some(push) = &self.push else {
-            return;
-        };
-        // How long since anyone typed in tmux, asked now and then, since
-        // a pool updates every few seconds.
-        if watch.idle_read.is_none_or(|at| at.elapsed() >= IDLE_EVERY) {
-            watch.idle_read = Some(std::time::Instant::now());
-            watch.idle = crate::tmux::idle();
-        }
-        let idle = watch.idle;
-        let notices = watch
-            .schedule
-            .due(&app, idle, std::time::SystemTime::now(), &self.name);
-        if !notices.is_empty() {
-            let push = Arc::clone(push);
-            thread::spawn(move || {
-                for notice in &notices {
-                    push.send(notice);
-                }
-            });
-        }
     }
 }
 
 /// The tickets of the merged trees, each with its issue source.
 type Merged = Vec<(String, Option<String>)>;
-
-/// How long pushes wait on the PRs' first reading, for a repository whose
-/// ship plugins cannot say.
-const SHIP_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
-
-/// How much of the pool has been read, and how it last looked.
-struct Watch {
-    started: std::time::Instant,
-    has_reports: bool,
-    has_ship: bool,
-    schedule: push::Schedule,
-    /// How long since anyone typed in tmux, as last asked, and when.
-    idle: Option<std::time::Duration>,
-    idle_read: Option<std::time::Instant>,
-}
-
-/// How often the server asks tmux how long since anyone typed.
-const IDLE_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
-
-impl Watch {
-    /// `app`'s agents, reports and PRs have all been read, or the PRs not
-    /// within SHIP_WAIT, for a repository whose ship plugins cannot say.
-    fn is_read(&self, app: &App) -> bool {
-        app.is_agents_read
-            && self.has_reports
-            && (self.has_ship || self.started.elapsed() >= SHIP_WAIT)
-    }
-}
-
-impl Default for Watch {
-    fn default() -> Watch {
-        Watch {
-            started: std::time::Instant::now(),
-            has_reports: false,
-            has_ship: false,
-            schedule: push::Schedule::default(),
-            idle: None,
-            idle_read: None,
-        }
-    }
-}
 
 /// Everything a request is answered from.
 pub struct State {
@@ -361,8 +241,6 @@ pub struct State {
     /// Each workspace's pool, by checkout, started the first time it is
     /// asked for.
     pools: Mutex<HashMap<PathBuf, Arc<Pool>>>,
-    /// Where pushes go; None when the server could not set them up.
-    push: Option<Arc<push::Push>>,
     /// The command a port is shared with, as `p` runs it.
     share: Vec<String>,
     /// The command a port is put on the internet with, as `P` runs it.
@@ -377,7 +255,6 @@ impl State {
             owner,
             default,
             pools: Mutex::new(HashMap::new()),
-            push: None,
             share: Vec::new(),
             publish: Vec::new(),
             unpublish: Vec::new(),
@@ -398,7 +275,7 @@ impl State {
         Arc::clone(
             pools
                 .entry(checkout.clone())
-                .or_insert_with(|| Pool::spawn(checkout, self.push.clone())),
+                .or_insert_with(|| Pool::spawn(checkout)),
         )
     }
 }
@@ -518,12 +395,6 @@ pub fn run(args: &[String], checkout: PathBuf) -> Result<()> {
         .map_err(|err| anyhow!("listening on 127.0.0.1:{port}: {err}"))?;
     workspaces::record(&checkout);
     let mut state = State::new(owner.clone(), checkout);
-    let push_dir = config::path().and_then(|p| p.parent().map(|dir| dir.join("push")));
-    match push_dir.map(|dir| push::Push::open(dir, &owner)) {
-        Some(Ok(push)) => state.push = Some(Arc::new(push)),
-        Some(Err(why)) => eprintln!("treetop serve: no pushes: {why}"),
-        None => eprintln!("treetop serve: no pushes: no config directory"),
-    }
     state.share.clone_from(&config.share);
     state.publish.clone_from(&config.publish);
     state.unpublish.clone_from(&config.unpublish);
@@ -752,35 +623,6 @@ pub fn route(state: &State, asked: &Asked) -> Reply {
             let app = pool.app.lock().unwrap_or_else(PoisonError::into_inner);
             Reply::json(200, &pool::pool_json(&app, &pool.name))
         }
-        (Method::Get, "/api/push/key") => match &state.push {
-            Some(push) => Reply::json(200, &json!({ "key": push.public_key() })),
-            None => Reply::error(404, "this server cannot send pushes"),
-        },
-        (Method::Post, "/api/push/subscribe" | "/api/push/unsubscribe") => {
-            if !is_same_site(asked) {
-                return Reply::error(403, "only treetop's own page can act");
-            }
-            let Some(push) = &state.push else {
-                return Reply::error(404, "this server cannot send pushes");
-            };
-            let done = if asked.path.ends_with("unsubscribe") {
-                #[derive(serde::Deserialize)]
-                struct Gone {
-                    endpoint: String,
-                }
-                serde_json::from_slice::<Gone>(asked.body)
-                    .map_err(|_| "unsubscribe takes {\"endpoint\": \"...\"}".to_string())
-                    .and_then(|gone| push.unsubscribe(&gone.endpoint))
-            } else {
-                serde_json::from_slice::<push::Subscription>(asked.body)
-                    .map_err(|_| "subscribe takes the browser's subscription".to_string())
-                    .and_then(|subscription| push.subscribe(subscription))
-            };
-            match done {
-                Ok(()) => Reply::json(200, &json!({})),
-                Err(why) => Reply::error(400, &why),
-            }
-        }
         (Method::Post, "/api/dispatch") => {
             if !is_same_site(asked) {
                 return Reply::error(403, "only treetop's own page can act");
@@ -810,22 +652,6 @@ pub fn route(state: &State, asked: &Asked) -> Reply {
             let pool = state.pool(asked.query.get("workspace").map(String::as_str));
             let rest = path["/api/issues".len()..].trim_start_matches('/');
             issues::route(&pool, &decode(rest), asked)
-        }
-        // The old inbox's paths too, for a page opened before this treetop.
-        (method, path)
-            if path == "/api/waiting"
-                || path == "/api/inbox"
-                || path.starts_with("/api/inbox/") =>
-        {
-            if *method != Method::Get && !is_same_site(asked) {
-                return Reply::error(403, "only treetop's own page can act");
-            }
-            let pool = state.pool(asked.query.get("workspace").map(String::as_str));
-            let call = path
-                .strip_prefix("/api/inbox")
-                .unwrap_or_default()
-                .trim_start_matches('/');
-            waiting::route(&pool, method, call)
         }
         (method, path) if path.starts_with("/api/trees/") => {
             let pool = state.pool(asked.query.get("workspace").map(String::as_str));
@@ -1311,82 +1137,6 @@ mod tests {
             // The same ask from the server's own page is heard.
             let own = Some("https://server.tailnet.ts.net:7777");
             assert_ne!(ask(path, own), 403, "{path}");
-        }
-    }
-
-    #[test]
-    fn another_site_cannot_subscribe_or_unsubscribe_a_device() {
-        let dir = std::env::temp_dir().join(format!("treetop-serve-push-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let mut state = State::new("me".into(), PathBuf::from("/nowhere"));
-        state.push = Some(Arc::new(push::Push::open(dir.clone(), "me").unwrap()));
-        // Nothing here sends a push, and the endpoint is one no push service has.
-        let device: &[u8] =
-            br#"{"endpoint": "https://push.invalid/phone", "keys": {"p256dh": "k", "auth": "a"}}"#;
-        let gone: &[u8] = br#"{"endpoint": "https://push.invalid/phone"}"#;
-        let ask = |path: &str, origin: Option<&str>, body: &[u8]| {
-            route(
-                &state,
-                &Asked {
-                    method: &Method::Post,
-                    origin,
-                    host: Some("server.tailnet.ts.net:7777"),
-                    body,
-                    ..asked(path, Some("me"))
-                },
-            )
-            .status
-        };
-        let is_kept = || {
-            std::fs::read_to_string(dir.join("subscriptions.json"))
-                .is_ok_and(|text| text.contains("push.invalid/phone"))
-        };
-        let own = Some("https://server.tailnet.ts.net:7777");
-        for other in [None, Some("https://evil.example")] {
-            assert_eq!(ask("/api/push/subscribe", other, device), 403, "{other:?}");
-            assert!(!is_kept(), "{other:?}");
-        }
-        // The same ask from the server's own page is heard.
-        assert_eq!(ask("/api/push/subscribe", own, device), 200);
-        assert!(is_kept());
-        for other in [None, Some("https://evil.example")] {
-            assert_eq!(ask("/api/push/unsubscribe", other, gone), 403, "{other:?}");
-            assert!(is_kept(), "{other:?}");
-        }
-        assert_eq!(ask("/api/push/unsubscribe", own, gone), 200);
-        assert!(!is_kept());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn an_old_page_s_inbox_marks_answer_and_do_nothing() {
-        let state = State::new("me".into(), PathBuf::from("/nowhere"));
-        // A pool already started, so that none is spawned to read /nowhere.
-        state.pools.lock().unwrap().insert(
-            PathBuf::from("/nowhere"),
-            Arc::new(Pool {
-                name: "app".into(),
-                checkout: PathBuf::from("/nowhere"),
-                kick: Mutex::new(std::sync::mpsc::channel().0),
-                push: None,
-                seen: Mutex::default(),
-                ready: Mutex::default(),
-                away: Mutex::new(None),
-                app: Mutex::new(crate::inbox::tests::app()),
-            }),
-        );
-        for path in ["/api/inbox/seen", "/api/inbox/dismiss"] {
-            let reply = route(
-                &state,
-                &Asked {
-                    method: &Method::Post,
-                    origin: Some("https://server.tailnet.ts.net:7777"),
-                    host: Some("server.tailnet.ts.net:7777"),
-                    body: br#"{"key": "Failed:/pool/7/app:abc"}"#,
-                    ..asked(path, Some("me"))
-                },
-            );
-            assert_eq!(reply.status, 200, "{path}");
         }
     }
 

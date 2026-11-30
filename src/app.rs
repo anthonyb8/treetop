@@ -78,12 +78,10 @@ pub fn report_state(report: &Report, trees: &[Tree]) -> State {
     }
 }
 
-/// One agent's latest report, with the tree it works in and its agent while
-/// it runs.
+/// One agent's latest report, with its agent while it runs.
 #[derive(Debug, Clone, Copy)]
 pub struct Item<'a> {
     pub report: &'a Report,
-    pub tree: Option<&'a Tree>,
     pub agent: Option<&'a Agent>,
     /// The state the list goes by; see `report_state`.
     pub state: State,
@@ -93,7 +91,6 @@ impl<'a> Item<'a> {
     pub fn new(report: &'a Report, trees: &'a [Tree]) -> Self {
         Item {
             report,
-            tree: crate::reports::tree_of(report, trees),
             agent: trees
                 .iter()
                 .flat_map(|t| &t.agents)
@@ -114,16 +111,6 @@ impl<'a> Item<'a> {
             "waiting at a prompt in its chat: Enter opens it"
         } else {
             &self.report.text
-        }
-    }
-
-    /// Where it sorts in the news: what needs you, then what finished, then
-    /// what moves.
-    fn rank(&self) -> u8 {
-        match self.state {
-            State::Blocked => 0,
-            State::Done | State::Stopped | State::Failed => 1,
-            State::Working => 2,
         }
     }
 }
@@ -220,7 +207,7 @@ const TREE_COMMANDS: [(&str, char); 20] = [
 
 /// The commands on the pool, each with the key that does it, `^` for one
 /// with Ctrl.
-const POOL_COMMANDS: [(&str, &str); 12] = [
+const POOL_COMMANDS: [(&str, &str); 11] = [
     ("New agent in a fresh tree", "N"),
     ("Ask the assistant", ":"),
     ("Open the assistant's chat", "A"),
@@ -228,7 +215,6 @@ const POOL_COMMANDS: [(&str, &str); 12] = [
     ("Switch workspace", "w"),
     ("Scratch chats", "C"),
     ("Filter the trees", "/"),
-    ("Notifications", "e"),
     ("Two windows, or one", "^\\"),
     ("Zoom the table or the windows", "^F"),
     ("Every key", "?"),
@@ -236,18 +222,16 @@ const POOL_COMMANDS: [(&str, &str); 12] = [
 ];
 
 /// The same in the panels, where some of those keys do something else: no
-/// double and no zoom, `W` the next that needs you and Tab to Plan.
-const PANELS_COMMANDS: [(&str, &str); 12] = [
+/// double and no zoom, and Tab to Plan.
+const PANELS_COMMANDS: [(&str, &str); 10] = [
     ("New agent in a fresh tree", "N"),
     ("Ask the assistant", ":"),
     ("Open the assistant's chat", "A"),
-    ("Next thing that needs you", "W"),
     ("Planning chats", "Tab"),
     ("Issues", ""),
     ("Switch workspace", "w"),
     ("Scratch chats", "C"),
     ("Filter the trees", "/"),
-    ("Notifications", "e"),
     ("Every key", "?"),
     ("Quit", "q"),
 ];
@@ -533,14 +517,6 @@ pub enum Outcome {
     RemoveScratch(Scratch),
     /// Show the pool of the repository checked out here instead.
     Switch(PathBuf),
-    /// Show the pool of the repository checked out at `checkout`, and open
-    /// what waits, of `kind`, in the tree at `tree` once it is read: what
-    /// waits in another workspace.
-    SwitchTo {
-        checkout: PathBuf,
-        tree: PathBuf,
-        kind: crate::inbox::Kind,
-    },
     /// Start the newer treetop installed over this one, on this workspace.
     Restart,
     /// Make this change to an issue, or comment on it.
@@ -602,17 +578,6 @@ pub enum Outcome {
     Editor,
 }
 
-/// What waits on you as treetop last looked, kept across a switch of
-/// workspace: since when each has waited, so each keeps its age.
-#[derive(Debug, Clone, Default)]
-pub struct Watch {
-    since: HashMap<crate::inbox::About, std::time::SystemTime>,
-    /// What was last gone to of what waits, which `W` goes on from.
-    gone_to: Option<crate::inbox::About>,
-    /// What was answered in the window, and when, until its agent moves on.
-    answered: HashMap<crate::inbox::About, Instant>,
-}
-
 /// A read of what a planning chat made, or why it could not be.
 pub type MadeRead = Result<Vec<crate::planned::Planned>, String>;
 
@@ -640,10 +605,6 @@ pub struct IssueView {
     pub is_project: bool,
     pub scroll: u16,
 }
-
-/// How long an answer has to show in what its agent does: past it, an ask
-/// still there was not answered, or is the next one.
-const ANSWER_TAKES: Duration = Duration::from_secs(10);
 
 /// How long a question that opened by itself takes no number: one pressed as
 /// it opened was for something else.
@@ -750,11 +711,10 @@ pub struct App {
     /// chosen.
     pub base: Option<String>,
     /// Every background agent's latest report, for the AGENT column's mark,
-    /// asks, the bell and finding a stopped assistant.
+    /// asks and finding a stopped assistant.
     pub reports: Vec<Report>,
-    /// Each job's state at the last read, so a change can be announced;
-    /// None until the first read, which announces nothing.
-    last_states: Option<HashMap<String, State>>,
+    /// The reports have been read at least once.
+    is_reports_read: bool,
     /// The compose box being typed in, if it is open.
     pub prompt: Option<Prompt>,
     /// Stand-ins handed out for trees not leased yet.
@@ -816,29 +776,6 @@ pub struct App {
     is_cursor_placed: bool,
     /// An agent writing the handoff for the one that takes over from it.
     handing: Option<Handing>,
-    /// The other workspaces' pools as their caches list them, where what
-    /// waits there is placed.
-    pub pools: Vec<crate::inbox::Pool>,
-    /// The other workspaces' trees with their agents and PRs, as the last
-    /// read of each found them, by its checkout.
-    pub away_live: HashMap<PathBuf, Vec<Tree>>,
-    /// Those whose PRs have been read too.
-    pub away_ships: HashSet<PathBuf>,
-    /// What waits on you as the last look saw it, carried from one
-    /// workspace to the next.
-    watch: Watch,
-    /// This workspace has looked at what waits, so something new rings the
-    /// bell once; what already waits when treetop opens or switches here
-    /// rings nothing.
-    has_looked: bool,
-    /// The notifications, open from the count, with the cursor on the
-    /// item at this place in the list.
-    pub notes: Option<usize>,
-    /// What `x` put away, or opening a Done item did, each until it
-    /// changes, by `inbox::put_away_key`, the newest last.
-    pub put_away: Vec<String>,
-    /// Where `put_away` is kept between runs; None keeps it in memory.
-    pub put_away_file: Option<PathBuf>,
     /// The tab the window under the table shows.
     pub tab: WindowTab,
     /// The window under the table has the keys, in Normal: treetop's keys
@@ -880,9 +817,6 @@ pub struct App {
     pub dialog: Option<Vec<String>>,
     /// What each panel's cursor was on.
     held: HeldCursors,
-    /// The tree whose chat was last typed into, and how many characters of
-    /// that are in its box still, since its last Enter.
-    pub typed: (PathBuf, usize),
     /// The window's chat shows a draft in its input box, as last drawn.
     pub is_draft_shown: bool,
     /// The issues the trees work on, for [3] Linear and the issue tab.
@@ -937,14 +871,9 @@ pub struct App {
     /// The window the cursor drove when the double was kept, put back once
     /// its tree is listed.
     returning: Option<OtherWindow>,
-    /// The tree whose agent opens once this workspace's agents are read:
-    /// what waits there, gone to from another workspace.
-    pub arriving: Option<(PathBuf, crate::inbox::Kind)>,
     /// The cursor was put on its tree, so it stays on it as the list is
     /// first sorted by what its reads find.
     pub is_cursor_held: bool,
-    /// Gone to a tree picked, with no key pressed there yet.
-    pub has_landed: bool,
     /// The issue `p` on Plan picked up, whose tree the cursor goes to once
     /// it is listed, and the tree the cursor was on.
     pub picked: Option<(String, Option<PathBuf>)>,
@@ -1060,7 +989,6 @@ struct Held {
 /// Every panel's cursor, as last held.
 #[derive(Debug, Clone, Default)]
 struct HeldCursors {
-    notes: Held,
     made: Held,
     ready: Held,
 }
@@ -1648,7 +1576,7 @@ impl App {
                 });
             }
         }
-        let pool = if self.shows_panels() {
+        let pool: &[(&str, &str)] = if self.shows_panels() {
             &PANELS_COMMANDS
         } else {
             &POOL_COMMANDS
@@ -2090,10 +2018,9 @@ impl App {
     }
 
     /// The window in Normal with a question dialog on screen in its chat:
-    /// a number past its choices does nothing, and one among them answers it, pressed in the chat, and what
-    /// waited on you there is put away at once rather than at the next
-    /// read. None for any other key, or with no dialog; the number keys
-    /// then give the panels the keys.
+    /// a number past its choices does nothing, and one among them answers
+    /// it, pressed in the chat. None for any other key, or with no dialog;
+    /// the number keys then give the panels the keys.
     fn answer_by_number(&mut self, key: KeyEvent) -> Option<Outcome> {
         let KeyCode::Char(c @ '1'..='9') = key.code else {
             return None;
@@ -2112,112 +2039,14 @@ impl App {
         if n > choices.len() {
             return Some(Outcome::Continue);
         }
-        if let Some(path) = self
-            .window_tree()
-            .filter(|_| !self.is_plan)
-            .map(|t| t.path.clone())
-        {
-            self.put_away_kind(&path, crate::inbox::Kind::NeedsYou);
-        }
         Some(Outcome::Answer(c))
     }
 
-    /// A key typed into the window's chat in Insert, on its way there: Enter
-    /// on something said, or an answer to its dialog, takes the agent's ask
-    /// off what waits at once, as a number key's answer does.
-    pub fn typed_in_window(&mut self, key: KeyEvent) {
+    /// Something typed or pasted into the window's chat in Insert: in the
+    /// panels, the bar moves on from what it said.
+    pub fn typed_in_window(&mut self) {
         if self.shows_panels() {
             self.message = None;
-        }
-        let is_agent = self.shown_tab() == WindowTab::Chat && !self.is_plan;
-        let Some(path) = self
-            .window_tree()
-            .filter(|_| is_agent)
-            .map(|t| t.path.clone())
-        else {
-            return;
-        };
-        if self.typed.0 != path {
-            self.typed = (path.clone(), 0);
-        }
-        let is_control = key.modifiers.contains(KeyModifiers::CONTROL);
-        let answers = match key.code {
-            KeyCode::Enter if key.modifiers.is_empty() => {
-                let typed = std::mem::take(&mut self.typed.1);
-                typed > 0 || self.is_draft_shown || self.dialog.is_some()
-            }
-            KeyCode::Esc => {
-                self.typed.1 = 0;
-                false
-            }
-            KeyCode::Char('u' | 'c') if is_control => {
-                self.typed.1 = 0;
-                false
-            }
-            KeyCode::Backspace => {
-                self.typed.1 = self.typed.1.saturating_sub(1);
-                false
-            }
-            KeyCode::Char(c @ '1'..='9') if self.dialog.is_some() => self
-                .dialog
-                .as_ref()
-                .is_some_and(|choices| usize::from(c as u8 - b'0') <= choices.len()),
-            KeyCode::Char(_) if is_plain(key) => {
-                self.typed.1 += 1;
-                false
-            }
-            _ => false,
-        };
-        if answers {
-            self.typed.1 = 0;
-            self.put_away_kind(&path, crate::inbox::Kind::NeedsYou);
-        }
-    }
-
-    /// What was put away of `kind` in the tree at `path` waits again: what
-    /// was done about it did not work.
-    fn put_back(&mut self, path: &std::path::Path, kind: crate::inbox::Kind) {
-        let before = self.put_away.len();
-        self.put_away
-            .retain(|k| !crate::inbox::is_key_of(k, kind, path));
-        if self.put_away.len() != before
-            && let Some(file) = &self.put_away_file
-        {
-            crate::state::write(file, &self.put_away);
-        }
-    }
-
-    /// A message never reached the agent in the tree called `tree`: if it
-    /// was what failed on its PR, that waits on you again.
-    pub fn unsent(&mut self, tree: &str) {
-        let path = self
-            .trees
-            .iter()
-            .find(|t| t.name == tree)
-            .map(|t| t.path.clone());
-        if let Some(path) = path {
-            self.put_back(&path, crate::inbox::Kind::Failed);
-        }
-    }
-
-    /// `text` pasted into the window's chat in Insert, as `typed_in_window`
-    /// has a key.
-    pub fn pasted_in_window(&mut self, text: &str) {
-        for c in text.chars().filter(|c| !c.is_control()) {
-            self.typed_in_window(KeyEvent::new(KeyCode::Char(c), KeyModifiers::SHIFT));
-        }
-    }
-
-    /// Puts away what waits of `kind` in the tree at `path` here, acted on.
-    fn put_away_kind(&mut self, path: &std::path::Path, kind: crate::inbox::Kind) {
-        let found = crate::inbox::needs_action(self)
-            .into_iter()
-            .find(|e| e.away.is_none() && e.path == path && e.kind == kind);
-        if let Some(entry) = found {
-            self.put_away(&entry);
-            if kind == crate::inbox::Kind::NeedsYou {
-                self.watch.answered.insert(entry.about(), Instant::now());
-            }
         }
     }
 
@@ -2241,10 +2070,6 @@ impl App {
     /// cursor alone, whatever is marked, then back to the panel it was run
     /// from, unless it went somewhere.
     fn run_on_trees(&mut self, key: KeyEvent) -> Outcome {
-        // It goes somewhere, whichever panel has the keys.
-        if key.code == KeyCode::Char('W') {
-            return self.handle_key(key);
-        }
         match self.current().map(|t| t.path.clone()) {
             Some(path) if acts_on_tree(key.code) => self.act_on(path, key),
             Some(path) if key.code == KeyCode::Char(' ') => {
@@ -2282,34 +2107,6 @@ impl App {
         if !self.marked.remove(&path) {
             self.marked.insert(path);
         }
-    }
-
-    /// `W` anywhere in the panels layout: goes to the next thing that needs
-    /// you in any workspace, the oldest first and round again, on from what
-    /// was last gone to while the window is on its tree, which can have two,
-    /// or on none yet, else from the window's tree. None for any other key.
-    fn handle_next_key(&mut self, key: KeyEvent) -> Option<Outcome> {
-        if key.code != KeyCode::Char('W')
-            || !self.shows_panels()
-            || !is_plain(key)
-            || self.is_typing()
-            || self.opening.is_some() && self.is_plan
-        {
-            return None;
-        }
-        let (items, _) = self.notes_list();
-        if items.is_empty() {
-            self.message = Some("nothing needs you".into());
-            return Some(Outcome::Continue);
-        }
-        let here = self.window_tree().map(|t| t.path.clone());
-        let is_here = |e: &crate::inbox::Entry| Some(&e.path) == here.as_ref();
-        let next = items
-            .iter()
-            .position(|e| (here.is_none() || is_here(e)) && Some(e.about()) == self.watch.gone_to)
-            .or_else(|| items.iter().position(is_here))
-            .map_or(0, |at| (at + 1) % items.len());
-        Some(self.go_to(items[next].clone()))
     }
 
     /// Shows the Plan screen with `chats`, the open workspace's planning
@@ -2651,10 +2448,6 @@ impl App {
             }
             KeyCode::Char('p') => return self.pick_planned(),
             KeyCode::Char('n') => return Outcome::NewPlan,
-            KeyCode::Char('e') => {
-                self.leave_plan_window();
-                self.notes = Some(0);
-            }
             KeyCode::Char('w') => {
                 self.leave_plan_window();
                 return Outcome::Workspaces;
@@ -2739,7 +2532,6 @@ impl App {
             || self.port_menu.is_some()
             || self.phone.is_some()
             || self.scratch_menu.is_some()
-            || self.is_notes_shown()
             || self.is_filtering
             || self.is_help
             || !self.reviews.is_empty()
@@ -2961,10 +2753,6 @@ impl App {
             KeyCode::Char('s') => {
                 self.is_usage_focused = false;
                 self.move_keys('j');
-            }
-            KeyCode::Char('e') => {
-                self.is_usage_focused = false;
-                self.notes = Some(0);
             }
             KeyCode::Char('w') => {
                 self.is_usage_focused = false;
@@ -3344,11 +3132,6 @@ impl App {
             .filter(|t| !t.is_empty());
         let is_assistant = job.launch.as_ref().is_some_and(|l| l.is_assistant);
         if !is_ok {
-            match job.kind {
-                Kind::Fix => self.put_back(&path, crate::inbox::Kind::Failed),
-                Kind::Resume => self.put_back(&path, crate::inbox::Kind::Died),
-                _ => {}
-            }
             if job.kind == Kind::Start {
                 self.picked = None;
                 // A start shown in the window stays there, saying which
@@ -3586,8 +3369,8 @@ impl App {
     /// The keys a window takes in Normal, on a tab with no keys of its own:
     /// Esc or q gives them back to the table, the arrows, [ and ] step its
     /// tabs, on a chat or shell i or Enter starts Insert while j, k, d
-    /// and u scroll it, a and f go to the left or right window of two, e
-    /// goes to what waits on you, and w to the other workspaces.
+    /// and u scroll it, a and f go to the left or right window of two, and
+    /// w goes to the other workspaces.
     fn handle_window_key(&mut self, key: KeyEvent) -> Outcome {
         let is_terminal = matches!(self.shown_tab(), WindowTab::Chat | WindowTab::Shell);
         let half = isize::try_from(self.window_rows / 2).map_or(1, |h| h.max(1));
@@ -3607,10 +3390,6 @@ impl App {
             KeyCode::Char('u') if is_terminal => return Outcome::ScrollChat(-half),
             KeyCode::Char('I') if self.shows_panels() => return self.show_origin(),
             KeyCode::Char('?') if self.shows_panels() => self.is_help = true,
-            KeyCode::Char('e') => {
-                self.is_window_focused = false;
-                self.notes = Some(0);
-            }
             KeyCode::Char('w') => {
                 self.is_window_focused = false;
                 return Outcome::Workspaces;
@@ -4216,11 +3995,11 @@ impl App {
     fn is_free(&self) -> bool {
         // An ask waits, too, for a start shown in the window, which it
         // would swap out.
-        self.is_on_table() && self.opening.is_none() && !self.is_notes_shown()
+        self.is_on_table() && self.opening.is_none()
     }
 
-    /// The table has the keys, with nothing over it but the notifications, or a
-    /// start shown in the window, which holds none.
+    /// The table has the keys, with nothing over it but a start shown in the
+    /// window, which holds none.
     fn is_on_table(&self) -> bool {
         // A window with the keys holds them in Normal too, so an ask never
         // swaps out the chat or shell being read there.
@@ -4250,10 +4029,6 @@ impl App {
     /// you in turn as you finish with the last. The cursor moves to its
     /// tree, so leaving the chat lands on it.
     pub fn next_ask(&mut self) -> Option<Outcome> {
-        // Taken to another tree, you see it first: the next key frees it.
-        if self.arriving.is_some() || self.has_landed {
-            return None;
-        }
         let asks: Vec<(PathBuf, String, String, Vec<String>)> = self
             .asks()
             .into_iter()
@@ -4317,8 +4092,7 @@ impl App {
     }
 
     /// The list is on screen with nothing over it but a dialog, and the
-    /// count over it, so a click can open what it counts, or the Usage
-    /// column runs past its foot, for the wheel, or the panels are shown,
+    /// Usage column runs past its foot, for the wheel, or the panels are shown,
     /// where a click on the project's name lists the workspaces. Elsewhere the
     /// mouse is left to the terminal, so text selects as it always has.
     pub fn wants_mouse(&self) -> bool {
@@ -4326,14 +4100,9 @@ impl App {
         // a click, to type to it.
         let is_reading = self.is_window_focused
             && (self.is_plan || matches!(self.shown_tab(), WindowTab::Chat | WindowTab::Shell));
-        let (needs, done) = self.notes_list();
-        (is_reading
-            || !needs.is_empty()
-            || !done.is_empty()
-            || self.usage_overflow > 0
-            || self.shows_panels())
+        (is_reading || self.usage_overflow > 0 || self.shows_panels())
             && !self.is_issues
-            && (!self.is_plan || is_reading || !needs.is_empty())
+            && (!self.is_plan || is_reading)
             && !self.has_keys_on(WindowTab::Diff)
             && !self.has_keys_on(WindowTab::Pr)
             && self.prompt.is_none()
@@ -4346,280 +4115,12 @@ impl App {
             && !self.is_help
     }
 
-    /// `e`, or a click on the count: the notifications, open or closed.
-    pub fn toggle_notes(&mut self) {
-        self.notes = match self.notes {
-            Some(_) => None,
-            None => Some(0),
-        };
-    }
-
-    /// The notifications are on screen: open, with the table's keys.
-    pub fn is_notes_shown(&self) -> bool {
-        self.notes.is_some() && !self.is_issues && (self.is_plan || self.is_on_table())
-    }
-
-    /// What the notifications list, leaving out what is put away: what
-    /// needs action, the oldest first, then what is done, the newest first.
-    pub fn notes_list(&self) -> (Vec<crate::inbox::Entry>, Vec<crate::inbox::Entry>) {
-        let hidden = crate::inbox::put_away(self);
-        let is_shown = |e: &crate::inbox::Entry| !hidden.contains(&e.about());
-        let needs = crate::inbox::needs_action(self)
-            .into_iter()
-            .filter(is_shown)
-            .collect();
-        let mut done: Vec<_> = crate::inbox::done(self)
-            .into_iter()
-            .filter(is_shown)
-            .collect();
-        // A time unknown, as a merge's, sorts last.
-        done.sort_by_key(|e| std::cmp::Reverse(e.at));
-        (needs, done)
-    }
-
-    /// The keys while the notifications are open: ↑↓ pick, Enter opens,
-    /// putting a Done item away, `x` puts one away until it changes, and
-    /// Esc or `e` closes them.
-    fn handle_notes_key(&mut self, key: KeyEvent) -> Outcome {
-        let (needs, done) = self.notes_list();
-        let items: Vec<_> = needs.into_iter().chain(done).collect();
-        let last = items.len().saturating_sub(1);
-        let at = self.notes.unwrap_or(0).min(last);
-        match key.code {
-            KeyCode::Esc | KeyCode::Char('e' | 'q' | 'h') => self.notes = None,
-            KeyCode::Down | KeyCode::Char('j') => self.notes = Some((at + 1).min(last)),
-            KeyCode::Up | KeyCode::Char('k') => self.notes = Some(at.saturating_sub(1)),
-            KeyCode::Enter | KeyCode::Char('l') => {
-                if let Some(entry) = items.into_iter().nth(at) {
-                    if matches!(
-                        entry.kind,
-                        crate::inbox::Kind::Done | crate::inbox::Kind::Merged
-                    ) {
-                        self.put_away(&entry);
-                    }
-                    return self.go_to(entry);
-                }
-            }
-            KeyCode::Char('x') => {
-                if let Some(entry) = items.get(at) {
-                    self.put_away(entry);
-                    self.notes = Some(at.min(last.saturating_sub(1)));
-                }
-            }
-            _ => {}
-        }
-        Outcome::Continue
-    }
-
-    /// Takes `entry` out of the notifications until it changes, and keeps
-    /// that for the next run.
-    fn put_away(&mut self, entry: &crate::inbox::Entry) {
-        /// Enough for every item put away for weeks; the oldest go first.
-        const KEPT: usize = 500;
-        let Some(key) = crate::inbox::put_away_key(self, &entry.about()) else {
-            return;
-        };
-        self.put_away.retain(|k| *k != key);
-        self.put_away.push(key);
-        let skip = self.put_away.len().saturating_sub(KEPT);
-        self.put_away.drain(..skip);
-        if let Some(file) = &self.put_away_file {
-            crate::state::write(file, &self.put_away);
-        }
-    }
-
     /// Why a switch waits.
     fn says_busy(&self) -> String {
         format!(
             "{} action(s) still running here; switch once they finish",
             self.active_jobs()
         )
-    }
-
-    /// Opens `entry`, as Enter on its tree's row would.
-    fn go_to(&mut self, entry: crate::inbox::Entry) -> Outcome {
-        self.notes = None;
-        self.is_window_focused = false;
-        self.is_inserting = false;
-        // A switch would lose what an action here came to.
-        if entry.away.is_some() && self.shows_panels() && self.active_jobs() > 0 {
-            self.message = Some(self.says_busy());
-            return Outcome::Continue;
-        }
-        self.is_plan = false;
-        // What is gone to is what the next key acts on: not another panel's
-        // row, nor what is marked.
-        self.panel = Panel::Trees;
-        if self.shows_panels() {
-            self.marked.clear();
-        }
-        self.watch.gone_to = Some(entry.about());
-        if let Some(away) = entry.away {
-            return Outcome::SwitchTo {
-                checkout: away.checkout,
-                tree: entry.path,
-                kind: entry.kind,
-            };
-        }
-        self.open_tree(entry.path, entry.kind)
-    }
-
-    /// Looks at what waits on you now, once the pool has been read:
-    /// whether any of it is new since the last look, which rings the bell.
-    pub fn watch_waiting(&mut self) -> Option<bool> {
-        if !self.is_read() {
-            return None;
-        }
-        let waiting = crate::inbox::needs_action(self);
-        // An answer that took shows as its agent moving on; an ask still
-        // there after that is the next one, or was not answered.
-        let mut answered = std::mem::take(&mut self.watch.answered);
-        answered.retain(|about, at| {
-            // After a switch, its workspace is not read yet.
-            if !self.is_read_of(about) {
-                return true;
-            }
-            let is_there = waiting.iter().any(|e| e.about() == *about);
-            if is_there && at.elapsed() >= ANSWER_TAKES {
-                self.put_back(&about.1, about.0);
-                return false;
-            }
-            is_there
-        });
-        self.watch.answered = answered;
-        let now = std::time::SystemTime::now();
-        let is_new = self.has_looked
-            && waiting
-                .iter()
-                .any(|e| !self.watch.since.contains_key(&e.about()));
-        self.has_looked = true;
-        let answered = crate::inbox::answered_keys(self);
-        if !answered.is_empty() {
-            self.put_away.retain(|k| !answered.contains(k));
-            if let Some(file) = &self.put_away_file {
-                crate::state::write(file, &self.put_away);
-            }
-        }
-        // `waiting` already carries each one's time from the last look, or
-        // its own for one seen first now; so does what is done, for a merge,
-        // which carries none.
-        // One whose workspace is not read yet keeps its time: after a switch
-        // each starts unread, and nothing says it has stopped.
-        let mut since = std::mem::take(&mut self.watch.since);
-        since.retain(|about, _| !self.is_read_of(about));
-        since.extend(
-            waiting
-                .iter()
-                .chain(&crate::inbox::done(self))
-                .map(|e| (e.about(), e.at.unwrap_or(now))),
-        );
-        self.watch.since = since;
-        Some(is_new)
-    }
-
-    /// What says whether `about` still waits has been read: its workspace's
-    /// PRs for one of a PR's, else its agents.
-    fn is_read_of(&self, about: &crate::inbox::About) -> bool {
-        let (kind, path) = about;
-        let has = |trees: &[Tree]| trees.iter().any(|t| &t.path == path);
-        if let Some(pool) = self.pools.iter().find(|p| has(&p.trees)) {
-            let checkout = &pool.away.checkout;
-            return if kind.is_pr() {
-                self.away_ships.contains(checkout)
-            } else {
-                self.away_live.contains_key(checkout)
-            };
-        }
-        !has(&self.trees) || !kind.is_pr() || self.is_ships_read
-    }
-
-    /// This workspace's PRs have been read.
-    pub fn has_read_ships(&self) -> bool {
-        self.is_ships_read
-    }
-
-    /// `about` has been answered, its agent yet to move on.
-    pub fn is_answered(&self, about: &crate::inbox::About) -> bool {
-        self.watch.answered.contains_key(about)
-    }
-
-    /// Since when `about` has waited, as the last look saw it.
-    pub fn waiting_since(&self, about: &crate::inbox::About) -> Option<std::time::SystemTime> {
-        self.watch.since.get(about).copied()
-    }
-
-    /// What waits as last looked, for the workspace switched to next.
-    pub fn take_watch(&mut self) -> Watch {
-        std::mem::take(&mut self.watch)
-    }
-
-    /// Takes up what waits as the workspace switched from last looked.
-    pub fn keep_watch(&mut self, watch: Watch) {
-        self.watch = watch;
-    }
-
-    /// Puts the cursor on the tree at `path` and opens what an entry
-    /// of `kind` for it opens: for a PR, its checks in the detail pane;
-    /// else its agent, as Enter on its row does.
-    fn open_tree(&mut self, path: PathBuf, kind: crate::inbox::Kind) -> Outcome {
-        self.reveal(path.clone());
-        let Some(tree) = self.trees.iter().find(|t| t.path == path) else {
-            return Outcome::Continue;
-        };
-        match kind {
-            crate::inbox::Kind::Failed => {
-                self.message = Some(format!(
-                    "tree {}'s PR failed its checks; F sends the failure to its agent",
-                    tree.name
-                ));
-                Outcome::Continue
-            }
-            crate::inbox::Kind::Merged => {
-                self.message = Some(format!("tree {}'s PR merged; r returns it", tree.name));
-                Outcome::Continue
-            }
-            crate::inbox::Kind::Died => {
-                self.message = Some(format!("tree {}'s agent died; R resumes it", tree.name));
-                Outcome::Continue
-            }
-            _ => Self::chat_of(tree).unwrap_or_else(|| Outcome::Enter(tree.clone())),
-        }
-    }
-
-    /// What waits here, which another workspace switched here for, opens once
-    /// the agents are read and nothing else is on screen, the cursor going
-    /// to its tree either way: its chat, or inside tmux the pane its agent
-    /// runs in. Outside tmux an agent with no chat is left for `t`, rather
-    /// than a shell opening by itself.
-    pub fn arrival(&mut self) -> Option<Outcome> {
-        // The cursor goes there as soon as it is listed, so no key lands on
-        // another tree while the agents are read.
-        if let Some((path, _)) = &self.arriving
-            && !self.is_cursor_held
-            && self.trees.iter().any(|t| &t.path == path)
-        {
-            self.reveal(path.clone());
-        }
-        if !self.is_agents_read || !self.is_free() {
-            return None;
-        }
-        let (path, kind) = self.arriving.take()?;
-        self.has_landed = true;
-        if !self.trees.iter().any(|t| t.path == path) {
-            self.message = Some(format!("{} is no longer in this pool", path.display()));
-            return None;
-        }
-        match self.open_tree(path, kind) {
-            Outcome::Enter(tree) if !self.is_in_tmux => {
-                self.message = Some(format!(
-                    "tree {} has no chat to open here; t goes to it",
-                    tree.name
-                ));
-                None
-            }
-            Outcome::Continue => None,
-            outcome => Some(outcome),
-        }
     }
 
     /// The chat running `command` is on screen, so whatever its agent asks
@@ -4660,7 +4161,7 @@ impl App {
 
     /// Agents and reports have both been read, so the pool is known in full.
     pub fn is_read(&self) -> bool {
-        self.is_agents_read && self.last_states.is_some()
+        self.is_agents_read && self.is_reports_read
     }
 
     /// Takes where the main checkout stands after a catch-up, and says so on
@@ -4720,74 +4221,15 @@ impl App {
         })
     }
 
-    /// Takes the latest reports. Returns what to announce: each job in no
-    /// tree, such as the assistant, that has come to need you or finished
-    /// since the last read, what needs you first. A tree's, in any
-    /// workspace, waits on you instead, which the count and the tmux status
-    /// line show.
-    pub fn apply_reports(&mut self, reports: Vec<Report>) -> Vec<String> {
+    /// Takes the latest reports.
+    pub fn apply_reports(&mut self, reports: Vec<Report>) {
         let cursor = self
             .current()
-            .filter(|_| self.last_states.is_some())
+            .filter(|_| self.is_reports_read)
             .map(|t| t.path.clone());
         self.reports = reports;
         self.reselect(cursor);
-        let items = self.items();
-        let states: HashMap<String, State> = items
-            .iter()
-            .map(|i| (i.report.job.clone(), i.state))
-            .collect();
-        let news: Vec<String> = match &self.last_states {
-            None => Vec::new(),
-            Some(last) => items
-                .iter()
-                .filter(|item| item.tree.is_none_or(|t| t.is_main))
-                .filter(|item| crate::inbox::place(item.report, &self.pools).is_none())
-                // Plan's alone to say.
-                .filter(|item| !self.planning.contains(&item.report.job))
-                .filter(|item| {
-                    let was = last.get(&item.report.job).copied();
-                    match item.state {
-                        State::Blocked => was != Some(State::Blocked),
-                        // Only the assistant's answer: an agent finishing
-                        // is never news.
-                        State::Done => {
-                            assistant::is_assistant(&item.report.name)
-                                && was.is_some_and(|w| w != State::Done)
-                        }
-                        State::Failed => was.is_some_and(|w| w != State::Failed),
-                        State::Working | State::Stopped => false,
-                    }
-                })
-                .map(|item| {
-                    format!(
-                        "{} {}: {}",
-                        item.report.name,
-                        item.state.label(),
-                        item.text()
-                    )
-                })
-                .collect(),
-        };
-        self.last_states = Some(states);
-        news
-    }
-
-    /// Every report, what needs you first, then what finished, then what is
-    /// still moving, newest first within each.
-    fn items(&self) -> Vec<Item<'_>> {
-        let mut items: Vec<Item> = self
-            .reports
-            .iter()
-            .map(|report| Item::new(report, &self.trees))
-            .collect();
-        items.sort_by(|a, b| {
-            a.rank()
-                .cmp(&b.rank())
-                .then(b.report.updated.cmp(&a.report.updated))
-                .then(a.report.job.cmp(&b.report.job))
-        });
-        items
+        self.is_reports_read = true;
     }
 
     /// What the tree's agent last said: the newest report placed in it. The
@@ -4810,7 +4252,7 @@ impl App {
         tree.agents
             .iter()
             .any(|a| a.status == Some(Status::Waiting) && !assistant::is_assistant(&a.name))
-            || crate::inbox::said(self, tree) == Some(crate::inbox::Said::NeedsYou)
+            || crate::marks::said(self, tree) == Some(crate::marks::Said::NeedsYou)
             || tree.ship.as_ref().is_some_and(|s| s.stage.needs_you())
     }
 
@@ -4899,8 +4341,6 @@ impl App {
         } else {
             let job = Job::new(Kind::Fix, tree.clone());
             self.jobs.insert(path.clone(), JobState::Queued(Kind::Fix));
-            // Sent, so its failed checks wait on you no more.
-            self.put_away_kind(&path, crate::inbox::Kind::Failed);
             return Outcome::Queue(vec![job]);
         };
         Outcome::Continue
@@ -4925,8 +4365,6 @@ impl App {
             let job = Job::new(Kind::Resume, tree.clone());
             self.jobs
                 .insert(path.clone(), JobState::Queued(Kind::Resume));
-            // Resumed, so its dead agent waits on you no more.
-            self.put_away_kind(&path, crate::inbox::Kind::Died);
             return Outcome::Queue(vec![job]);
         };
         Outcome::Continue
@@ -5068,7 +4506,6 @@ impl App {
                 "tree {}'s agent is gone; the failure was not sent",
                 tree.name
             ));
-            self.put_back(path, crate::inbox::Kind::Failed);
             return;
         }
         self.message = Some(format!("sending {}'s failure to its agent...", ship.label));
@@ -5171,33 +4608,6 @@ impl App {
     /// Trees waiting on you, for the summary.
     pub fn needing_you(&self) -> usize {
         self.trees.iter().filter(|t| self.needs_you(t)).count()
-    }
-
-    /// Agents outside the pool waiting on you, which have no row to show it:
-    /// another workspace's, as its list has them, and those in no workspace.
-    pub fn elsewhere(&self) -> usize {
-        let away = crate::inbox::needs_action(self)
-            .iter()
-            .filter(|e| e.away.is_some() && e.kind == crate::inbox::Kind::NeedsYou)
-            .count();
-        away + self.nowhere()
-    }
-
-    /// Agents in no workspace waiting on you.
-    pub fn nowhere(&self) -> usize {
-        self.items()
-            .iter()
-            .filter(|i| i.tree.is_none() && i.state == State::Blocked)
-            .filter(|i| !assistant::is_assistant(&i.report.name))
-            .filter(|i| !self.is_scratch(i.report.dir.as_deref()))
-            .filter(|i| crate::inbox::place(i.report, &self.pools).is_none())
-            .count()
-    }
-
-    /// `dir` is a scratch chat's, which is no tree's and nobody's news.
-    fn is_scratch(&self, dir: Option<&std::path::Path>) -> bool {
-        dir.zip(self.scratch_root.as_deref())
-            .is_some_and(|(dir, root)| dir.starts_with(root))
     }
 
     /// Opens the scratch chats' list on `chats`, the newest first, under a
@@ -6160,16 +5570,6 @@ impl App {
     /// moved it, so what a key acts on is what was picked. An item gone, its
     /// cursor stays in place.
     pub fn hold_cursors(&mut self) {
-        if let Some(mut at) = self.notes {
-            let (needs, done) = self.notes_list();
-            let items = needs.iter().chain(&done);
-            let items = items.map(|e| format!("{:?}", e.about())).collect();
-            hold(&mut at, &mut self.held.notes, items);
-            self.notes = Some(at);
-        } else {
-            // Opened again, they start at the top.
-            self.held.notes = Held::default();
-        }
         if self.panel != Panel::Keel {
             self.keel_at = None;
         }
@@ -6180,7 +5580,6 @@ impl App {
     }
 
     pub fn handle_key(&mut self, key: KeyEvent) -> Outcome {
-        self.has_landed = false;
         self.hold_cursors();
         let outcome = self.take_key(key);
         self.hold_cursors();
@@ -6214,14 +5613,8 @@ impl App {
         if self.statuses.is_some() {
             return self.handle_statuses_key(key);
         }
-        if let Some(outcome) = self.handle_next_key(key) {
-            return outcome;
-        }
         if self.is_plan && self.picker.is_some() {
             return self.handle_picker_key(key);
-        }
-        if self.is_plan && self.is_notes_shown() {
-            return self.handle_notes_key(key);
         }
         if self.is_plan {
             return self.handle_plan_key(key);
@@ -6255,10 +5648,6 @@ impl App {
         }
         if self.scratch_menu.is_some() {
             return self.handle_scratch_key(key);
-        }
-        // The notifications over the table take their keys, Esc included.
-        if self.is_notes_shown() {
-            return self.handle_notes_key(key);
         }
         // A start shown in the window under the table holds no keys: Esc
         // hides it, and the start carries on; the rest work as ever, so a
@@ -6494,7 +5883,6 @@ impl App {
                 return Self::typing_to(opened);
             }
             KeyCode::Char('I') => return self.show_origin(),
-            KeyCode::Char('e') => self.notes = Some(0),
             KeyCode::Char('m') => self.open_message(),
             KeyCode::Char('q') => return self.quit(),
             KeyCode::Char('U') => return self.restart(),
@@ -6645,7 +6033,7 @@ pub(crate) mod tests {
 
     #[test]
     fn number_keys_give_the_keys_to_a_panel_or_the_window_only_in_the_panels_layout() {
-        let mut app = crate::inbox::tests::app();
+        let mut app = crate::marks::tests::app();
         app.reselect(Some(app.trees[0].path.clone()));
         app.tab = WindowTab::Diff;
         press(&mut app, KeyCode::Char('1'));
@@ -6674,11 +6062,11 @@ pub(crate) mod tests {
         assert_eq!((app.panel, app.filter.as_str()), (Panel::Trees, "1"));
     }
 
-    use crate::inbox::tests::with_workspaces;
+    use crate::marks::tests::in_panels;
 
     #[test]
     fn a_digit_typed_into_a_prompt_never_answers_the_windows_dialog() {
-        let mut app = with_workspaces();
+        let mut app = in_panels();
         app.reselect(Some(app.trees[0].path.clone()));
         app.is_window_focused = true;
         app.dialog = Some(vec!["Yes".into(), "No".into()]);
@@ -6691,91 +6079,8 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_number_answers_the_windows_question_and_takes_it_off_what_waits() {
-        let mut app = crate::inbox::tests::app();
-        app.look = crate::config::Look::Panels;
-        app.show_panels(true);
-        // Tree 4's agent asks; the window on it has the keys.
-        app.reselect(Some(app.trees[0].path.clone()));
-        app.is_window_focused = true;
-        app.dialog = Some(vec!["Clerk".into(), "Supabase".into()]);
-        let asks = |app: &App| {
-            app.notes_list()
-                .0
-                .iter()
-                .any(|e| e.tree == "4" && e.kind == crate::inbox::Kind::NeedsYou)
-        };
-        assert!(asks(&app));
-        assert_eq!(press(&mut app, KeyCode::Char('2')), Outcome::Answer('2'));
-        assert!(!asks(&app), "answered, it waits on you no more");
-        // Its question gone, the number keys give the panels the keys again.
-        app.dialog = None;
-        assert_eq!(press(&mut app, KeyCode::Char('3')), Outcome::Continue);
-        assert_eq!((app.panel, app.is_window_focused), (Panel::Linear, false));
-        // The table layout has no number keys for it.
-        app.look = crate::config::Look::Table;
-        app.is_window_focused = true;
-        assert_ne!(press(&mut app, KeyCode::Char('1')), Outcome::Answer('1'));
-    }
-
-    #[test]
-    fn the_notifications_open_what_needs_you_and_shift_w_goes_to_the_next() {
-        let mut app = crate::inbox::tests::app();
-        app.look = crate::config::Look::Panels;
-        app.show_panels(true);
-        // The oldest first: 9 here, 12 in another workspace, then 4 and 7.
-        let items: Vec<(String, bool)> = app
-            .notes_list()
-            .0
-            .iter()
-            .map(|e| (e.tree.clone(), e.away.is_some()))
-            .collect();
-        assert_eq!(items[..2], [("9".into(), false), ("12".into(), true)]);
-        let at = |app: &App| app.current().map(|t| t.name.clone());
-        press(&mut app, KeyCode::Char('e'));
-        press(&mut app, KeyCode::Enter);
-        assert_eq!(at(&app).as_deref(), Some("9"), "Enter opens it here");
-        press(&mut app, KeyCode::Char('e'));
-        press(&mut app, KeyCode::Char('j'));
-        assert!(
-            matches!(press(&mut app, KeyCode::Enter), Outcome::SwitchTo { .. }),
-            "another workspace's is switched to first"
-        );
-        // `W` from the panels opens the one after the tree under the cursor.
-        app.panel = Panel::Trees;
-        app.is_window_focused = false;
-        app.reselect(Some(app.trees[0].path.clone()));
-        assert_eq!(at(&app).as_deref(), Some("4"));
-        press(&mut app, KeyCode::Char('W'));
-        assert_eq!(at(&app).as_deref(), Some("7"));
-    }
-
-    #[test]
-    fn sending_a_failure_or_resuming_takes_it_off_what_waits() {
-        let mut app = crate::inbox::tests::app();
-        let has = |app: &App, kind| app.notes_list().0.iter().any(|e| e.kind == kind);
-        // Tree 7's PR failed and its agent can take the failure.
-        assert!(has(&app, crate::inbox::Kind::Failed));
-        app.reselect(Some(app.trees[2].path.clone()));
-        assert!(matches!(
-            press(&mut app, KeyCode::Char('F')),
-            Outcome::Queue(_)
-        ));
-        assert!(!has(&app, crate::inbox::Kind::Failed));
-        // Tree 9's agent died and is gone, so `R` resumes it.
-        app.trees[3].agents[0].pid = None;
-        assert!(has(&app, crate::inbox::Kind::Died));
-        app.reselect(Some(app.trees[3].path.clone()));
-        assert!(matches!(
-            press(&mut app, KeyCode::Char('R')),
-            Outcome::Queue(_)
-        ));
-        assert!(!has(&app, crate::inbox::Kind::Died));
-    }
-
-    #[test]
     fn marked_trees_are_shelved_together_and_come_back_together() {
-        let mut app = crate::inbox::tests::app();
+        let mut app = crate::marks::tests::app();
         app.look = crate::config::Look::Panels;
         app.show_panels(true);
         let two: Vec<PathBuf> = app.trees[..2].iter().map(|t| t.path.clone()).collect();
@@ -6800,7 +6105,7 @@ pub(crate) mod tests {
     }
 
     fn on_plan() -> App {
-        let mut app = crate::inbox::tests::app();
+        let mut app = crate::marks::tests::app();
         app.look = crate::config::Look::Panels;
         app.show_panels(true);
         app.open_plan(vec![crate::scratch::Scratch {
@@ -6840,7 +6145,7 @@ pub(crate) mod tests {
             (State::Blocked, PlanState::Asks, 1),
             (State::Done, PlanState::Idle, 0),
         ] {
-            app.reports = vec![crate::inbox::tests::report(
+            app.reports = vec![crate::marks::tests::report(
                 "j1",
                 "/state/scratch",
                 state,
@@ -7043,7 +6348,7 @@ pub(crate) mod tests {
     fn the_next_key_clears_a_message_in_every_panel_the_window_and_on_plan() {
         for key in ['1', '2', '3', '4', 'j', 'k', ']'] {
             for panel in Panel::ALL {
-                let mut app = crate::inbox::tests::with_workspaces();
+                let mut app = crate::marks::tests::in_panels();
                 app.reselect(Some(app.trees[0].path.clone()));
                 app.panel = panel;
                 app.message = Some("stale".into());
@@ -7061,71 +6366,12 @@ pub(crate) mod tests {
             }
         }
         // Typing to a chat moves on from it too.
-        let mut app = crate::inbox::tests::with_workspaces();
+        let mut app = crate::marks::tests::in_panels();
         app.reselect(Some(app.trees[0].path.clone()));
         app.insert_in_window();
         app.message = Some("stale".into());
-        app.typed_in_window(KeyEvent::from(KeyCode::Char('a')));
+        app.typed_in_window();
         assert_eq!(app.message, None);
-    }
-
-    #[test]
-    fn only_what_is_typed_to_the_asking_agent_answers_it() {
-        let asks = |app: &App| {
-            app.notes_list()
-                .0
-                .iter()
-                .any(|e| e.path == app.trees[0].path && e.kind == crate::inbox::Kind::NeedsYou)
-        };
-        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
-        let type_at = |app: &mut App, at: usize, codes: &[KeyCode]| {
-            app.is_inserting = false;
-            app.reselect(Some(app.trees[at].path.clone()));
-            app.is_window_focused = true;
-            app.is_inserting = true;
-            for code in codes {
-                app.typed_in_window(key(*code));
-            }
-        };
-        // Typed in another tree's chat and left there.
-        let mut app = crate::inbox::tests::with_workspaces();
-        type_at(&mut app, 1, &[KeyCode::Char('x')]);
-        type_at(&mut app, 0, &[KeyCode::Enter]);
-        assert!(asks(&app), "nothing was said to this one");
-        // Typed and rubbed out, or cleared.
-        for gone in [
-            key(KeyCode::Backspace),
-            KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL),
-            KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
-            key(KeyCode::Esc),
-        ] {
-            let mut app = crate::inbox::tests::with_workspaces();
-            type_at(&mut app, 0, &[KeyCode::Char('x')]);
-            app.typed_in_window(gone);
-            app.typed_in_window(key(KeyCode::Enter));
-            assert!(asks(&app), "{gone:?}");
-        }
-        type_at(&mut app, 0, &[KeyCode::Char('x'), KeyCode::Enter]);
-        assert!(!asks(&app));
-        // A draft from before, which its input box shows.
-        let mut app = crate::inbox::tests::with_workspaces();
-        type_at(&mut app, 0, &[]);
-        app.is_draft_shown = true;
-        app.typed_in_window(key(KeyCode::Enter));
-        assert!(!asks(&app));
-    }
-
-    #[test]
-    fn a_planning_chats_ask_is_no_news_and_rings_no_bell_and_a_scratch_chats_still_does() {
-        let mut app = app();
-        app.scratch_root = Some(PathBuf::from("/state/scratch"));
-        app.planning = HashSet::from(["p1".to_string()]);
-        app.apply_reports(Vec::new());
-        let news = app.apply_reports(vec![
-            report("p1", State::Blocked, "/state/scratch", 5),
-            report("s1", State::Blocked, "/state/scratch", 5),
-        ]);
-        assert_eq!(news, ["job s1 needs you: s1 says"]);
     }
 
     #[test]
@@ -7139,7 +6385,7 @@ pub(crate) mod tests {
 
     #[test]
     fn one_gives_the_window_the_keys_whatever_it_shows() {
-        let mut app = crate::inbox::tests::with_workspaces();
+        let mut app = crate::marks::tests::in_panels();
         app.trees[1].agents.clear();
         app.reselect(Some(app.trees[1].path.clone()));
         app.tab = WindowTab::Info;
@@ -7166,7 +6412,7 @@ pub(crate) mod tests {
     fn a_tree_key_on_linear_or_keel_acts_on_no_tree() {
         for panel in [Panel::Linear, Panel::Keel] {
             for key in ['r', 'x', 'z', 'n', 'm', 't', 'D', 'P', 'F', 'M', 'S', ' '] {
-                let mut app = crate::inbox::tests::with_workspaces();
+                let mut app = crate::marks::tests::in_panels();
                 app.reselect(Some(app.trees[0].path.clone()));
                 app.marked.insert(app.trees[1].path.clone());
                 app.panel = panel;
@@ -7214,11 +6460,11 @@ pub(crate) mod tests {
 
     #[test]
     fn parked_trees_show_in_the_panels_until_folded() {
-        let mut app = crate::inbox::tests::with_workspaces();
+        let mut app = crate::marks::tests::in_panels();
         assert!(!app.is_folded(&Group::Parked));
         press(&mut app, KeyCode::Char('Z'));
         assert!(app.is_folded(&Group::Parked));
-        let mut app = crate::inbox::tests::app();
+        let mut app = crate::marks::tests::app();
         assert!(app.is_folded(&Group::Parked), "the table's starts folded");
         press(&mut app, KeyCode::Char('Z'));
         assert!(!app.is_folded(&Group::Parked));
@@ -7226,7 +6472,7 @@ pub(crate) mod tests {
 
     #[test]
     fn the_cursor_put_on_a_tree_follows_it_into_parked_as_records_are_read() {
-        let mut app = crate::inbox::tests::with_workspaces();
+        let mut app = crate::marks::tests::in_panels();
         let path = app.trees[0].path.clone();
         app.reveal(path.clone());
         let parked = Sidecar {
@@ -7235,76 +6481,6 @@ pub(crate) mod tests {
         };
         app.apply_sidecars(HashMap::from([(path.clone(), parked)]));
         assert_eq!(app.current().map(|t| t.path.clone()), Some(path));
-    }
-
-    #[test]
-    fn shift_w_opens_the_next_that_needs_you_from_the_window_and_from_plan() {
-        for is_plan in [false, true] {
-            let mut app = crate::inbox::tests::with_workspaces();
-            app.pools.clear();
-            app.reselect(Some(app.trees[1].path.clone()));
-            let first = app.notes_list().0[0].tree.clone();
-            app.is_plan = is_plan;
-            app.is_window_focused = true;
-            press(&mut app, KeyCode::Char('W'));
-            assert!(!app.is_plan && app.picker.is_none());
-            assert_eq!(
-                app.window_tree().map(|t| t.name.as_str()),
-                Some(first.as_str()),
-                "on to the oldest that waits"
-            );
-        }
-    }
-
-    #[test]
-    fn e_lists_what_needs_you_on_plan_and_gives_its_keys_back() {
-        for is_window_focused in [false, true] {
-            let mut app = on_plan();
-            app.is_window_focused = is_window_focused;
-            press(&mut app, KeyCode::Char('e'));
-            assert!(app.is_notes_shown());
-            press(&mut app, KeyCode::Char('j'));
-            assert_eq!(app.notes, Some(1), "its keys are the list's");
-            press(&mut app, KeyCode::Esc);
-            assert!(!app.is_notes_shown() && app.is_plan);
-            press(&mut app, KeyCode::Char('3'));
-            assert_eq!(app.plan_focus, 3, "and Plan's again");
-        }
-    }
-
-    #[test]
-    fn a_failed_prs_age_outlives_a_switch_until_its_workspaces_prs_are_read_again() {
-        let mut app = crate::inbox::tests::with_workspaces();
-        let zeta = PathBuf::from("/code/zeta");
-        let mut tree = app
-            .pools
-            .iter()
-            .find(|p| p.away.checkout == zeta)
-            .unwrap()
-            .trees[0]
-            .clone();
-        let mut ship = app.trees[2].ship.clone().unwrap();
-        ship.branch = "zeta-work".into();
-        tree.ship = Some(ship);
-        let about = (crate::inbox::Kind::Failed, tree.path.clone());
-        app.away_live.insert(zeta.clone(), vec![tree.clone()]);
-        app.away_ships.insert(zeta.clone());
-        app.watch_waiting();
-        let since = std::time::SystemTime::now() - Duration::from_secs(600);
-        app.watch.since.insert(about.clone(), since);
-        // A switch elsewhere: the next workspace reads from nothing.
-        let mut next = crate::inbox::tests::with_workspaces();
-        next.keep_watch(app.take_watch());
-        next.watch_waiting();
-        next.away_live.insert(zeta.clone(), vec![tree.clone()]);
-        next.away_ships.insert(zeta.clone());
-        next.watch_waiting();
-        assert_eq!(next.waiting_since(&about), Some(since));
-        // Read and passing, it is forgotten.
-        tree.ship = None;
-        next.away_live.insert(zeta, vec![tree]);
-        next.watch_waiting();
-        assert_eq!(next.waiting_since(&about), None);
     }
 
     #[test]
@@ -7330,7 +6506,7 @@ pub(crate) mod tests {
     fn the_palettes_commands_are_on_the_tree_they_name_from_every_panel() {
         for panel in Panel::ALL {
             let with = || {
-                let mut app = crate::inbox::tests::with_workspaces();
+                let mut app = crate::marks::tests::in_panels();
                 app.reselect(Some(app.trees[1].path.clone()));
                 app.panel = panel;
                 app
@@ -7358,14 +6534,9 @@ pub(crate) mod tests {
             assert!(app.is_issues && !app.is_plan, "{panel:?}");
             let mut app = with();
             assert_eq!(run_command(&mut app, "planning"), Outcome::Plan);
-            // Gone to, its tree has the keys, so none acts on another panel's row.
-            let mut app = with();
-            app.pools.clear();
-            run_command(&mut app, "next thing that needs you");
-            assert_eq!(app.panel, Panel::Trees, "{panel:?}");
         }
         // Neither the double nor zoom is offered where there is neither.
-        let mut app = crate::inbox::tests::with_workspaces();
+        let mut app = crate::marks::tests::in_panels();
         app.open_palette();
         let labels: Vec<String> = app.commands().into_iter().map(|c| c.label).collect();
         assert!(
@@ -7385,85 +6556,6 @@ pub(crate) mod tests {
             press(&mut app, KeyCode::Char('n'));
             assert!(!app.is_help && app.is_plan);
         }
-    }
-
-    #[test]
-    fn an_ask_answered_and_still_there_a_while_on_waits_again() {
-        let asks = |app: &App| {
-            app.notes_list()
-                .0
-                .iter()
-                .any(|e| e.path == app.trees[0].path && e.kind == crate::inbox::Kind::NeedsYou)
-        };
-        let mut app = crate::inbox::tests::with_workspaces();
-        app.reselect(Some(app.trees[0].path.clone()));
-        app.is_window_focused = true;
-        app.dialog = Some(vec!["Left".into(), "Right".into()]);
-        press(&mut app, KeyCode::Char('1'));
-        app.watch_waiting();
-        assert!(!asks(&app), "answered");
-        let long_ago = Instant::now().checked_sub(ANSWER_TAKES).unwrap();
-        for at in app.watch.answered.values_mut() {
-            *at = long_ago;
-        }
-        app.watch_waiting();
-        assert!(asks(&app), "it asks still, or again");
-        // One put away with `x` stays so.
-        let mut app = crate::inbox::tests::with_workspaces();
-        press(&mut app, KeyCode::Char('e'));
-        let (items, _) = app.notes_list();
-        let at = items
-            .iter()
-            .position(|e| e.path == app.trees[0].path)
-            .unwrap();
-        app.notes = Some(at);
-        press(&mut app, KeyCode::Char('x'));
-        app.watch_waiting();
-        assert!(!asks(&app));
-    }
-
-    #[test]
-    fn the_notifications_cursor_stays_on_its_item_as_others_resolve() {
-        let mut app = crate::inbox::tests::with_workspaces();
-        press(&mut app, KeyCode::Char('e'));
-        press(&mut app, KeyCode::Char('j'));
-        press(&mut app, KeyCode::Char('j'));
-        let on = app.notes_list().0[app.notes.unwrap()].about();
-        // The first resolves.
-        let first = app.notes_list().0[0].clone();
-        app.reports
-            .retain(|r| r.dir.as_ref().is_none_or(|d| !d.starts_with(&first.path)));
-        assert_ne!(app.notes_list().0[0].about(), first.about());
-        app.hold_cursors();
-        assert_eq!(app.notes_list().0[app.notes.unwrap()].about(), on);
-    }
-
-    #[test]
-    fn the_notifications_open_at_the_top_though_what_was_there_has_moved_down() {
-        let mut app = crate::inbox::tests::with_workspaces();
-        let first = app.notes_list().0[0].about();
-        // Tree 4's, which is listed below it, seen first this time.
-        let four = app.trees[0].path.clone();
-        let next = app.notes_list().0.into_iter().find(|e| e.path == four);
-        press(&mut app, KeyCode::Char('e'));
-        press(&mut app, KeyCode::Esc);
-        app.watch
-            .since
-            .insert(next.unwrap().about(), std::time::UNIX_EPOCH);
-        assert_ne!(app.notes_list().0[0].about(), first);
-        press(&mut app, KeyCode::Char('e'));
-        assert_eq!(app.notes, Some(0));
-    }
-
-    #[test]
-    fn shift_w_from_a_chat_opened_over_the_notifications_leaves_them_closed() {
-        let mut app = crate::inbox::tests::with_workspaces();
-        app.pools.clear();
-        press(&mut app, KeyCode::Char('e'));
-        // A started agent's chat opens, with the keys.
-        app.is_window_focused = true;
-        press(&mut app, KeyCode::Char('W'));
-        assert!(!app.is_notes_shown());
     }
 
     #[test]
@@ -7505,21 +6597,8 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn an_ask_waits_until_a_key_once_you_have_been_taken_to_another_tree() {
-        let mut app = crate::inbox::tests::with_workspaces();
-        app.is_agents_read = true;
-        app.arriving = Some((app.trees[1].path.clone(), crate::inbox::Kind::Failed));
-        assert_eq!(app.next_ask(), None, "still on the way");
-        app.arrival();
-        assert_eq!(app.next_ask(), None, "landed on what was picked");
-        assert_eq!(app.current().map(|t| t.name.as_str()), Some("2"));
-        press(&mut app, KeyCode::Char('j'));
-        assert!(app.next_ask().is_some(), "moved on, it opens");
-    }
-
-    #[test]
     fn a_question_that_opened_by_itself_takes_no_number_for_a_moment() {
-        let mut app = crate::inbox::tests::with_workspaces();
+        let mut app = crate::marks::tests::in_panels();
         app.reselect(Some(app.trees[0].path.clone()));
         app.is_window_focused = true;
         app.dialog = Some(vec!["Yes".into(), "No".into()]);
@@ -7536,88 +6615,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn an_ask_answered_before_a_switch_waits_again_if_it_is_still_there() {
-        let mut app = crate::inbox::tests::with_workspaces();
-        app.reselect(Some(app.trees[0].path.clone()));
-        app.is_window_focused = true;
-        app.dialog = Some(vec!["Left".into(), "Right".into()]);
-        let about = (crate::inbox::Kind::NeedsYou, app.trees[0].path.clone());
-        press(&mut app, KeyCode::Char('1'));
-        app.watch_waiting();
-        // There, the workspace left is another, not read yet.
-        let mut next = crate::inbox::tests::with_workspaces();
-        next.put_away = app.put_away.clone();
-        next.keep_watch(app.take_watch());
-        let left = next.trees.remove(0);
-        next.pools.push(crate::inbox::Pool {
-            away: crate::inbox::Away {
-                name: "left".into(),
-                checkout: "/code/left".into(),
-            },
-            trees: vec![Tree {
-                leased_at: Some("2026-01-01T09:00:00-05:00".into()),
-                ..left.clone()
-            }],
-            sidecars: Default::default(),
-        });
-        let waits = |app: &App| app.notes_list().0.iter().any(|e| e.about() == about);
-        let long_ago = Instant::now().checked_sub(ANSWER_TAKES).unwrap();
-        *next.watch.answered.get_mut(&about).unwrap() = long_ago;
-        next.reports.retain(|r| r.job != "j4");
-        next.watch_waiting();
-        assert!(!waits(&next), "not read there yet");
-        // Read, and asking still.
-        next.reports.push(crate::inbox::tests::report(
-            "j4",
-            "/pool/4/app",
-            State::Blocked,
-            "Where should the inbox sit?",
-            120,
-        ));
-        next.away_live.insert("/code/left".into(), vec![left]);
-        next.watch_waiting();
-        assert!(waits(&next), "{:?}", next.put_away);
-    }
-
-    #[test]
-    fn r_after_going_to_an_item_returns_its_tree_though_another_is_marked() {
-        let mut app = crate::inbox::tests::with_workspaces();
-        app.pools.clear();
-        app.marked.insert(app.trees[1].path.clone());
-        press(&mut app, KeyCode::Char('W'));
-        app.is_window_focused = false;
-        let shown = app.window_tree().unwrap().name.clone();
-        assert_ne!(shown, "2");
-        press(&mut app, KeyCode::Char('r'));
-        let pending = app.pending.as_ref().unwrap();
-        let names: Vec<&str> = pending.trees.iter().map(|t| t.name.as_str()).collect();
-        assert_eq!(names, [shown.as_str()]);
-    }
-
-    #[test]
-    fn going_to_another_workspace_from_the_notifications_waits_for_what_runs_here() {
-        let mut app = crate::inbox::tests::with_workspaces();
-        let (items, _) = app.notes_list();
-        let away = items.iter().position(|e| e.away.is_some());
-        app.notes = away;
-        let path = app.trees[0].path.clone();
-        app.jobs.insert(path.clone(), JobState::Queued(Kind::Fix));
-        assert_eq!(press(&mut app, KeyCode::Enter), Outcome::Continue);
-        assert!(
-            app.message
-                .as_deref()
-                .unwrap()
-                .contains("still running here")
-        );
-        app.jobs.remove(&path);
-        app.notes = away;
-        assert!(matches!(
-            press(&mut app, KeyCode::Enter),
-            Outcome::SwitchTo { .. }
-        ));
-    }
-
-    #[test]
     fn tab_switches_screens_from_the_window_in_normal_whatever_it_shows() {
         for tab in [
             WindowTab::Chat,
@@ -7625,7 +6622,7 @@ pub(crate) mod tests {
             WindowTab::Pr,
             WindowTab::Info,
         ] {
-            let mut app = crate::inbox::tests::with_workspaces();
+            let mut app = crate::marks::tests::in_panels();
             app.reselect(Some(app.trees[0].path.clone()));
             app.tab = tab;
             app.is_window_focused = true;
@@ -7635,44 +6632,8 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn shift_w_goes_round_everything_that_needs_you_though_one_tree_has_two() {
-        let mut app = crate::inbox::tests::with_workspaces();
-        app.pools.clear();
-        // Tree 4 asks and its PR failed too.
-        let ship = app.trees[2].ship.clone();
-        app.trees[0].ship = ship;
-        app.watch_waiting();
-        let all: Vec<crate::inbox::About> = app.notes_list().0.iter().map(|e| e.about()).collect();
-        assert!(all.len() >= 4, "{all:?}");
-        let mut seen = HashSet::new();
-        for _ in 0..all.len() {
-            app.is_window_focused = false;
-            press(&mut app, KeyCode::Char('W'));
-            seen.insert(app.watch.gone_to.clone().unwrap());
-        }
-        assert_eq!(seen.len(), all.len(), "{seen:?}");
-    }
-
-    #[test]
-    fn shift_w_from_another_panel_leaves_the_keys_on_the_tree_it_shows() {
-        for panel in [Panel::Linear, Panel::Keel] {
-            let mut app = crate::inbox::tests::with_workspaces();
-            app.pools.clear();
-            app.reports.clear();
-            app.panel = panel;
-            app.hold_cursors();
-            press(&mut app, KeyCode::Char('W'));
-            assert_eq!(app.window_tree().map(|t| t.name.as_str()), Some("7"));
-            let Outcome::Queue(jobs) = press(&mut app, KeyCode::Char('F')) else {
-                panic!("F sends it: {panel:?} {:?}", app.message);
-            };
-            assert_eq!(jobs[0].tree.name, "7", "{panel:?}");
-        }
-    }
-
-    #[test]
     fn a_digit_past_a_questions_choices_stays_with_it() {
-        let mut app = crate::inbox::tests::with_workspaces();
+        let mut app = crate::marks::tests::in_panels();
         app.reselect(Some(app.trees[0].path.clone()));
         app.is_window_focused = true;
         app.dialog = Some(vec!["Left".into(), "Right".into()]);
@@ -7683,7 +6644,7 @@ pub(crate) mod tests {
 
     #[test]
     fn in_the_table_layout_z_shelves_the_tree_under_the_cursor_whatever_is_marked() {
-        let mut app = crate::inbox::tests::app();
+        let mut app = crate::marks::tests::app();
         app.marked.insert(app.trees[1].path.clone());
         app.reselect(Some(app.trees[0].path.clone()));
         let Outcome::Record { path, .. } = press(&mut app, KeyCode::Char('z')) else {
@@ -7695,129 +6656,9 @@ pub(crate) mod tests {
         assert_eq!(press(&mut app, KeyCode::Char('z')), Outcome::Continue);
     }
 
-    /// The PR answer for tree 7 of the inbox fixture, at `stage`.
-    fn tree_7s_pr(app: &App, stage: Stage) -> Result<Answer, String> {
-        let ship = crate::ship::Ship {
-            stage,
-            ..(**app.trees.iter().find_map(|t| t.ship.as_ref()).unwrap()).clone()
-        };
-        Ok(Answer {
-            ships: [("/pool/7/app".into(), ship)].into(),
-            ..Answer::default()
-        })
-    }
-
-    #[test]
-    fn a_failure_sent_waits_again_once_it_fails_again_or_was_never_sent() {
-        let waits = |app: &App| {
-            let (needs, _) = app.notes_list();
-            needs.iter().any(|e| e.kind == crate::inbox::Kind::Failed)
-        };
-        let sent = || {
-            let mut app = crate::inbox::tests::with_workspaces();
-            app.apply_ship(tree_7s_pr(&app, Stage::CiFailed));
-            app.watch_waiting();
-            app.reselect(Some("/pool/7/app".into()));
-            let Outcome::Queue(jobs) = press(&mut app, KeyCode::Char('F')) else {
-                panic!("F sends it");
-            };
-            assert!(!waits(&app), "sent");
-            (app, jobs.into_iter().next().unwrap())
-        };
-        // Still failing at the next read, it stays off.
-        let (mut app, _) = sent();
-        let failing = tree_7s_pr(&app, Stage::CiFailed);
-        app.apply_ship(failing.clone());
-        app.watch_waiting();
-        assert!(!waits(&app), "not again for the same failure");
-        // Its checks run again and fail again.
-        let checks = tree_7s_pr(&app, Stage::Checks);
-        app.apply_ship(checks);
-        app.watch_waiting();
-        app.apply_ship(failing);
-        app.watch_waiting();
-        assert!(waits(&app), "it failed again");
-        // Reading what failed did not work.
-        let (mut app, job) = sent();
-        app.job_finished(job, false, "gh: no log".into());
-        assert!(waits(&app), "never read");
-        // It never reached the agent.
-        let (mut app, _) = sent();
-        app.unsent("7");
-        assert!(waits(&app), "never sent");
-    }
-
-    #[test]
-    fn the_tree_arrived_at_keeps_the_cursor_as_agents_and_prs_are_first_read() {
-        use crate::inbox::tests::{agent, tree};
-        let trees: Vec<Tree> = ["1", "2", "3"]
-            .iter()
-            .map(|n| {
-                tree(
-                    &format!("/pool/{n}/app"),
-                    n,
-                    &format!("work-{n}"),
-                    Vec::new(),
-                )
-            })
-            .collect();
-        let order =
-            |app: &App| -> Vec<String> { app.visible().iter().map(|t| t.name.clone()).collect() };
-        let on = |app: &App| app.current().map(|t| t.name.clone());
-        let mut app = App::new(None);
-        app.trees = trees;
-        app.is_loaded = true;
-        let unread = order(&app);
-        let waits = crate::inbox::Kind::NeedsYou;
-        app.arriving = Some((format!("/pool/{}/app", unread[1]).into(), waits));
-        assert_eq!(app.arrival(), None, "no agent is read, so nothing opens");
-        assert_eq!(on(&app), Some(unread[1].clone()), "before any read");
-        app.reselect(Some(format!("/pool/{}/app", unread[2]).into()));
-        app.arrival();
-        assert_eq!(on(&app), Some(unread[2].clone()), "moved since, left there");
-        app.is_cursor_held = false;
-        app.arriving = Some((format!("/pool/{}/app", unread[0]).into(), waits));
-        assert_eq!(app.arrival(), None);
-        assert_eq!(on(&app), Some(unread[0].clone()));
-        // The last one's agent waits on you, so it sorts first.
-        let last = PathBuf::from(format!("/pool/{}/app", unread[2]));
-        app.apply_agents(&HashMap::from([(
-            last,
-            vec![agent("asks", "j", Status::Waiting)],
-        )]));
-        assert_eq!(order(&app)[0], unread[2], "it did re-sort");
-        assert_eq!(on(&app), Some(unread[0].clone()));
-        // And then the first read of the PRs sorts another above it.
-        let mut app = App::new(None);
-        app.trees = ["1", "2", "3"]
-            .iter()
-            .map(|n| {
-                tree(
-                    &format!("/pool/{n}/app"),
-                    n,
-                    &format!("work-{n}"),
-                    Vec::new(),
-                )
-            })
-            .collect();
-        app.is_loaded = true;
-        app.is_agents_read = true;
-        let merged = crate::inbox::Kind::Merged;
-        app.arriving = Some((format!("/pool/{}/app", unread[0]).into(), merged));
-        app.arrival();
-        let mut ship = crate::inbox::tests::app().trees[2].ship.clone().unwrap();
-        ship.branch = format!("work-{}", unread[2]);
-        app.apply_ship(Ok(Answer {
-            ships: [(format!("/pool/{}/app", unread[2]).into(), *ship)].into(),
-            ..Answer::default()
-        }));
-        assert_eq!(order(&app)[0], unread[2], "it did re-sort");
-        assert_eq!(on(&app), Some(unread[0].clone()));
-    }
-
     #[test]
     fn a_zoom_or_double_from_a_screen_too_small_for_the_panels_is_not_in_them() {
-        let mut app = crate::inbox::tests::with_workspaces();
+        let mut app = crate::marks::tests::in_panels();
         app.show_panels(false);
         app.reselect(Some(app.trees[0].path.clone()));
         app.toggle_double();
@@ -7838,7 +6679,7 @@ pub(crate) mod tests {
             app
         };
         let lease = |app: &mut App| {
-            let mut tree = crate::inbox::tests::tree("/pool/20/app", "20", "anb-90", Vec::new());
+            let mut tree = crate::marks::tests::tree("/pool/20/app", "20", "anb-90", Vec::new());
             tree.sidecar = Some(Box::new(Sidecar {
                 ticket: Some("ANB-90".into()),
                 ..Sidecar::leased_now()
@@ -7868,57 +6709,10 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_message_typed_to_an_asking_agent_takes_its_ask_off_what_waits() {
-        let asks = |app: &App| {
-            app.notes_list()
-                .0
-                .iter()
-                .any(|e| e.path == app.trees[0].path && e.kind == crate::inbox::Kind::NeedsYou)
-        };
-        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
-        let mut app = crate::inbox::tests::with_workspaces();
-        app.reselect(Some(app.trees[0].path.clone()));
-        app.insert_in_window();
-        // Enter on an empty box sends nothing, nor does a line rubbed out.
-        app.typed_in_window(key(KeyCode::Enter));
-        assert!(asks(&app), "nothing was said");
-        for c in "the second".chars() {
-            app.typed_in_window(key(KeyCode::Char(c)));
-        }
-        // Shift+Enter and its like only break the line.
-        app.typed_in_window(KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT));
-        assert!(asks(&app), "not sent yet");
-        app.typed_in_window(key(KeyCode::Enter));
-        assert!(!asks(&app));
-        // A digit typed at a dialog's choices answers it too.
-        let mut app = crate::inbox::tests::with_workspaces();
-        app.reselect(Some(app.trees[0].path.clone()));
-        app.insert_in_window();
-        app.dialog = Some(vec!["Left".into(), "Right".into()]);
-        app.typed_in_window(key(KeyCode::Char('3')));
-        assert!(asks(&app), "no such choice");
-        app.typed_in_window(key(KeyCode::Char('2')));
-        assert!(!asks(&app));
-    }
-
-    #[test]
     fn ctrl_c_quits_from_the_plan_screen_as_from_any() {
         let mut app = on_plan();
         let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
         assert_eq!(app.handle_key(ctrl_c), Outcome::Quit);
-    }
-
-    #[test]
-    fn the_plan_screen_takes_the_mouse_for_the_count_alone() {
-        let mut app = on_plan();
-        assert!(app.wants_mouse(), "the count takes a click");
-        // What is done is listed too, but not counted.
-        app.trees.retain(|t| t.name == "2");
-        app.pools.clear();
-        app.reports.retain(|r| r.job == "j2");
-        let (needs, done) = app.notes_list();
-        assert!(needs.is_empty() && !done.is_empty());
-        assert!(!app.wants_mouse());
     }
 
     #[test]
@@ -7998,7 +6792,7 @@ pub(crate) mod tests {
 
     #[test]
     fn m_asks_an_approved_prs_agent_to_merge_it_and_nothing_else() {
-        let mut app = crate::inbox::tests::app();
+        let mut app = crate::marks::tests::app();
         app.look = crate::config::Look::Panels;
         app.show_panels(true);
         select(&mut app, "7");
@@ -8025,7 +6819,7 @@ pub(crate) mod tests {
 
     #[test]
     fn n_on_the_panels_row_of_free_trees_starts_in_the_lowest() {
-        let mut app = crate::inbox::tests::app();
+        let mut app = crate::marks::tests::app();
         for (tree, name) in app.trees.iter_mut().take(2).zip(["12", "3"]) {
             tree.status = "available".into();
             tree.name = name.into();
@@ -8066,7 +6860,7 @@ pub(crate) mod tests {
             (crate::config::Look::Table, true),
             (crate::config::Look::Panels, false),
         ] {
-            let mut app = crate::inbox::tests::app();
+            let mut app = crate::marks::tests::app();
             app.reselect(Some(app.trees[0].path.clone()));
             app.look = look;
             app.show_panels(true);
@@ -9094,17 +7888,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_scratch_chat_asking_something_is_nobodys_news() {
-        let mut app = app();
-        app.scratch_root = Some(PathBuf::from("/state/scratch"));
-        app.apply_reports(vec![
-            report("s1", State::Blocked, "/state/scratch", 5),
-            report("o1", State::Blocked, "/elsewhere/app", 5),
-        ]);
-        assert_eq!(app.elsewhere(), 1);
-    }
-
-    #[test]
     fn a_base_typed_that_names_no_branch_keeps_the_box_open() {
         let mut app = app();
         app.base = Some("development".into());
@@ -9924,7 +8707,6 @@ pub(crate) mod tests {
             app.says(four).is_none(),
             "tree 4 was returned and handed out again since"
         );
-        assert_eq!(app.elsewhere(), 1, "it waits on you outside the pool");
     }
 
     #[test]
@@ -9940,7 +8722,6 @@ pub(crate) mod tests {
         assert_eq!(app.says(eight).unwrap().report.job, "ask");
         assert_eq!(rows(&app), ["8", "4", "7"], "waiting on you, so first");
         assert_eq!(app.needing_you(), 1);
-        assert_eq!(app.elsewhere(), 0, "a finished job outside needs nothing");
     }
 
     #[test]
@@ -9960,18 +8741,15 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_assistant_says_nothing_on_its_row_but_still_rings_the_bell() {
+    fn the_assistant_says_nothing_on_its_row() {
         let mut app = app_with_main();
-        let assistant = |state| Report {
+        let assistant = Report {
             name: assistant::NAME.into(),
-            ..report("c0", state, "/repo", 1)
+            ..report("c0", State::Blocked, "/repo", 1)
         };
-        app.apply_reports(vec![assistant(State::Working)]);
-        let news = app.apply_reports(vec![assistant(State::Blocked)]);
-        assert_eq!(news, [format!("{} needs you: c0 says", assistant::NAME)]);
+        app.apply_reports(vec![assistant]);
         let main = app.trees.iter().find(|t| t.is_main).unwrap();
         assert!(app.says(main).is_none());
-        assert_eq!(app.elsewhere(), 0);
     }
 
     fn choice(path: &str, held: Option<usize>) -> Choice {
@@ -10081,7 +8859,7 @@ pub(crate) mod tests {
 
     #[test]
     fn w_lists_the_workspaces_from_every_panel_and_from_plan_which_takes_the_keys() {
-        let mut app = crate::inbox::tests::with_workspaces();
+        let mut app = crate::marks::tests::in_panels();
         app.checkout = PathBuf::from("/repo");
         for panel in Panel::ALL {
             app.panel = panel;
@@ -10121,7 +8899,7 @@ pub(crate) mod tests {
 
     #[test]
     fn keels_cursor_moves_among_the_steps_and_starts_again_on_another_trees_run() {
-        let mut app = crate::inbox::tests::with_workspaces();
+        let mut app = crate::marks::tests::in_panels();
         let (four, two) = (app.trees[0].path.clone(), app.trees[1].path.clone());
         for (path, at) in [(&four, Some(5)), (&two, Some(2))] {
             app.runs.insert(path.clone(), run_at(path, at));
@@ -10164,7 +8942,7 @@ pub(crate) mod tests {
 
     #[test]
     fn enter_on_keel_shows_the_run_in_the_window_and_says_so_where_none_holds_it() {
-        let mut app = crate::inbox::tests::with_workspaces();
+        let mut app = crate::marks::tests::in_panels();
         let path = app.trees[0].path.clone();
         app.reselect(Some(path.clone()));
         app.panel = Panel::Keel;
@@ -10179,7 +8957,7 @@ pub(crate) mod tests {
     /// Tree 4 of the fixture on ANB-41, In Progress and read, with tree 2 on
     /// none, and [3] Linear with the keys.
     fn on_linear() -> App {
-        let mut app = crate::inbox::tests::with_workspaces();
+        let mut app = crate::marks::tests::in_panels();
         app.tree_issues = crate::tree_issues::tests::one_read();
         let record = app.trees[0].sidecar.as_mut().unwrap();
         record.ticket = Some("ANB-41".into());
@@ -10452,7 +9230,7 @@ pub(crate) mod tests {
     #[test]
     fn brackets_step_the_windows_tabs_from_every_panel() {
         for panel in Panel::ALL {
-            let mut app = crate::inbox::tests::with_workspaces();
+            let mut app = crate::marks::tests::in_panels();
             app.reselect(Some(app.trees[0].path.clone()));
             app.panel = panel;
             let before = app.shown_tab();
@@ -10561,11 +9339,7 @@ pub(crate) mod tests {
             PathBuf::from("/p/8/app"),
             vec![at_prompt],
         )]));
-        let news = app.apply_reports(vec![report]);
-        assert!(
-            news.is_empty(),
-            "a tree's ask waits rather than making news"
-        );
+        app.apply_reports(vec![report]);
         assert_eq!(app.needing_you(), 1);
         assert_eq!(app.visible()[0].name, "8", "it sorts first");
         select(&mut app, "8");
@@ -10573,31 +9347,6 @@ pub(crate) mod tests {
             press(&mut app, KeyCode::Enter),
             Outcome::Chat { tree, .. } if tree == "8"
         ));
-    }
-
-    #[test]
-    fn news_puts_what_needs_you_first() {
-        let mut app = app();
-        // The assistant's answer, the one finish that is news, came last.
-        let answer = |state| Report {
-            name: assistant::NAME.into(),
-            ..report("answer", state, "/p/4/app", 1)
-        };
-        app.apply_reports(vec![
-            answer(State::Working),
-            report("ask", State::Working, "/p/8/app", 2),
-        ]);
-        let news = app.apply_reports(vec![
-            answer(State::Done),
-            report("ask", State::Blocked, "/p/8/app", 2),
-        ]);
-        assert_eq!(
-            news,
-            [
-                "job ask needs you: ask says".to_string(),
-                format!("{} done: answer says", assistant::NAME),
-            ]
-        );
     }
 
     #[test]
@@ -10765,30 +9514,6 @@ pub(crate) mod tests {
             press(&mut app, KeyCode::Char('A')),
             Outcome::Chat { command, .. } if command == ["claude", "attach", "latest"]
         ));
-    }
-
-    #[test]
-    fn news_is_announced_once_and_never_on_the_first_read() {
-        let mut app = app();
-        assert!(
-            app.apply_reports(vec![report("a", State::Blocked, "/p/4/app", 1)])
-                .is_empty()
-        );
-        let reports = vec![
-            report("a", State::Blocked, "/p/4/app", 1),
-            report("b", State::Working, "/p/8/app", 1),
-        ];
-        assert!(
-            app.apply_reports(reports).is_empty(),
-            "still blocked is no news"
-        );
-        let news = app.apply_reports(vec![
-            report("a", State::Working, "/p/4/app", 1),
-            report("b", State::Done, "/p/8/app", 1),
-        ]);
-        assert!(news.is_empty(), "an agent finishing is no news: {news:?}");
-        let news = app.apply_reports(vec![report("a", State::Blocked, "/p/4/app", 1)]);
-        assert_eq!(news, ["job a needs you: a says"]);
     }
 
     fn attachable(name: &str) -> Agent {

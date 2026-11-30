@@ -30,7 +30,7 @@ use crate::config::Look;
 use crate::diff::{Change, FileDiff, Layout as DiffLayout, Row as DiffRow, Side, ViewRow};
 use crate::dispatch::{Prompt, Purpose, Target};
 use crate::guard;
-use crate::inbox::{self, Kind};
+use crate::marks::Kind;
 use crate::phone::QUIET_ZONE;
 use crate::plugin::{Context, Spend, Usage};
 use crate::pool::{Tree, Work};
@@ -70,7 +70,6 @@ const HELP: [(&str, &[(&str, &str)]); 7] = [
             ("A", "assistant's chat"),
             ("R", "resume agent"),
             ("H", "hand off work"),
-            ("e", "notifications"),
         ],
     ),
     (
@@ -137,7 +136,6 @@ const PANELS_HELP: [(&str, &[(&str, &str)]); 8] = [
             ("i Enter", "Insert in window"),
             ("^Q", "window, Normal, panel"),
             ("1-9", "answer its question"),
-            ("W", "next needing you"),
             ("n", "new agent here"),
             ("N", "agent in new tree"),
             ("m", "message agents"),
@@ -145,7 +143,6 @@ const PANELS_HELP: [(&str, &[(&str, &str)]); 8] = [
             ("A", "assistant's chat"),
             ("R", "resume agent"),
             ("H", "hand off work"),
-            ("e", "notifications"),
             ("^P", "command palette"),
         ],
     ),
@@ -349,10 +346,6 @@ pub fn draw(
                 let [body, detail] =
                     Layout::vertical([Constraint::Fill(1), Constraint::Length(DETAIL_HEIGHT)])
                         .areas(windows.top);
-                // Unboxed, the table gives the count a row of its own.
-                let count = u16::from(count_area(app, frame.area()).is_some());
-                let [_, body] =
-                    Layout::vertical([Constraint::Length(count), Constraint::Fill(1)]).areas(body);
                 draw_table(frame, app, body, false, false);
                 draw_detail(frame, app, detail);
             } else {
@@ -412,17 +405,12 @@ pub fn draw(
         || app.phone.is_some()
         || app.scratch_menu.is_some()
         || app.is_help
-        || app.is_notes_shown()
     {
-        // The count stays bright and live; only what the popup sits over
-        // dims.
         let area = frame.area();
         frame
             .buffer_mut()
             .set_style(area, Style::new().add_modifier(Modifier::DIM));
     }
-    // Drawn over the dimming, so it stays bright under a popup.
-    draw_count(frame, app);
     if let Some(chat) = popup_chat {
         draw_chat(frame, app, chat);
     } else if floating_tab {
@@ -460,17 +448,12 @@ pub fn draw(
         } else {
             draw_help(frame, &HELP, &HELP_COLUMNS);
         }
-    } else if app.is_notes_shown() {
-        draw_notes(frame, app);
     }
     // The palette opens over whatever is on screen, a chat's popup too.
     if let Some(palette) = &app.palette {
         draw_palette(frame, app, palette);
     }
 }
-
-/// The widest the notifications get.
-const NOTES_WIDTH: u16 = 72;
 
 /// An entry's mark and its colour: asking, failed or died, or done.
 fn mark_of(kind: Kind) -> (&'static str, Color) {
@@ -480,128 +463,6 @@ fn mark_of(kind: Kind) -> (&'static str, Color) {
         Kind::Failed | Kind::Died => ("✗", t.danger),
         Kind::Done | Kind::Merged => ("✓", t.success),
     }
-}
-
-/// The notifications, under the count at the top right: what needs action,
-/// then what is done, each a row of its tree, ticket, what it needs and its
-/// age, the one under the cursor highlighted for Enter.
-fn draw_notes(frame: &mut Frame, app: &App) {
-    let t = theme();
-    let screen = frame.area();
-    let width = screen.width.saturating_sub(2).min(NOTES_WIDTH);
-    let inner_width = usize::from(width.saturating_sub(4));
-    let (needs, done) = app.notes_list();
-    let at = app
-        .notes
-        .unwrap_or(0)
-        .min((needs.len() + done.len()).saturating_sub(1));
-    let mut lines: Vec<Line> = Vec::new();
-    // Where the item under the cursor starts and ends, to keep it in view.
-    let mut cursor = (0, 0);
-    let mut item = 0;
-    let mut section = |lines: &mut Vec<Line<'static>>,
-                       head: &str,
-                       colour: Color,
-                       entries: &[inbox::Entry],
-                       none: &str| {
-        lines.push(Line::styled(
-            head.to_string(),
-            fg(colour).add_modifier(Modifier::BOLD),
-        ));
-        if entries.is_empty() {
-            lines.push(Line::styled(none.to_string(), fg(t.muted)));
-        }
-        for entry in entries {
-            let start = lines.len();
-            let (mark, colour) = mark_of(entry.kind);
-            let place = inbox::place_of(entry).replace(':', " ");
-            // A PR's failure has no time, and no space for one.
-            let age = entry.at.map(|at| format!("  {}", reports::age(at)));
-            let age = age.unwrap_or_default();
-            let head = format!("{mark} {place}");
-            // What it needs, as [2] Trees' STATUS says it; what the agent
-            // wrote is in its chat.
-            let action = match entry.kind {
-                Kind::Done => "done",
-                Kind::Merged => "merged",
-                kind => asks_for(kind),
-            };
-            let tail = format!("{action}{age}");
-            let title = entry.title.clone().unwrap_or_default();
-            let width = |text: &str| Line::raw(text).width();
-            let room = inner_width.saturating_sub(width(&head) + width(&tail) + 2);
-            let title = fit(&title, room);
-            let pad = inner_width.saturating_sub(width(&head) + 1 + width(&title) + width(&tail));
-            let style = if item == at { t.cursor } else { Style::new() };
-            lines.push(
-                Line::from(vec![
-                    Span::styled(head, fg(colour).add_modifier(Modifier::BOLD)),
-                    Span::raw(format!(" {title}{}", " ".repeat(pad))),
-                    Span::styled(action, fg(colour)),
-                    Span::styled(age, fg(t.muted)),
-                ])
-                .style(style),
-            );
-            if item == at {
-                cursor = (start, lines.len());
-            }
-            item += 1;
-        }
-    };
-    section(
-        &mut lines,
-        "NEEDS ACTION · stopped until you act",
-        t.warning,
-        &needs,
-        "Nothing needs you.",
-    );
-    lines.push(Line::raw(""));
-    section(
-        &mut lines,
-        "DONE · finished, not working",
-        t.success,
-        &done,
-        "Nothing finished since you last looked.",
-    );
-    // Under the count, above the bar, its right edge as far in from the
-    // screen's as the count's is from the table's, so the Usage column
-    // beside the table never moves it.
-    let rows = screen_rows(app, screen);
-    let main = rows.main;
-    let (inset, top) = match rows.top {
-        Some(top) => (0, top.bottom()),
-        None => (1, windows(app, main).top.y + 1),
-    };
-    let height = u16::try_from(lines.len())
-        .unwrap_or(u16::MAX)
-        .saturating_add(2)
-        .min(main.bottom().saturating_sub(top));
-    // Scrolled only as far as keeps the item under the cursor in view.
-    let rows = usize::from(height.saturating_sub(2));
-    let offset = cursor.1.saturating_sub(rows).min(cursor.0);
-    let lines: Vec<Line> = lines.into_iter().skip(offset).collect();
-    let area = Rect {
-        x: main.right().saturating_sub(width + inset).max(screen.x),
-        y: top,
-        width,
-        height,
-    };
-    let keys = [
-        ("↑↓", "pick"),
-        ("Enter l", "open"),
-        ("x", "not now"),
-        ("Esc h", "close"),
-    ];
-    let block = popup_block(Line::styled(
-        " Notifications ",
-        fg(t.title).add_modifier(Modifier::BOLD),
-    ))
-    .title_bottom(Line::from(fitting_keys(&keys, width.saturating_sub(2))))
-    .padding(Padding::horizontal(1));
-    let inner = block.inner(area);
-    frame.render_widget(Clear, area);
-    frame.render_widget(block, area);
-    frame.render_widget(Paragraph::new(lines), inner);
 }
 
 /// The rows of commands the palette shows at most.
@@ -744,17 +605,6 @@ fn summary(app: &App, is_compact: bool) -> Vec<Span<'static>> {
             spans.push(Span::styled(
                 format!("  {n} merged"),
                 fg(t.special).add_modifier(Modifier::BOLD),
-            ));
-        }
-        let elsewhere = if is_said {
-            app.nowhere()
-        } else {
-            app.elsewhere()
-        };
-        if let n @ 1.. = elsewhere {
-            spans.push(Span::styled(
-                format!("  elsewhere: {n} need you"),
-                fg(t.warning),
             ));
         }
         if !app.marked.is_empty() {
@@ -920,7 +770,7 @@ fn agent_style(status: Option<Status>) -> (&'static str, Style) {
 /// one to check on. The main checkout with none is simply blank.
 fn agent_cell(app: &App, tree: &Tree) -> Cell<'static> {
     let agents = App::agents_of(tree);
-    let said = inbox::said(app, tree);
+    let said = crate::marks::said(app, tree);
     // The main checkout hides its cold agents, unless the lists have one
     // in them: then its newest stands for it, with their mark.
     let newest_cold = || {
@@ -930,7 +780,7 @@ fn agent_cell(app: &App, tree: &Tree) -> Cell<'static> {
             .max_by_key(|a| a.active_at)
     };
     let Some(first) = agents.first().copied().or_else(|| {
-        said.filter(|s| *s != inbox::Said::Other)
+        said.filter(|s| *s != crate::marks::Said::Other)
             .and_then(|_| newest_cold())
     }) else {
         return if tree.is_held() && !tree.is_main && app.is_agents_read {
@@ -941,9 +791,9 @@ fn agent_cell(app: &App, tree: &Tree) -> Cell<'static> {
     };
     // As the lists have it, so the row and the count agree.
     let (glyph, style) = match said {
-        Some(inbox::Said::NeedsYou) => state_style(State::Blocked),
-        Some(inbox::Said::Done) => state_style(State::Done),
-        Some(inbox::Said::Died) => state_style(State::Failed),
+        Some(crate::marks::Said::NeedsYou) => state_style(State::Blocked),
+        Some(crate::marks::Said::Done) => state_style(State::Done),
+        Some(crate::marks::Said::Died) => state_style(State::Failed),
         _ => agent_style(first.status),
     };
     let live = agents
@@ -1082,16 +932,9 @@ fn row(app: &App, tree: &Tree) -> Vec<Cell<'static>> {
     cells
 }
 
-/// Why each tree waits, or that it is done, in every workspace, by path:
-/// the panels' rows say it, without what is put away once acted on.
+/// Why each tree waits, or that it is done, by path: the panels' rows say it.
 fn why_each(app: &App) -> HashMap<PathBuf, Kind> {
-    let (needs, _) = app.notes_list();
-    // The last to land on a path is the one kept: what needs you over what
-    // is done, and an ask over a failed PR.
-    let mut entries: Vec<inbox::Entry> = inbox::done(app);
-    entries.extend(needs);
-    entries.sort_by_key(|e| std::cmp::Reverse(e.kind));
-    entries.into_iter().map(|e| (e.path, e.kind)).collect()
+    crate::marks::kinds(app)
 }
 
 /// A tree's cells in [2] Trees of the panels layout: the full table's, with
@@ -1219,12 +1062,7 @@ fn agent_said(app: &App, tree: &Tree) -> Option<(String, Style)> {
             .is_agents_read
             .then(|| ("no agent".into(), fg(theme().muted)));
     };
-    // Just answered, it is on its way, whatever the last read had.
-    let asked = (Kind::NeedsYou, tree.path.clone());
-    let status = match agent.status {
-        Some(Status::Waiting) if app.is_answered(&asked) => Some(Status::Busy),
-        status => status,
-    };
+    let status = agent.status;
     let (mark, style) = agent_style(status);
     let said = match status {
         Some(Status::Waiting) => "asks you",
@@ -2578,7 +2416,6 @@ fn panel_keys(app: &App) -> &'static [(&'static str, &'static str)] {
             ("j/k", "scroll"),
             ("n/p", "files"),
             ("[ ]", "tabs"),
-            ("W", "next needing you"),
             ("Esc", "back"),
             ("2-4", "panels"),
         ];
@@ -2589,7 +2426,6 @@ fn panel_keys(app: &App) -> &'static [(&'static str, &'static str)] {
             ("j/k", "move"),
             ("f", "send it"),
             ("O", "browser"),
-            ("W", "next needing you"),
             ("Esc", "back"),
             ("2-4", "panels"),
         ];
@@ -2606,17 +2442,11 @@ fn panel_keys(app: &App) -> &'static [(&'static str, &'static str)] {
         ];
     }
     if app.is_window_focused && !matches!(app.shown_tab(), WindowTab::Chat | WindowTab::Shell) {
-        return &[
-            ("W", "next needing you"),
-            ("[ ]", "tabs"),
-            ("Esc", "back"),
-            ("2-4", "panels"),
-        ];
+        return &[("[ ]", "tabs"), ("Esc", "back"), ("2-4", "panels")];
     }
     if app.is_window_focused {
         return &[
             ("i", "insert"),
-            ("W", "next needing you"),
             ("[ ]", "tabs"),
             ("Esc", "back"),
             ("2-4", "panels"),
@@ -2651,7 +2481,6 @@ fn panel_keys(app: &App) -> &'static [(&'static str, &'static str)] {
             ("n", "new agent"),
             ("r", "return"),
             ("w", "workspaces"),
-            ("W", "next needing you"),
             ("Space", "mark"),
             ("/", "filter"),
             ("1", "window"),
@@ -3369,7 +3198,6 @@ pub fn is_floating(app: &App) -> bool {
         || app.phone.is_some()
         || app.scratch_menu.is_some()
         || app.is_help
-        || app.is_notes_shown()
 }
 
 /// The column is under `mouse`, for its wheel and a click.
@@ -3443,75 +3271,10 @@ fn shown_tab_style() -> Style {
     theme().cursor.add_modifier(Modifier::BOLD)
 }
 
-/// The count's words, what needs action; None with nothing that does.
-fn notes_count(app: &App) -> Option<Vec<Span<'static>>> {
-    let t = theme();
-    // What waits on you alone: what is done is the tree's status, and
-    // `e` still lists it.
-    let (needs, _) = app.notes_list();
-    if needs.is_empty() {
-        return None;
-    }
-    let words = match needs.len() {
-        1 => " needs you ",
-        _ => " need you ",
-    };
-    Some(vec![
-        Span::raw(" "),
-        Span::styled(
-            format!("● {}", needs.len()),
-            fg(t.warning).add_modifier(Modifier::BOLD),
-        ),
-        Span::raw(words),
-    ])
-}
-
-/// Where the count sits on `screen`: at the right of the top row in the
-/// panels layout, else in the Trees window's top row, at its right, inside
-/// the corner.
-fn count_area(app: &App, screen: Rect) -> Option<Rect> {
-    let rows = screen_rows(app, screen);
-    let (row, inset) = match rows.top {
-        Some(top) => (top, 0),
-        None if app.is_issues || app.is_plan => return None,
-        None => (windows(app, rows.main).top, 1),
-    };
-    let width = u16::try_from(Line::from(notes_count(app)?).width()).unwrap_or(u16::MAX);
-    let width = width.min(row.width.saturating_sub(2 * inset));
-    Some(Rect {
-        x: row.right().saturating_sub(width + inset),
-        y: row.y,
-        width,
-        height: 1,
-    })
-}
-
-/// The count at the top right while anything needs action. It never takes
-/// the keys: `e` or a click opens what it counts.
-fn draw_count(frame: &mut Frame, app: &App) {
-    let (Some(area), Some(spans)) = (count_area(app, frame.area()), notes_count(app)) else {
-        return;
-    };
-    frame.render_widget(Clear, area);
-    let style = if screen_rows(app, frame.area()).top.is_some() {
-        theme().bar
-    } else {
-        Style::new()
-    };
-    frame.render_widget(Paragraph::new(Line::from(spans)).style(style), area);
-}
-
 /// What a waiting entry is, in the panels' words.
 fn asks_for(kind: Kind) -> &'static str {
     match kind {
         Kind::NeedsYou => "asks you",
-        _ => waits_for(kind),
-    }
-}
-
-/// What a waiting entry is, in a notification's words.
-pub fn waits_for(kind: Kind) -> &'static str {
-    match kind {
         Kind::Failed => "checks failed",
         Kind::Died => "agent died",
         _ => "needs you",
@@ -4052,8 +3815,8 @@ fn draw_window(frame: &mut Frame, app: &App, area: Rect, pane: &Pane, chat: Opti
         }
         return;
     }
-    // The info sits a column in from the border, as the inbox's entries
-    // do; a chat takes the whole body, as its own screen is drawn.
+    // The info sits a column in from the border; a chat takes the whole
+    // body, as its own screen is drawn.
     let body = Block::new().padding(Padding::horizontal(1)).inner(body);
     if shown_tab == WindowTab::Issue {
         draw_issue_tab(frame, app, tree, body);
@@ -4133,12 +3896,6 @@ fn draw_floating_tab(frame: &mut Frame, app: &App) {
     draw_review_tab(frame, app, tree, app.shown_tab(), true, inner);
 }
 
-/// The count is under `mouse`.
-pub fn is_on_count(app: &App, screen: Rect, mouse: ratatui::crossterm::event::MouseEvent) -> bool {
-    count_area(app, screen)
-        .is_some_and(|count| count.contains(Position::new(mouse.column, mouse.row)))
-}
-
 /// What a click on the list's screen does: on the count, opens or closes
 /// the notifications; on the project's name, with nothing else taking the
 /// keys, lists the workspaces; on a window's tab, shows it. None for
@@ -4154,11 +3911,6 @@ pub fn click(
     }
     let rows = screen_rows(app, screen);
     let at = Position::new(mouse.column, mouse.row);
-    if count_area(app, screen).is_some_and(|count| count.contains(at)) {
-        app.is_window_focused = false;
-        app.toggle_notes();
-        return Some(Outcome::Continue);
-    }
     if !app.is_plan
         && !app.is_typing()
         && app.palette.is_none()
@@ -4230,30 +3982,6 @@ fn fit(text: &str, width: usize) -> String {
     }
     out.push('…');
     out
-}
-
-/// The counts of `kinds` the picker draws for a workspace: what needs you
-/// and what failed, each by its own mark and colour.
-const COUNTS: [(&[Kind], &str); 2] = [(&[Kind::NeedsYou], "●"), (&[Kind::Failed, Kind::Died], "✗")];
-
-fn count_style(mark: &str) -> Style {
-    let t = theme();
-    match mark {
-        "●" => fg(t.warning).add_modifier(Modifier::BOLD),
-        _ => fg(t.danger),
-    }
-}
-
-/// `kinds` counted as the picker shows them: only the counts above zero,
-/// so a workspace with nothing waiting says nothing.
-fn count_spans(kinds: &[Kind]) -> Vec<Span<'static>> {
-    COUNTS
-        .iter()
-        .filter_map(|(of, mark)| {
-            let n = kinds.iter().filter(|k| of.contains(k)).count();
-            (n > 0).then(|| Span::styled(format!("{mark}{n} "), count_style(mark)))
-        })
-        .collect()
 }
 
 /// The window's info on `tree`, to fill `inner`: where it is, its
@@ -4407,7 +4135,6 @@ fn draw_picker(frame: &mut Frame, app: &App, picker: &Picker) {
     let inner = block.inner(area);
     frame.render_widget(Clear, area);
     frame.render_widget(block, area);
-    let waiting = inbox::needs_action(app);
     let shown = picker.shown();
     if shown.is_empty() {
         let none = Line::styled(" no workspace matches", fg(t.muted));
@@ -4422,19 +4149,10 @@ fn draw_picker(frame: &mut Frame, app: &App, picker: &Picker) {
                 Some((held, free)) => format!("{held} held · {free} free"),
                 None => "not listed yet".into(),
             };
-            let mine: Vec<Kind> = waiting
-                .iter()
-                .filter(|e| match &e.away {
-                    Some(away) => away.checkout == choice.checkout,
-                    None => is_here,
-                })
-                .map(|e| e.kind)
-                .collect();
             Row::new(vec![
                 Cell::from(if is_here { "●" } else { " " }).style(fg(t.accent)),
                 Cell::from(choice.name.clone()).style(Style::new().add_modifier(Modifier::BOLD)),
                 Cell::from(held).style(fg(t.info)),
-                Cell::from(Line::from(count_spans(&mine))),
                 Cell::from(choice.checkout.display().to_string()).style(fg(t.muted)),
             ])
         })
@@ -4443,7 +4161,6 @@ fn draw_picker(frame: &mut Frame, app: &App, picker: &Picker) {
         Constraint::Length(1),
         Constraint::Length(20),
         Constraint::Length(17),
-        Constraint::Length(12),
         Constraint::Fill(1),
     ];
     let table = Table::new(rows, widths).row_highlight_style(t.cursor);
@@ -7417,7 +7134,7 @@ mod sidebar_tests {
     /// and spend as `agent()` has them, and the plan as `usage()` has it,
     /// its limits resetting in 2h and 3d by the real clock the column reads.
     fn pool_on(name: &str) -> App {
-        let mut app = crate::inbox::tests::app();
+        let mut app = crate::marks::tests::app();
         app.select_tree(name);
         assert_eq!(app.current().map(|t| t.name.as_str()), Some(name));
         let fixture = agent();
@@ -7599,8 +7316,6 @@ mod sidebar_tests {
                     tokens: 100_000,
                 })
                 .collect();
-        // Nothing in the notifications, so only the column wants the mouse.
-        crate::inbox::tests::nothing_waits(&mut app);
         let screen = Rect::new(0, 0, 200, 50);
         app.measure_usage(usage_overflow(&app, screen));
         assert!(app.usage_overflow > 0);
@@ -7847,9 +7562,9 @@ mod sidebar_tests {
 }
 
 #[cfg(test)]
-mod count_tests {
+mod usage_tests {
     use super::*;
-    use crate::inbox::tests::app;
+    use crate::marks::tests::app;
     use ratatui::crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 
     fn screen(app: &App, width: u16, height: u16) -> Vec<String> {
@@ -7883,80 +7598,6 @@ mod count_tests {
     }
 
     #[test]
-    fn the_count_at_the_top_right_reads_what_needs_action_and_not_what_is_done() {
-        let mut app = app();
-        let top = &screen(&app, 200, 30)[0];
-        assert!(
-            top.starts_with("┌ Trees"),
-            "no banner over the table: {top}"
-        );
-        assert!(
-            top.contains("─ ● 4 need you ┐┌ Usage") && !top.contains("done"),
-            "at the right of the table's window: {top}"
-        );
-        let at = top.chars().position(|c| c == '●').unwrap();
-        assert_eq!(
-            cells(&app, 200, 30)[(u16::try_from(at).unwrap(), 0)].fg,
-            theme().warning
-        );
-        // With nothing to count, the table's top border is whole.
-        crate::inbox::tests::nothing_waits(&mut app);
-        let top = &screen(&app, 200, 30)[0];
-        assert!(!top.contains("need you") && !top.contains("done"), "{top}");
-    }
-
-    #[test]
-    fn with_nothing_left_the_notifications_stay_where_the_count_was() {
-        let mut app = app();
-        app.notes = Some(0);
-        let corner = |app: &App| {
-            let shown = screen(app, 200, 30);
-            let row = shown
-                .iter()
-                .position(|l| l.contains(" Notifications "))
-                .unwrap();
-            (shown[row].chars().position(|c| c == '┐').unwrap(), shown)
-        };
-        let (with_items, _) = corner(&app);
-        crate::inbox::tests::nothing_waits(&mut app);
-        let (empty, shown) = corner(&app);
-        assert_eq!(empty, with_items, "{}", shown.join("\n"));
-    }
-
-    #[test]
-    fn a_click_on_the_count_opens_the_notifications_and_another_closes_them() {
-        let mut app = app();
-        assert_eq!(
-            click_on(&mut app, 200, 30, "need you"),
-            Some(Outcome::Continue)
-        );
-        assert!(app.is_notes_shown());
-        click_on(&mut app, 200, 30, "need you");
-        assert!(!app.is_notes_shown());
-    }
-
-    #[test]
-    fn the_notifications_keep_to_the_right_with_the_usage_column_or_without() {
-        let mut app = app();
-        app.notes = Some(0);
-        // Columns from the popup's top-right corner to the screen's edge.
-        let gap = |width: u16| {
-            let shown = screen(&app, width, 40);
-            let row = shown
-                .iter()
-                .find(|l| l.contains(" Notifications "))
-                .unwrap_or_else(|| panic!("{width}: {}", shown.join("\n")));
-            let chars: Vec<char> = row.chars().collect();
-            let title = row[..row.find(" Notifications ").unwrap()].chars().count();
-            let corner = (title..chars.len()).find(|&i| chars[i] == '┐').unwrap();
-            usize::from(width) - corner
-        };
-        assert!(has_usage_column(&app, Rect::new(0, 0, 200, 40)));
-        assert!(!has_usage_column(&app, Rect::new(0, 0, 170, 40)));
-        assert_eq!(gap(200), gap(170), "the Usage column moves it no way");
-    }
-
-    #[test]
     fn the_usage_column_with_the_keys_has_its_border_in_normals_colour() {
         let mut app = app();
         let screen = Rect::new(0, 0, 200, 40);
@@ -7985,169 +7626,6 @@ mod count_tests {
         assert_eq!((table, usage), (theme().border, Mode::Normal.color()));
         assert!(bar.starts_with(" NORMAL "), "{bar}");
     }
-
-    #[test]
-    fn the_notifications_list_needs_action_then_done_each_on_one_row() {
-        let mut app = app();
-        let mut reports = app.reports.clone();
-        reports[0] = crate::inbox::tests::report(
-            "j4",
-            "/pool/4/app",
-            crate::reports::State::Blocked,
-            "Where should the inbox sit, beside the table or under it? It needs a yes or no before it carries on with the rest of the layout.",
-            120,
-        );
-        app.apply_reports(reports);
-        app.notes = Some(0);
-        let shown = screen(&app, 200, 40);
-        let text = shown.join("\n");
-        let at = |part: &str| {
-            shown
-                .iter()
-                .position(|l| l.contains(part))
-                .unwrap_or_else(|| panic!("{part} in\n{text}"))
-        };
-        assert!(
-            shown[0].contains("● 4 need you"),
-            "the count stays: {}",
-            shown[0]
-        );
-        assert_eq!(at(" Notifications "), 1, "under the count");
-        // The oldest first, a PR's failure, with no time, last; then done.
-        assert!(at("NEEDS ACTION") < at("✗ 9 port-menu"));
-        assert!(at("✗ 9 port-menu") < at("● endodeals-web 12"));
-        assert!(at("● endodeals-web 12") < at("● 4 ANB-41 inbox-rail"));
-        assert!(at("● 4 ANB-41 inbox-rail") < at("✗ 7 fix-login"));
-        assert!(at("✗ 7 fix-login") < at("DONE"));
-        assert!(at("DONE") < at("✓ 2 help-columns"));
-        // Each with its ticket, what it needs and how long it has waited:
-        // tree 4 asked 120s ago. What the agent wrote is in its chat.
-        let four = &shown[at("● 4 ANB-41 inbox-rail")];
-        assert!(four.contains(" asks you  2m │"), "{four}");
-        assert!(shown[at("✗ 9 port-menu")].contains(" agent died "));
-        assert!(shown[at("✗ 7 fix-login")].contains(" checks failed │"));
-        assert!(shown[at("✓ 2 help-columns")].contains(" done "));
-        assert!(!text.contains("Where should the inbox sit"), "{text}");
-        assert!(!text.contains("Done: opened PR #31"), "{text}");
-        assert_eq!(at("● 4 ANB-41 inbox-rail") + 1, at("✗ 7 fix-login"));
-        assert!(
-            text.contains("Enter l  open  x  not now  Esc h  close"),
-            "{text}"
-        );
-        // The first is under the cursor.
-        let row = u16::try_from(at("✗ 9 port-menu")).unwrap();
-        let x = u16::try_from(
-            shown[usize::from(row)]
-                .chars()
-                .position(|c| c == '✗')
-                .unwrap(),
-        )
-        .unwrap();
-        // The cursor as the theme draws it: a background in truecolor,
-        // reversed in plain ANSI, where it has none.
-        let cell = &cells(&app, 200, 40)[(x + 4, row)];
-        assert_eq!(cell.bg, theme().cursor.bg.unwrap_or_default());
-        assert!(cell.modifier.contains(theme().cursor.add_modifier));
-        // With nothing at all, it says so.
-        crate::inbox::tests::nothing_waits(&mut app);
-        let text = screen(&app, 200, 40).join("\n");
-        assert!(text.contains("Nothing needs you."), "{text}");
-        assert!(
-            text.contains("Nothing finished since you last looked."),
-            "{text}"
-        );
-    }
-
-    #[test]
-    fn the_picker_counts_what_waits_in_each_workspace() {
-        let mut app = app();
-        app.checkout = "/code/treetop".into();
-        let choice = |name: &str, checkout: &str| crate::app::Choice {
-            checkout: checkout.into(),
-            name: name.into(),
-            trees: Some((2, 3)),
-        };
-        app.picker = Some(Picker {
-            choices: vec![
-                choice("treetop", "/code/treetop"),
-                choice("endodeals-web", "/code/endodeals-web"),
-                choice("lander", "/code/lander"),
-            ],
-            selected: 0,
-            query: None,
-        });
-        // The picker's rows are the lines that end in their checkout.
-        let row = |shown: &[String], name: &str| {
-            shown
-                .iter()
-                .find(|l| l.contains(&format!("/code/{name}")))
-                .unwrap()
-                .clone()
-        };
-        let shown = screen(&app, 200, 30);
-        let treetop = row(&shown, "treetop");
-        assert!(
-            treetop.contains("2 held · 3 free   ●1 ✗2") && !treetop.contains('✓'),
-            "{treetop}"
-        );
-        let away = row(&shown, "endodeals-web");
-        assert!(away.contains("●1"), "{away}");
-        let lander = row(&shown, "lander");
-        assert!(!lander.contains('●'), "{lander}");
-        // Narrowed, it says by what, and when that leaves none.
-        app.picker.as_mut().unwrap().query = Some("land".into());
-        let shown = screen(&app, 200, 30);
-        assert!(row(&shown, "lander").contains("lander"));
-        let all = shown.join("\n");
-        assert!(
-            all.contains(" Workspaces /land ") && !all.contains("/code/treetop"),
-            "{all}"
-        );
-        app.picker.as_mut().unwrap().query = Some("nowhere".into());
-        let all = screen(&app, 200, 30).join("\n");
-        assert!(all.contains("no workspace matches"), "{all}");
-        app.picker.as_mut().unwrap().query = None;
-        // Tree 4's ask still waits once its chat has opened.
-        app.saw_chat(&["claude".into(), "attach".into(), "j4".into()]);
-        let treetop = row(&screen(&app, 200, 30), "treetop");
-        assert!(treetop.contains("●1"), "{treetop}");
-    }
-
-    #[test]
-    fn a_popup_dims_the_list_but_leaves_the_count_bright_over_it() {
-        let mut app = app();
-        app.picker = Some(Picker {
-            choices: Vec::new(),
-            selected: 0,
-            query: None,
-        });
-        let drawn = cells(&app, 200, 30);
-        let lines = screen(&app, 200, 30);
-        let row = lines.iter().position(|l| l.contains("BRANCH")).unwrap();
-        let at = lines[0].chars().position(|c| c == '●').unwrap();
-        assert!(
-            !drawn[(u16::try_from(at).unwrap(), 0)]
-                .modifier
-                .contains(Modifier::DIM),
-            "the count stays bright"
-        );
-        assert!(
-            drawn[(4, u16::try_from(row).unwrap())]
-                .modifier
-                .contains(Modifier::DIM),
-            "the list under the popup dims"
-        );
-    }
-
-    /// The screen as drawn, cell by cell, for what a cell's colours are.
-    fn cells(app: &App, width: u16, height: u16) -> ratatui::buffer::Buffer {
-        let mut terminal =
-            ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
-        terminal
-            .draw(|frame| draw(frame, app, None, None, None))
-            .unwrap();
-        terminal.backend().buffer().clone()
-    }
 }
 
 /// The PR popup as a user goes through it: `v`, each tab in turn, and what
@@ -8156,7 +7634,7 @@ mod count_tests {
 mod pr_view_tests {
     use super::*;
     use crate::coderabbit::{Finding, Kind as Found};
-    use crate::inbox::tests::app;
+    use crate::marks::tests::app;
     use crate::plugin;
     use crate::ship::{BotReview, CheckView, Outcome as Checked, PrView, Thread};
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -9081,7 +8559,7 @@ mod pr_view_tests {
 #[cfg(test)]
 mod window_tests {
     use super::*;
-    use crate::inbox::tests::app;
+    use crate::marks::tests::app;
     use ratatui::crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 
     fn drawn(app: &App, width: u16, height: u16) -> Buffer {
@@ -9247,6 +8725,8 @@ mod window_tests {
     #[test]
     fn a_click_on_a_tab_shows_it() {
         let mut app = on("4");
+        // Read in Normal, the window takes the mouse.
+        app.is_window_focused = true;
         let shown = lines(&drawn(&app, 200, 50));
         let row = shown
             .iter()
@@ -9311,7 +8791,7 @@ mod window_tests {
         let mut app = on("4");
         // Trees enough that the table is taller than a fifth of the screen.
         app.trees.extend((20..30).map(|n| {
-            crate::inbox::tests::tree(
+            crate::marks::tests::tree(
                 &format!("/pool/{n}/app"),
                 &n.to_string(),
                 &format!("me/work-{n}"),
@@ -9721,14 +9201,8 @@ mod window_tests {
         let mut app = on("4");
         app.zoom = Some(Zoom::Table);
         let shown = lines(&drawn(&app, 200, 50));
-        // The count on a row of its own at the top, then the table's header,
-        // unboxed, as it always was.
-        assert!(
-            shown[0].starts_with(' ') && shown[0].contains("● 4 need you"),
-            "{}",
-            shown[0]
-        );
-        assert!(shown[1].starts_with("  #    STATUS"), "{}", shown[1]);
+        // The table's header at the top, unboxed, as it always was.
+        assert!(shown[0].starts_with("  #    STATUS"), "{}", shown[0]);
         // The detail pane boxed under it, its last 12 rows above the bar.
         assert!(shown[37].starts_with('┌'), "{}", shown.join("\n"));
         assert!(shown[38].starts_with("│/pool/4/app"), "{}", shown[38]);
@@ -9893,7 +9367,7 @@ mod window_tests {
 #[cfg(test)]
 mod panels_tests {
     use super::*;
-    use crate::inbox::tests::app;
+    use crate::marks::tests::app;
 
     fn screen(app: &App, width: u16, height: u16) -> Vec<String> {
         let mut terminal =
@@ -9992,32 +9466,30 @@ mod panels_tests {
         );
     }
 
-    use crate::inbox::tests::with_workspaces;
+    use crate::marks::tests::in_panels;
 
     #[test]
     fn the_trees_title_names_the_project_and_a_click_on_it_lists_the_workspaces() {
-        let mut app = with_workspaces();
+        let mut app = in_panels();
         app.checkout = "/code/app".into();
         let shown = screen(&app, 160, 46);
         let title = shown.iter().find(|l| l.contains("[2] Trees")).unwrap();
         assert!(title.contains("┌ [2] Trees · app ─"), "{title}");
         assert!(!title.contains("zeta"), "{title}");
-        // Also with nothing to count.
-        crate::inbox::tests::nothing_waits(&mut app);
         assert_eq!(
-            super::count_tests::click_on(&mut app, 160, 46, "· app "),
+            super::usage_tests::click_on(&mut app, 160, 46, "· app "),
             Some(Outcome::Workspaces)
         );
         // Not while a filter is typed, or under the palette.
         app.is_filtering = true;
         assert_eq!(
-            super::count_tests::click_on(&mut app, 160, 46, "· app "),
+            super::usage_tests::click_on(&mut app, 160, 46, "· app "),
             None
         );
         app.is_filtering = false;
         app.open_palette();
         assert_eq!(
-            super::count_tests::click_on(&mut app, 160, 46, "· app "),
+            super::usage_tests::click_on(&mut app, 160, 46, "· app "),
             None
         );
         app.palette = None;
@@ -10036,7 +9508,7 @@ mod panels_tests {
         let mut app = panels();
         for name in ["12", "9"] {
             let path = format!("/pool/f{name}");
-            let mut tree = crate::inbox::tests::tree(&path, name, "", Vec::new());
+            let mut tree = crate::marks::tests::tree(&path, name, "", Vec::new());
             tree.status = "available".into();
             app.trees.push(tree);
         }
@@ -10137,7 +9609,7 @@ mod panels_tests {
         assert!(all.contains("No planning chats for main-app yet"), "{all}");
         assert!(screen(&app, 160, 46).pop().unwrap().starts_with(" PLAN "));
         app.open_plan(vec![plan_chat("j1", "plan 1"), plan_chat("j2", "plan 2")]);
-        app.reports.push(crate::inbox::tests::report(
+        app.reports.push(crate::marks::tests::report(
             "j1",
             "/state/scratch",
             crate::reports::State::Blocked,
@@ -10169,17 +9641,13 @@ mod panels_tests {
     }
 
     #[test]
-    fn the_top_row_has_the_screens_with_plans_asks_and_how_many_need_you() {
-        let mut app = with_workspaces();
+    fn the_top_row_has_the_screens_with_plans_asks_and_no_count() {
+        let mut app = in_panels();
         app.plan_chats = vec![plan_chat("j1", "plan 1")];
         let top = screen(&app, 160, 46)[0].clone();
-        // Here tree 4 asks, 7's PR failed and 9 died; in api tree 1 asks.
-        assert_eq!(
-            top.split_whitespace().collect::<Vec<_>>().join(" "),
-            "Trees Plan Issues ● 4 need you"
-        );
-        assert!(top.ends_with(" need you "), "at its right: {top:?}");
-        app.reports.push(crate::inbox::tests::report(
+        // Tree 4 asks, 7's PR failed and 9 died: the rows say so, not the top.
+        assert_eq!(top.trim(), "Trees   Plan   Issues");
+        app.reports.push(crate::marks::tests::report(
             "j1",
             "/state/scratch",
             crate::reports::State::Blocked,
@@ -10189,46 +9657,8 @@ mod panels_tests {
         for is_plan in [false, true] {
             app.is_plan = is_plan;
             let top = screen(&app, 160, 46)[0].clone();
-            assert!(
-                top.contains(" Plan ▲1 ") && top.contains(" need you"),
-                "{top}"
-            );
-        }
-        app.is_plan = false;
-        app.is_issues = true;
-        let top = screen(&app, 160, 46)[0].clone();
-        assert!(top.trim_end().ends_with("need you"), "{top}");
-        app.is_issues = false;
-        app.trees.truncate(1);
-        app.pools.clear();
-        app.plan_chats.clear();
-        let top = screen(&app, 160, 46)[0].clone();
-        assert!(top.contains("● 1 needs you"), "{top}");
-        crate::inbox::tests::nothing_waits(&mut app);
-        let top = screen(&app, 160, 46)[0].clone();
-        assert_eq!(top.trim(), "Trees   Plan   Issues");
-    }
-
-    #[test]
-    fn a_click_on_the_top_rows_count_opens_the_notifications_under_it_on_trees_and_plan() {
-        for is_plan in [false, true] {
-            let mut app = with_workspaces();
-            app.is_plan = is_plan;
-            assert_eq!(
-                super::count_tests::click_on(&mut app, 160, 46, "need you"),
-                Some(Outcome::Continue)
-            );
-            assert!(app.is_notes_shown());
-            let shown = screen(&app, 160, 46);
-            // Its own corner ends the row, not the window's behind it.
-            let (_, after) = shown[1].split_once(" Notifications ").unwrap();
-            assert!(
-                after.ends_with('┐') && after.matches('┐').count() == 1,
-                "{}",
-                shown.join("\n")
-            );
-            super::count_tests::click_on(&mut app, 160, 46, "need you");
-            assert!(!app.is_notes_shown());
+            assert!(top.contains(" Plan ▲1 "), "{top}");
+            assert!(!top.contains("need you"), "{top}");
         }
     }
 
@@ -10579,7 +10009,7 @@ mod panels_tests {
 
     #[test]
     fn a_click_on_linear_reads_its_issue_its_status_or_its_project() {
-        let click = super::count_tests::click_on;
+        let click = super::usage_tests::click_on;
         let mut app = with_issue();
         click(&mut app, 160, 46, "In Progress");
         assert!(app.statuses.is_some() && app.panel == Panel::Linear);
@@ -10722,7 +10152,7 @@ mod panels_tests {
         app.selected = 0;
         let rows = panel_rows(&screen(&app, 160, 46), "[4] Keel").join("\n");
         assert!(rows.contains("pick a tree to see its run"), "{rows}");
-        let mut main = crate::inbox::tests::tree("/code/main", "main", "main", Vec::new());
+        let mut main = crate::marks::tests::tree("/code/main", "main", "main", Vec::new());
         main.is_main = true;
         main.agents = vec![app.trees[2].agents[0].clone()];
         app.trees.push(main);
@@ -10780,7 +10210,7 @@ mod panels_tests {
     fn the_free_row_says_how_many_and_that_it_leaves_some_out() {
         let free = |app: &mut App, n: usize| {
             for at in 0..n {
-                let mut tree = crate::inbox::tests::tree(
+                let mut tree = crate::marks::tests::tree(
                     &format!("/pool/f{at}"),
                     &format!("{}", 20 + at),
                     "",
@@ -10816,7 +10246,7 @@ mod panels_tests {
 
     #[test]
     fn nothing_the_panels_say_is_cut_mid_word() {
-        let mut app = with_workspaces();
+        let mut app = in_panels();
         for width in [120, 135, 150, 160, 200] {
             let bar = screen(&app, width, 31).pop().unwrap();
             let shown: Vec<&str> = panel_keys(&app)
@@ -10837,7 +10267,7 @@ mod panels_tests {
             );
         }
         // The main checkout's heading says so whole.
-        let mut main = crate::inbox::tests::tree("/code/main", "main", "main", Vec::new());
+        let mut main = crate::marks::tests::tree("/code/main", "main", "main", Vec::new());
         main.is_main = true;
         app.trees.push(main);
         let trees = panel_rows(&screen(&app, 120, 45), "[2] Trees").join("\n");
@@ -10863,7 +10293,7 @@ mod panels_tests {
     fn headings_and_titles_are_cut_where_they_say_so_and_the_free_row_takes_the_room() {
         let mut app = panels();
         for at in 0..4 {
-            let mut tree = crate::inbox::tests::tree(
+            let mut tree = crate::marks::tests::tree(
                 &format!("/pool/f{at}"),
                 &format!("{}", 10 + at),
                 "",
@@ -10958,19 +10388,6 @@ mod panels_tests {
     }
 
     #[test]
-    fn a_tree_just_answered_reads_working() {
-        let mut app = panels();
-        app.trees[0].agents[0].status = Some(Status::Waiting);
-        app.select_tree("4");
-        app.is_window_focused = true;
-        app.dialog = Some(vec!["Left".into(), "Right".into()]);
-        crate::app::tests::press(&mut app, ratatui::crossterm::event::KeyCode::Char('1'));
-        let rows = panel_rows(&screen(&app, 160, 46), "[2] Trees");
-        let row = rows.iter().find(|l| l.contains("me/anb-41")).unwrap();
-        assert!(row.contains("● working"), "{row}");
-    }
-
-    #[test]
     fn a_planning_chats_question_shows_its_choices_too() {
         let mut app = panels();
         app.open_plan(vec![plan_chat("j1", "plan 1")]);
@@ -11049,7 +10466,6 @@ mod panels_tests {
             ("2-4", "a panel"),
             ("[ ]", "window tabs"),
             ("w", "workspaces"),
-            ("W", "next needing you"),
             ("Tab", "Plan, Issues"),
             ("M", "merge"),
             ("D S", "draft, create issues"),
@@ -11076,7 +10492,7 @@ mod panels_tests {
         let mut app = panels();
         app.trees.push(Tree {
             leased_at: Some("2026-01-01T09:00:00-05:00".into()),
-            ..crate::inbox::tests::tree("/pool/10/app", "10", "me/quiet", Vec::new())
+            ..crate::marks::tests::tree("/pool/10/app", "10", "me/quiet", Vec::new())
         });
         let rows = panel_rows(&screen(&app, 160, 46), "[2] Trees");
         let row = |branch: &str| {
@@ -11106,7 +10522,7 @@ mod panels_tests {
         // Tree 2's agent is done, tree 4's asks, tree 7's works, tree 10's
         // is idle.
         let mut app = panels();
-        let mut quiet = crate::inbox::tests::tree("/pool/10/app", "10", "me/quiet", Vec::new());
+        let mut quiet = crate::marks::tests::tree("/pool/10/app", "10", "me/quiet", Vec::new());
         quiet.leased_at = Some("2026-01-01T09:00:00-05:00".into());
         app.trees.push(quiet);
         let ship = app.trees[2].ship.clone().unwrap();
@@ -11205,7 +10621,7 @@ mod panels_tests {
             let done = cells(&app, width, "me/help-").join(" ");
             assert!(done.contains("✓ done"), "{width}: {done}");
         }
-        let mut quiet = crate::inbox::tests::tree("/pool/10/app", "10", "me/quiet", Vec::new());
+        let mut quiet = crate::marks::tests::tree("/pool/10/app", "10", "me/quiet", Vec::new());
         quiet.leased_at = Some("2026-01-01T09:00:00-05:00".into());
         quiet.ship = app.trees[1].ship.clone();
         app.trees.push(quiet);
@@ -11311,7 +10727,7 @@ mod panels_tests {
     #[test]
     fn the_main_checkouts_heading_has_its_ports_and_git_under_theirs() {
         let mut app = panels();
-        let mut main = crate::inbox::tests::tree("/code/main", "main", "main", Vec::new());
+        let mut main = crate::marks::tests::tree("/code/main", "main", "main", Vec::new());
         main.is_main = true;
         main.work = Some(Work {
             unpushed: 3,

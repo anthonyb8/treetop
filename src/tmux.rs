@@ -124,45 +124,6 @@ fn tmux(args: &[&str]) -> Result<String> {
 /// Switches to the pane of the agent working in the tree, else to a window of
 /// this session already in the tree, else opens one there. Returns what
 /// happened, for the status line.
-/// Shows `text` in the status line of every client, the way tmux reports a
-/// bell in another window, so news reaches you in whatever window you are.
-pub fn notify(text: &str) {
-    let _ = tmux(&["display-message", "-d", "5000", text]);
-}
-
-/// treetop's own pane's `allow-passthrough`, as it takes effect there, from
-/// the pane, its window or the global setting: its pane by `$TMUX_PANE`,
-/// since without a target tmux reads the pane on screen.
-pub fn allow_passthrough() -> String {
-    let pane = std::env::var("TMUX_PANE").unwrap_or_default();
-    let mut args = vec!["display-message", "-p"];
-    if !pane.is_empty() {
-        args.extend(["-t", pane.as_str()]);
-    }
-    args.push("#{allow-passthrough}");
-    tmux(&args).unwrap_or_default().trim().to_string()
-}
-
-/// How long since anyone typed in any client of this tmux server, or with
-/// every client detached, in any of its sessions; None where tmux cannot
-/// say.
-pub fn idle() -> Option<std::time::Duration> {
-    let latest = |what: &str, format: &str| {
-        tmux(&[what, "-F", format])
-            .ok()?
-            .lines()
-            .filter_map(|at| at.trim().parse::<u64>().ok())
-            .max()
-    };
-    let latest = latest("list-clients", "#{client_activity}")
-        .or_else(|| latest("list-sessions", "#{session_activity}"))?;
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()?
-        .as_secs();
-    Some(std::time::Duration::from_secs(now.saturating_sub(latest)))
-}
-
 pub fn open(tree: &Tree) -> Result<String> {
     if let Some(switched) = open_agent(tree)? {
         return Ok(switched);

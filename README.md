@@ -40,9 +40,9 @@ Pushing a `v*` tag by hand still releases that tag, refused when it does not mat
 Run `treetop` from anywhere inside a pooled repository; run anywhere else, it opens the workspace you used last (see [Workspaces](#workspaces)).
 
 treetop opens on the Trees screen, laid out in numbered panels down the left, with the tree under the cursor in a window on the right, [1]: [2] Trees, which holds the table, [3] Linear and [4] Keel.
-Its top row has the three screens, Trees, Plan and Issues, with `▲` and how many planning chats ask you by Plan, and at its right how many things need you in every workspace, `● 3 need you`, left out when nothing does.
+Its top row has the three screens, Trees, Plan and Issues, with `▲` and how many planning chats ask you by Plan.
 `2` to `4` give a panel the keys, from a panel or the window in Normal, and `1` gives them to the window; the bar names the panel with the keys, such as `PANEL 2`, and shows its keys.
-That counts an agent asking, wanting permission or dead, and a PR whose checks failed: `e`, or a click on it, lists them, the oldest first, with what is done, each with where it is and how long it has waited, and Enter opens one, another workspace's switched to first; `W` from a panel, Plan or a window in Normal opens the next one. When the window's agent shows a question with choices, its bottom border offers them on the number keys, and pressing one answers it and takes it off what needs you, back on it if the agent still asks ten seconds later, whatever workspace you are on by then, and a question that has just opened by itself takes no number for a moment; so does typing an answer and Enter in the chat, and sending a failure with `F` or resuming with `R` takes what waited off at once too, until it fails again or could not be sent.
+When the window's agent shows a question with choices, its bottom border offers them on the number keys, and pressing one answers it; a question that has just opened by itself takes no number for a moment.
 [3] Linear shows the issue the tree under the cursor works on, and follows it as it moves: its title, then a row each for its status, its priority with `bug` on one labelled so, who has it, and its project with how many of its issues are done; with no issue it is one row, and [4] Keel takes the rest. The issue is the one the tree was picked up from or given with `I`, else the one its keel run's goal or its branch names in the issue source's team. Enter, or a click on it, reads it in the window's issue tab, where `l` goes on to its project and `h` back; `s`, or a click on its status, changes its status, `c` comments on it and `O` opens it in the browser. A change shows at once, and one refused is put back and says why. Every tree's issue is read together, on opening a workspace, after a change here and every five minutes; one that could not be read says so, and why.
 [4] Keel shows the keel run in the tree under the cursor, and follows it as it moves: its playbook and which step it is on, or how it ended, then where there is something `paused`, `2 decisions flagged` or `stale`, and the steps round the one under way; `j`, `k`, `g` and `G` move among them, and Enter shows the run in the window. With no run it shows what the tree's agent is doing and last said.
 [2] Trees names the project whose trees it lists in its title, `[2] Trees · app`; `w`, or a click on that name, lists the workspaces to switch to another (see [Workspaces](#workspaces)).
@@ -74,7 +74,6 @@ On a screen under 120 columns or 31 rows the table layout shows instead, the tab
 | `n` | start a new agent in the tree under the cursor: a free one is leased for it, on a branch named for the task, and a held one keeps its branch; on the main checkout's heading, start one in the main checkout, for work that needs no tree |
 | `N` | start a new agent in a fresh tree, on a branch named for the task (see [New agents](#new-agents)) |
 | `m` | write a message to the agents in the marked trees, or the tree under the cursor |
-| `e` | open the notifications, what needs action and what is done, from the panels, Plan, the table or a chat in Normal (see [What waits on you](#what-waits-on-you)) |
 | `:` | ask the assistant about the tree under the cursor, or write `@17 ...` for that tree's agent (see [The assistant](#the-assistant)) |
 | `A` | open the assistant's chat, where it answers, starting it if there is none |
 | `D` | show the side-by-side diff of the tree under the cursor in the window's diff tab, with the keys |
@@ -95,7 +94,6 @@ On a screen under 120 columns or 31 rows the table layout shows instead, the tab
 | `H` | hand the work of the tree's agent to a new agent in the same tree, on a handoff the old one writes and you read over first (see [Handoffs](#handoffs)) |
 | `S` | start a ship run of the tree's branch, such as no-mistakes', after a dialog; on a run under way, show it |
 | `b` | rename the branch of the tree under the cursor |
-| `W` | open the next thing that needs you, as `e` lists them, from the panels, Plan or a window in Normal; the table layout has no such key |
 | `w` | list the workspaces, from the panels, Plan, the table or a window in Normal, to switch to another: the pool of another repository treetop has been opened in |
 | `C` | scratch chats, tied to no tree: start one, open one, or delete one (see [Scratch chats](#scratch-chats)) |
 | Tab | go on to the next screen, Trees, Plan, then Issues, and from Issues back to Trees; in the table layout, to the Issues screen and back (see [Issues](#issues)) |
@@ -430,7 +428,6 @@ The tree treetop was started in is never a target, because returning or destroyi
 ## Agent chats
 
 The Trees screen has a window on the tree under the cursor: [1], on the right of the panels (see [Use](#use)), or in the table layout under the table.
-The [count](#what-waits-on-you) sits at the right of the top row while anything needs action, or of the table's top border in the table layout.
 In the table layout the table's window is as tall as its rows, up to just under half the screen; the window under it takes the rest.
 While the window under the table has the keys, the table shrinks to a fifth of the screen, scrolling to keep the cursor's row in view, so the window gets the other four fifths; giving the keys back to the table puts both back.
 Whatever has the keys has its border in Normal's green, a panel, the table and the Usage column too, and a window in Insert has it in Insert's colour; the bottom bar names the mode (see [Normal and Insert](#normal-and-insert)).
@@ -519,7 +516,7 @@ In the panels layout the bar lists the keys of what has them; in the table layou
 `[` and `]`, or `←` and `→`, step through the window's tabs, from a chat as from any other.
 `j` and `k` scroll a line and `d` and `u` half a page, on the chat's history as on the diff and the PR, whose other keys work as ever.
 `i` or Enter on a chat or shell starts Insert.
-`W` in the panels opens the next thing that needs you from any tab, and `w` the workspaces, giving the keys back to the table.
+`w` opens the workspaces, giving the keys back to the table.
 `2` to `4` give the keys to that panel, as from the panels.
 Esc, `q`, Alt+K or Ctrl+Q gives the keys back to the panel that had them, or the table in the table layout; with two windows, Ctrl+Q moves them on to the other one first.
 Alt+H, Alt+J, Alt+K and Alt+L move the keys as vim's Ctrl+W does between its windows: Alt+K back to the panels or up to the table, Alt+J from there into the window, and in the table layout with two windows Alt+H and Alt+L to the left one and the right one.
@@ -540,7 +537,7 @@ Ctrl+\\, Ctrl+F and Ctrl+P keep working as before, and a shell keeps Ctrl+F and 
 Alt+H, Alt+J, Alt+K and Alt+L go to the chat, so Insert never moves the keys by accident.
 
 `i` on a tree gives its chat's window the keys in Insert at once.
-Ctrl+Q from the panels or the table, Enter on a tree and an agent opened with `e` land in Normal, so nothing typed reaches an agent by accident; a second Enter starts Insert, and a click in the chat lands in Insert, ready to type.
+Ctrl+Q from the panels or the table, and Enter on a tree, land in Normal, so nothing typed reaches an agent by accident; a second Enter starts Insert, and a click in the chat lands in Insert, ready to type.
 The diff, PR, run and info tabs have nothing to type into, so they are only ever in Normal.
 The bar at the bottom lists the mode's keys while a window has them.
 The mouse wheel over a window scrolls what it shows, from the panels, or the table while the count shows or the Usage column runs past its foot, and from Normal on a chat or shell; on a diff or PR with the keys, the terminal keeps the mouse, so text selects there as ever.
@@ -699,40 +696,11 @@ A filter that hides the asking tree is cleared, so the cursor lands on it.
 Opening treetop, or coming back to a workspace, opens only what is waiting there that you have not seen yet.
 What you have seen is kept per workspace under `$XDG_STATE_HOME/treetop` (else `~/.local/state/treetop`), so neither a switch nor a restart opens it again.
 
-### What waits on you
-
-Something waits on you while an agent asks you something or sits at a prompt, a tree's PR has failed its checks, or an agent has died, in this workspace or another.
-It stops waiting once that stops being true: the agent is answered, a new push passes, the agent is resumed with `R`, or the tree is returned.
-An agent still asking is the one ask however often it writes, so it rings once.
-So there is nothing to dismiss, and an agent that finished or a PR that merged never waits: it is done instead.
-An agent whose turn has ended, its session idle, has finished, though it never wrote a report saying so; and a report that it was waiting on you stops counting once its session has run a turn past it, answered since, so a question answered days ago no longer waits, while one nobody answered still does, however long ago.
-
-While anything needs action, a count sits at the right of the top row, such as `● 2 need you`, or of the table's top border in the table layout; what is done shows on its tree's row and in the notifications `e` opens, not in the count.
-It never takes the keys, so what you type keeps going where it was, a chat in Insert included, and it stays bright over a popup.
-`e` from the panels, Plan or the table, or from a chat or shell in Normal, or a click on the count, opens the notifications under it: Needs action, what is stopped until you act, then Done, what finished or merged and is not working, the newest first.
-They keep to the right of the screen, over the Usage column where it shows, so a wider terminal never moves them.
-Each is one row: its tree, its ticket and branch, what it needs, such as `asks you`, `checks failed` or `done`, and how long ago; what the agent wrote is in its chat.
-↑↓ pick one and Enter or `l` opens it: an agent's chat, with its question at the bottom; for a PR, the cursor on its tree with its checks in the info tab, where `F` sends a failure to its agent; for a dead agent, the cursor on its tree, where `R` resumes it.
-Needs action leaves once it is dealt with, and Done once you open it.
-`x` puts one away, out of the list and the count, until it changes, such as its agent asking something new or finishing again; what is put away is kept in treetop's state directory, so it stays away after a restart.
-Esc, `h` or `e` closes them, and coming back after time away opens nothing by itself.
-The oldest comes first: each is as old as it has waited, from when it happened, or from when treetop first saw it where that is not known, as for a PR.
-
-When something starts waiting, treetop rings the terminal bell, once, so it is heard from any window; the assistant finishing an answer rings it too, and shows it in the status line for five seconds.
-It shows a desktop notification too, on the machine whose terminal treetop is in, a laptop reaching the server over SSH included: the tree, its ticket and branch, and what it waits for, never what the agent wrote.
-It goes as the terminal's own notification escape, OSC 777, which foot, WezTerm, Ghostty, kitty and urxvt show, so nothing more runs on the server; something still waiting at thirty minutes is shown once more, saying how long, and what already waits when treetop opens is not.
-Inside tmux it needs `allow-passthrough` set to `all` (`tmux set -g allow-passthrough all`), since `on` passes it only from the window on screen, and until it is, treetop says so once on its status line.
-
-Another workspace's entries carry its name, such as `keel:3`, and opening one switches there first; an agent with no chat, such as `claude` in a tmux pane, is gone to inside tmux, as `t` does.
-Its background agents are placed in their trees by the workspace's last listing; its agents waiting at a prompt in a tmux pane, and those that died, come from a read of its pool as often as the open workspace's agents are read, every few seconds, and its PRs that failed from a read every three minutes, since that runs its ship plugins, for the workspaces opened in the last week.
-With only one workspace nothing extra is read.
-The workspaces picker, `w`, counts what waits in each workspace after its trees, `●` for what needs you and `✗` for what failed.
-
 ### The info tab
 
 The window's info tab shows the tree under the cursor in full: where it is, who holds it, its agents, ports and processes, everything its agent last said with its latest steps, its PR, and the outcome of its last action.
-Only this workspace's agents open their chat; agents elsewhere are counted in the summary.
-The summary counts the trees that need you, and, as "elsewhere", agents outside the pool waiting on you, which have no row.
+Only this workspace's agents open their chat.
+The summary counts the trees that need you.
 A question more than a day old whose session no longer runs counts nowhere, since its process ended without saying so and nothing is left to answer it.
 These job files are internal to Claude Code, like its session files, so a release that changes them blanks those marks until treetop catches up.
 
@@ -958,17 +926,6 @@ Return… gives the tree back to the pool, as `r` does, after a sheet that names
 Anything else running in the tree, such as a dev server, keeps it from the phone, and the refusal says what, since stopping it is a call to make at treetop with the return dialog's list of what would stop.
 The pool refreshes every five seconds while the app is open, and when you pull down.
 
-The bell in the pool's header turns on notifications, which iOS offers only to the app opened from the home screen.
-Your phone then buzzes for what [waits on you](#what-waits-on-you) in a workspace's trees, an agent asking, a PR's checks failing or an agent dying, once it has waited five minutes and nobody has typed in tmux for five minutes, and once more at thirty minutes, saying how long, then never again.
-Answered at the desk before then, it never buzzes, and an agent finishing or a PR merging never does; with no tmux to ask, the server counts you away.
-What already waits when the server starts is not pushed.
-Tapping one opens that tree's chat, or the tree for a PR or a dead agent, in the tree's own workspace, whichever one the phone was showing.
-A notification names the tree and what happened, such as `17 · END-123 fix-login` and `Needs you`, never what the agent wrote, and goes encrypted for your phone through Apple's push service, the one thing the server sends off your tailnet.
-The server keeps its push key and the phones that turned notifications on in `push/` beside the config, readable by you alone; a phone that turns them off in Settings is dropped the next time a push finds it gone.
-
-Waiting, in the tab bar, is what the desktop's Needs action lists, from every workspace, the oldest first with how long each has waited, and its tab counts them.
-Each leaves once it is dealt with, so there is nothing to dismiss; what finished or merged is one line at the foot.
-A tap opens it as its notification would, the agent's chat or the tree for a PR or an agent that died, switching to its workspace first.
 With the server out of reach while it is open, it shows the pool as it last saw it and says so.
 It keeps no copy of itself on the phone, so every open loads the treetop the server runs now; with the server out of reach, it does not open at all.
 If it has not started 8 seconds after opening, it clears anything an older treetop left on the phone and tries once more, and then says it did not start rather than showing a blank screen.

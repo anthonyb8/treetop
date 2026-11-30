@@ -3,7 +3,7 @@
 //! card carrying what its row shows. Built from the screen's own `App`, so
 //! the marks, order and grouping are the list's, not a second reading.
 
-use crate::inbox::Said;
+use crate::marks::Said;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
@@ -84,7 +84,7 @@ pub fn card(app: &App, tree: &Tree, now: u64) -> Value {
     let agents = App::agents_of(tree);
     let says = app.says(tree);
     // As the lists have it, so the card and its section agree.
-    let mark = match (crate::inbox::said(app, tree), agents.first()) {
+    let mark = match (crate::marks::said(app, tree), agents.first()) {
         (Some(Said::NeedsYou), _) => "waiting",
         (Some(Said::Done), _) => "done",
         (Some(Said::Died), _) => "failed",
@@ -156,7 +156,7 @@ fn git(tree: &Tree) -> Value {
 /// the branch's last segment, as `END-123 fix-login` for
 /// `anthony/END-123-fix-login`; the segment alone when it carries no
 /// ticket; None for a tree on no branch.
-pub fn title(branch: Option<&str>, ticket: Option<&str>) -> Option<String> {
+fn title(branch: Option<&str>, ticket: Option<&str>) -> Option<String> {
     let segment = branch?.rsplit('/').next()?;
     let found;
     let ticket = match ticket {
@@ -388,7 +388,7 @@ pub(super) mod tests {
             label: None,
         };
         let mark = |status: Status, tree: &str| {
-            let mut app = crate::inbox::tests::app();
+            let mut app = crate::marks::tests::app();
             let t = app.trees.iter_mut().find(|t| t.name == tree).unwrap();
             t.agents.push(helper(status));
             let t = app.trees.iter().find(|t| t.name == tree).unwrap();
