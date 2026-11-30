@@ -231,13 +231,59 @@ pub fn stream(path: PathBuf) -> impl Read + Send + 'static {
     Events::new(rx)
 }
 
+/// How much of a transcript's end is read first for its backlog; more is
+/// read, four times as much each time, while that holds too few messages.
+const BACKLOG_READ: u64 = 64 * 1024;
+
+/// The newest BACKLOG messages of `file`, and where its whole lines end,
+/// read from its end back only as far as they take.
+fn backlog(file: &mut (impl Read + Seek)) -> (Vec<Value>, u64) {
+    let Ok(end) = file.seek(SeekFrom::End(0)) else {
+        return (Vec::new(), 0);
+    };
+    let mut size = BACKLOG_READ;
+    loop {
+        let start = end.saturating_sub(size);
+        if file.seek(SeekFrom::Start(start)).is_err() {
+            return (Vec::new(), 0);
+        }
+        // A line at a time, whole lines only: the first is cut off unless it
+        // starts the file, and a last one still being written waits for the
+        // next look.
+        let mut reader = BufReader::new(file.by_ref().take(end - start));
+        let mut line = Vec::new();
+        let mut offset = start;
+        let mut is_whole = start == 0;
+        let mut messages = Vec::new();
+        loop {
+            line.clear();
+            match reader.read_until(b'\n', &mut line) {
+                Ok(n) if n > 0 && line.ends_with(b"\n") => offset += n as u64,
+                _ => break,
+            }
+            if is_whole {
+                messages.extend(read_line(&String::from_utf8_lossy(&line)));
+            }
+            is_whole = true;
+        }
+        let messages = fold(messages);
+        if messages.len() >= BACKLOG || start == 0 {
+            let from = messages.len().saturating_sub(BACKLOG);
+            return (messages[from..].to_vec(), offset);
+        }
+        size = size.saturating_mul(4);
+    }
+}
+
 fn follow(path: &Path, tx: &SyncSender<Vec<u8>>) {
-    let Ok(file) = File::open(path) else {
+    let Ok(mut file) = File::open(path) else {
         return;
     };
+    let (backlog, mut offset) = backlog(&mut file);
     let mut reader = BufReader::new(file);
-    let mut backlog: Vec<Value> = Vec::new();
-    let mut offset = 0;
+    if reader.seek(SeekFrom::Start(offset)).is_err() {
+        return;
+    }
     let mut line = String::new();
     // Only whole lines are read: a line still being written waits for
     // the next look.
@@ -256,13 +302,7 @@ fn follow(path: &Path, tx: &SyncSender<Vec<u8>>) {
             }
         }
     };
-    read_whole(&mut reader, &mut offset, &mut backlog);
-    let backlog = fold(backlog);
-    let start = backlog.len().saturating_sub(BACKLOG);
-    if tx
-        .send(event("backlog", &Value::Array(backlog[start..].to_vec())))
-        .is_err()
-    {
+    if tx.send(event("backlog", &Value::Array(backlog))).is_err() {
         return;
     }
     let mut quiet_since = Instant::now();
@@ -458,6 +498,61 @@ mod tests {
         assert!(next.starts_with("event: message\n"), "{next}");
         assert!(next.contains("\"second\""));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A file that counts the bytes read from it.
+    struct Counted<R> {
+        inner: R,
+        read: u64,
+    }
+
+    impl<R: Read> Read for Counted<R> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = self.inner.read(buf)?;
+            self.read += n as u64;
+            Ok(n)
+        }
+    }
+
+    impl<R: Seek> Seek for Counted<R> {
+        fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
+            self.inner.seek(to)
+        }
+    }
+
+    #[test]
+    fn a_long_chat_opens_on_its_newest_messages_reading_only_its_tail() {
+        let said = |n: usize| {
+            format!(
+                "{}\n",
+                json!({"type": "assistant", "uuid": format!("a{n}"),
+                       "message": {"content": [{"type": "text", "text": format!("line {n} {}", "x".repeat(400))}]}})
+            )
+        };
+        let text: String = (0..5_000).map(said).collect();
+        let mut file = Counted {
+            inner: std::io::Cursor::new(text.clone().into_bytes()),
+            read: 0,
+        };
+        let (shown, offset) = backlog(&mut file);
+        assert_eq!(shown.len(), BACKLOG);
+        let texts: Vec<&str> = shown
+            .iter()
+            .map(|m| m["text"].as_str().unwrap_or_default())
+            .collect();
+        assert!(texts[0].starts_with("line 4700 "), "{}", texts[0]);
+        assert!(texts[BACKLOG - 1].starts_with("line 4999 "));
+        assert_eq!(offset, text.len() as u64, "it goes on from the end");
+        assert!(
+            file.read < text.len() as u64 / 4,
+            "read {} of {} bytes",
+            file.read,
+            text.len()
+        );
+        // A short one is read whole, its first line too.
+        let mut short = std::io::Cursor::new(said(0).into_bytes());
+        let (shown, _) = backlog(&mut short);
+        assert_eq!(shown.len(), 1);
     }
 
     #[test]

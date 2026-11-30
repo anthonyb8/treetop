@@ -39,7 +39,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::{self, File};
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io::{self, BufRead, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{LazyLock, Mutex, PoisonError};
@@ -519,13 +519,42 @@ fn split(used: u64, window: u64, opening: Option<Opening>) -> Context {
 /// What is known of each transcript: its opening once it has one, its
 /// latest request, kept for a tail that holds none, and what it has spent up
 /// to `read_to`, with the replies already counted.
-#[derive(Default)]
 struct Known {
     opening: Option<Opening>,
     latest: Option<(u64, Option<String>)>,
     spend: Spend,
     read_to: u64,
     counted: HashSet<String>,
+    /// When a running session last asked for it.
+    looked_at: Instant,
+}
+
+impl Default for Known {
+    fn default() -> Known {
+        Known {
+            opening: None,
+            latest: None,
+            spend: Spend::default(),
+            read_to: 0,
+            counted: HashSet::new(),
+            looked_at: Instant::now(),
+        }
+    }
+}
+
+/// How long what is known of a transcript no running session asks for is
+/// kept.
+const FORGET: Duration = Duration::from_secs(10 * 60);
+
+/// Forgets each transcript gone from disk, or that no running session has
+/// asked about within FORGET of `now`.
+fn forget(now: Instant) {
+    KNOWN
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .retain(|path, known| {
+            now.saturating_duration_since(known.looked_at) < FORGET && path.exists()
+        });
 }
 
 static KNOWN: LazyLock<Mutex<HashMap<PathBuf, Known>>> = LazyLock::new(Mutex::default);
@@ -545,6 +574,7 @@ fn head(path: &Path) -> Option<String> {
 fn context(path: &Path, end: &str) -> Option<Context> {
     let mut known = KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
     let known = known.entry(path.to_path_buf()).or_default();
+    known.looked_at = Instant::now();
     if known.opening.is_none() {
         known.opening = head(path).as_deref().and_then(opening);
     }
@@ -562,6 +592,7 @@ fn context(path: &Path, end: &str) -> Option<Context> {
 fn spend(path: &Path) -> Spend {
     let mut known = KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
     let known = known.entry(path.to_path_buf()).or_default();
+    known.looked_at = Instant::now();
     let Ok(mut file) = File::open(path) else {
         return known.spend;
     };
@@ -571,20 +602,22 @@ fn spend(path: &Path) -> Spend {
         (known.spend, known.read_to) = (Spend::default(), 0);
         known.counted.clear();
     }
-    let mut bytes = Vec::new();
-    let read = file
-        .seek(SeekFrom::Start(known.read_to))
-        .and_then(|_| file.take(len - known.read_to).read_to_end(&mut bytes));
-    if read.is_err() {
+    if file.seek(SeekFrom::Start(known.read_to)).is_err() {
         return known.spend;
     }
-    // A line still being written is read next time, whole.
-    let complete = bytes
-        .iter()
-        .rposition(|b| *b == b'\n')
-        .map_or(0, |at| at + 1);
-    for line in bytes[..complete].split(|b| *b == b'\n') {
-        let line = String::from_utf8_lossy(line);
+    // A line at a time, so a long transcript read for the first time is
+    // never held whole.
+    let mut reader = io::BufReader::new(file.take(len - known.read_to));
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        match reader.read_until(b'\n', &mut line) {
+            // A line still being written is read next time, whole.
+            Ok(n) if n > 0 && line.ends_with(b"\n") => {}
+            _ => break,
+        }
+        known.read_to += line.len() as u64;
+        let line = String::from_utf8_lossy(&line);
         if !line.contains("\"usage\"") {
             continue;
         }
@@ -607,7 +640,6 @@ fn spend(path: &Path) -> Spend {
             known.spend.output += usage.output_tokens;
         }
     }
-    known.read_to += u64::try_from(complete).unwrap_or(0);
     known.spend
 }
 
@@ -772,6 +804,7 @@ fn find(within: Option<&[PathBuf]>) -> Vec<Seen> {
         .iter()
         .flat_map(|home| live_sessions(home, within))
         .collect();
+    forget(Instant::now());
     seen.extend(cold(within));
     seen
 }
@@ -1622,6 +1655,57 @@ mod tests {
             })
             .collect();
         (home, transcripts)
+    }
+
+    #[test]
+    fn a_transcript_gone_or_not_looked_at_for_a_while_is_forgotten() {
+        let (home, transcripts) = config_with_sessions(
+            "forget",
+            &[
+                Path::new("/p/1/app"),
+                Path::new("/p/2/app"),
+                Path::new("/p/3/app"),
+            ],
+        );
+        let [kept, gone, stale] = [0, 1, 2].map(|n| transcripts[n].clone());
+        for path in [&kept, &gone, &stale] {
+            spend(path);
+        }
+        fs::remove_file(&gone).unwrap();
+        let now = Instant::now();
+        KNOWN.lock().unwrap().get_mut(&stale).unwrap().looked_at =
+            now.checked_sub(FORGET + Duration::from_secs(1)).unwrap();
+        forget(now);
+        let known = KNOWN.lock().unwrap();
+        assert!(known.contains_key(&kept));
+        assert!(!known.contains_key(&gone), "its file is gone");
+        assert!(!known.contains_key(&stale), "no session has asked for it");
+        drop(known);
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn spend_counts_each_reply_of_a_long_transcript_once() {
+        let home =
+            std::env::temp_dir().join(format!("treetop-claude-spend-{}", std::process::id()));
+        fs::create_dir_all(&home).unwrap();
+        let path = home.join("long.jsonl");
+        let reply = |n: usize| {
+            format!(
+                "{}\n",
+                json!({"type": "assistant", "message": {"id": format!("m{n}"),
+                    "usage": {"input_tokens": 1, "output_tokens": 2,
+                              "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0},
+                    "content": [{"type": "text", "text": "y".repeat(2_000)}]}})
+            )
+        };
+        let text: String = (0..2_000).map(reply).collect();
+        fs::write(&path, &text).unwrap();
+        let spent = spend(&path);
+        assert_eq!((spent.input, spent.output), (2_000, 4_000));
+        // Read again, nothing new is counted.
+        assert_eq!(spend(&path).output, 4_000);
+        let _ = fs::remove_dir_all(&home);
     }
 
     #[test]
