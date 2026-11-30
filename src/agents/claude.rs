@@ -96,6 +96,9 @@ struct Session {
     proc_start: Option<Value>,
     #[serde(default)]
     job_id: Option<String>,
+    /// Where it started.
+    #[serde(default)]
+    cwd: Option<PathBuf>,
 }
 
 /// `CLAUDE_CONFIG_DIR`, else `~/.claude`.
@@ -656,8 +659,16 @@ pub fn running_jobs() -> HashSet<String> {
         .collect()
 }
 
-/// Every running session and where it works.
-fn live_sessions(config: &Path) -> Vec<Seen> {
+/// Whether `dir` is in one of `within`; with none asked for, every one is.
+fn is_in(dir: &Path, within: Option<&[PathBuf]>) -> bool {
+    within.is_none_or(|within| within.iter().any(|d| dir.starts_with(d)))
+}
+
+/// Every running session and where it works, of those in `within`. Where
+/// it works is read from its transcript, so a session neither started in
+/// nor running in one of them is left unread: an agent that moves to another
+/// tree moves its process there too.
+fn live_sessions(config: &Path, within: Option<&[PathBuf]>) -> Vec<Seen> {
     let sessions = dirs(&config.join("sessions"));
     if sessions.is_empty() {
         return Vec::new();
@@ -668,14 +679,21 @@ fn live_sessions(config: &Path) -> Vec<Seen> {
         .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
         .filter_map(|path| {
             let session: Session = serde_json::from_str(&fs::read_to_string(path).ok()?).ok()?;
+            let runs_in = fs::read_link(format!("/proc/{}/cwd", session.pid)).ok();
+            if within.is_some()
+                && !session
+                    .cwd
+                    .iter()
+                    .chain(&runs_in)
+                    .any(|dir| is_in(dir, within))
+            {
+                return None;
+            }
             // A session that has had no message yet has no transcript; until
             // it does, it works where its process runs.
             let transcript = transcript(&projects, &session.session_id);
             let end = transcript.as_deref().and_then(tail);
-            let cwd = end
-                .as_deref()
-                .and_then(last_cwd)
-                .or_else(|| fs::read_link(format!("/proc/{}/cwd", session.pid)).ok())?;
+            let cwd = end.as_deref().and_then(last_cwd).or(runs_in)?;
             let context = transcript
                 .as_deref()
                 .zip(end.as_deref())
@@ -706,9 +724,9 @@ fn live_sessions(config: &Path) -> Vec<Seen> {
 static JOBS: LazyLock<Mutex<Reader>> = LazyLock::new(Mutex::default);
 
 /// Every background job with no running session, as a cold agent where it
-/// last worked.
-fn cold(live: &[Seen]) -> Vec<Seen> {
-    let running: HashSet<&str> = live.iter().filter_map(|s| s.id.as_deref()).collect();
+/// last worked, of those in `within`.
+fn cold(within: Option<&[PathBuf]>) -> Vec<Seen> {
+    let running = running_jobs();
     let homes = config_dirs();
     let reports = JOBS
         .lock()
@@ -717,6 +735,7 @@ fn cold(live: &[Seen]) -> Vec<Seen> {
     reports
         .into_iter()
         .filter(|report| !running.contains(report.job.as_str()))
+        .filter(|report| report.dir.as_deref().is_some_and(|dir| is_in(dir, within)))
         .filter_map(|report| {
             let active_at = report
                 .updated
@@ -746,13 +765,14 @@ fn cold(live: &[Seen]) -> Vec<Seen> {
         .collect()
 }
 
-/// Every Claude Code agent, running or cold.
-fn find() -> Vec<Seen> {
+/// Every Claude Code agent working in `within`, running or cold; with
+/// none asked for, every one.
+fn find(within: Option<&[PathBuf]>) -> Vec<Seen> {
     let mut seen: Vec<Seen> = config_dirs()
         .iter()
-        .flat_map(|home| live_sessions(home))
+        .flat_map(|home| live_sessions(home, within))
         .collect();
-    seen.extend(cold(&seen));
+    seen.extend(cold(within));
     seen
 }
 
@@ -964,7 +984,10 @@ fn home_for(id: &str) -> Result<PathBuf, Error> {
 fn send(args: &Value) -> Result<Value, Error> {
     let id = required(args, "id")?;
     let message = required(args, "text")?;
-    if find().iter().any(|s| s.live && s.id.as_deref() == Some(id)) {
+    if find(None)
+        .iter()
+        .any(|s| s.live && s.id.as_deref() == Some(id))
+    {
         return Err(Error::new(
             Code::Conflict,
             format!("{id} is running; type into its chat"),
@@ -982,7 +1005,7 @@ fn send(args: &Value) -> Result<Value, Error> {
 /// that last worked in `dir` and is not running, written since `since`
 /// seconds after the epoch when that is given.
 fn resume(args: &Value) -> Result<Value, Error> {
-    let seen = find();
+    let seen = find(None);
     let is_live = |id: &str| seen.iter().any(|s| s.live && s.id.as_deref() == Some(id));
     let id = match text(args, "id") {
         Some(id) => id.to_string(),
@@ -1140,7 +1163,7 @@ fn keep(args: &Value) -> Result<Value, Error> {
     if ids.is_empty() {
         return Ok(json!({ "woken": [] }));
     }
-    let seen = find();
+    let seen = find(None);
     let resumable = |id: &str| {
         let home = home_of(id)?;
         let projects = dirs(&home.join("projects"));
@@ -1200,7 +1223,10 @@ fn stop(args: &Value) -> Result<Value, Error> {
     let id = required(args, "id")?;
     let home = home_for(id)?;
     set_pinned(&home, &[id], false)?;
-    if find().iter().any(|s| s.live && s.id.as_deref() == Some(id)) {
+    if find(None)
+        .iter()
+        .any(|s| s.live && s.id.as_deref() == Some(id))
+    {
         claude(&home, &["stop", id], None)?;
     }
     Ok(json!({}))
@@ -1470,7 +1496,10 @@ pub fn op(op: &str, args: &Value) -> Result<Value, Error> {
                 "away": ["describe a task for a new session", "enter to return"],
             },
         })),
-        "find" => Ok(json!({ "agents": find() })),
+        "find" => {
+            let dirs: Option<Vec<PathBuf>> = serde_json::from_value(args["dirs"].clone()).ok();
+            Ok(json!({ "agents": find(dirs.as_deref()) }))
+        }
         "start" => start(args),
         "attach" => Ok(json!({ "argv": attach_job(required(args, "id")?) })),
         "send" => send(args),
@@ -1565,6 +1594,52 @@ mod tests {
 
     fn here() -> PathBuf {
         PathBuf::from("/p/4/app")
+    }
+
+    /// A config dir under the temp dir with a live session, run as this
+    /// test's own process, working in each of `dirs`, each with a
+    /// transcript; and the transcripts, in the same order.
+    fn config_with_sessions(name: &str, dirs: &[&Path]) -> (PathBuf, Vec<PathBuf>) {
+        let home =
+            std::env::temp_dir().join(format!("treetop-claude-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        fs::create_dir_all(home.join("sessions")).unwrap();
+        fs::create_dir_all(home.join("projects/p")).unwrap();
+        let pid = std::process::id();
+        let start = live::stat(pid).unwrap().start;
+        let transcripts = dirs
+            .iter()
+            .enumerate()
+            .map(|(n, dir)| {
+                let id = format!("{n:08}-0000-0000-0000-000000000000");
+                let session = json!({"pid": pid, "sessionId": id, "cwd": dir,
+                    "procStart": start.to_string(), "kind": "bg"});
+                fs::write(home.join(format!("sessions/{n}.json")), session.to_string()).unwrap();
+                let transcript = home.join(format!("projects/p/{id}.jsonl"));
+                let line = json!({"type": "user", "cwd": dir, "message": {"content": "hi"}});
+                fs::write(&transcript, format!("{line}\n")).unwrap();
+                transcript
+            })
+            .collect();
+        (home, transcripts)
+    }
+
+    #[test]
+    fn find_asked_for_some_dirs_reads_no_transcript_outside_them() {
+        let (here, there) = (Path::new("/p/4/app"), Path::new("/q/7/web"));
+        let (home, transcripts) = config_with_sessions("scoped", &[here, there]);
+        let seen = live_sessions(&home, Some(&[PathBuf::from("/p")]));
+        assert_eq!(
+            seen.iter().map(|s| s.dir.as_path()).collect::<Vec<_>>(),
+            [here]
+        );
+        let known = KNOWN.lock().unwrap();
+        assert!(known.contains_key(&transcripts[0]), "its own is read");
+        assert!(!known.contains_key(&transcripts[1]), "the other is not");
+        drop(known);
+        // Asked for no dirs, as a plugin caller may, it finds them all.
+        assert_eq!(live_sessions(&home, None).len(), 2);
+        let _ = fs::remove_dir_all(&home);
     }
 
     #[test]

@@ -883,6 +883,7 @@ tailscale serve --bg --https 7777 http://127.0.0.1:7777
 ```
 
 `treetop serve` listens on 127.0.0.1 only and shows the pool treetop would open where it is started, with every workspace a tap away.
+It reads another workspace's pool only while the phone asks for it, and lets it go five minutes after the last ask; the one it opens on keeps reading, so its checkout keeps up.
 It answers a request only when `tailscale serve` names the owner as the one asking, in `Tailscale-User-Login`; anyone else on the tailnet gets nothing.
 A process on the server itself can reach the port and claim to be anyone, but those already run as you.
 

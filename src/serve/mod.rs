@@ -58,7 +58,7 @@ const THREADS: usize = 16;
 const LOGIN: &str = "Tailscale-User-Login";
 
 /// One workspace's pool, kept current by its own refresh clocks from the
-/// first time it is asked for until the server stops.
+/// first time it is asked for until no request has asked for it in IDLE.
 pub struct Pool {
     pub name: String,
     pub checkout: PathBuf,
@@ -70,7 +70,13 @@ pub struct Pool {
     /// The merged tickets last looked at, and what they left ready.
     ready: Mutex<(Merged, Vec<String>)>,
     pub app: Mutex<App>,
+    /// When a request last asked for it.
+    used: Mutex<std::time::Instant>,
 }
+
+/// How long a pool no request asks for keeps reading, other than the
+/// default one.
+const IDLE: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 
 impl Pool {
     /// A pool showing `app`, with no clocks behind it, for a test.
@@ -83,6 +89,7 @@ impl Pool {
             has_reports: AtomicBool::new(false),
             ready: Mutex::default(),
             app: Mutex::new(app),
+            used: Mutex::new(std::time::Instant::now()),
         }
     }
 
@@ -106,16 +113,13 @@ impl Pool {
             has_reports: AtomicBool::new(false),
             ready: Mutex::default(),
             app: Mutex::new(app),
+            used: Mutex::new(std::time::Instant::now()),
         });
         thread::spawn({
-            let pool = Arc::clone(&pool);
-            move || {
-                let mut clock = crate::snapshot::Clock::default();
-                while let Ok(update) = refresher.updates.recv() {
-                    pool.apply(update);
-                    pool.snapshot(&mut clock);
-                }
-            }
+            let pool = Arc::downgrade(&pool);
+            // The refresher goes with this thread, and its clocks stop at
+            // their next send.
+            move || follow(&pool, &refresher.updates)
         });
         pool
     }
@@ -250,6 +254,22 @@ pub struct State {
 }
 
 impl State {
+    /// Lets go of each pool no request has asked for within IDLE of `now`
+    /// and nothing holds, such as a chat still open: with it go its clocks,
+    /// its watcher and its reading of agents. The default pool is kept,
+    /// since it keeps the checkout up to date and `treetop status` quick.
+    fn reap(&self, now: std::time::Instant) {
+        self.pools
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|checkout, pool| {
+                let used = *pool.used.lock().unwrap_or_else(PoisonError::into_inner);
+                *checkout == self.default
+                    || Arc::strong_count(pool) > 1
+                    || now.saturating_duration_since(used) < IDLE
+            });
+    }
+
     pub fn new(owner: String, default: PathBuf) -> Self {
         State {
             owner,
@@ -272,11 +292,34 @@ impl State {
             })
             .unwrap_or_else(|| self.default.clone());
         let mut pools = self.pools.lock().unwrap_or_else(PoisonError::into_inner);
-        Arc::clone(
-            pools
-                .entry(checkout.clone())
-                .or_insert_with(|| Pool::spawn(checkout)),
-        )
+        let pool = pools
+            .entry(checkout.clone())
+            .or_insert_with(|| Pool::spawn(checkout));
+        *pool.used.lock().unwrap_or_else(PoisonError::into_inner) = std::time::Instant::now();
+        Arc::clone(pool)
+    }
+}
+
+/// How often a pool's thread looks whether its pool is still wanted.
+const LOOK_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Applies `updates`, a pool's clocks, to `pool` as they come, until the
+/// pool is let go or its clocks stop.
+fn follow(pool: &std::sync::Weak<Pool>, updates: &std::sync::mpsc::Receiver<Update>) {
+    let mut clock = crate::snapshot::Clock::default();
+    loop {
+        let update = updates.recv_timeout(LOOK_EVERY);
+        let Some(pool) = pool.upgrade() else {
+            return;
+        };
+        match update {
+            Ok(update) => {
+                pool.apply(update);
+                pool.snapshot(&mut clock);
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
+        }
     }
 }
 
@@ -402,6 +445,15 @@ pub fn run(args: &[String], checkout: PathBuf) -> Result<()> {
     // The default pool starts listing now, so the first page is not the
     // one that waits for it.
     state.pool(None);
+    thread::spawn({
+        let state = Arc::clone(&state);
+        move || {
+            loop {
+                thread::sleep(IDLE / 5);
+                state.reap(std::time::Instant::now());
+            }
+        }
+    });
     eprintln!(
         "treetop serve: http://127.0.0.1:{port}, for {}",
         state.owner
@@ -885,6 +937,57 @@ fn content_type(file: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pool_no_request_has_touched_for_a_while_is_let_go() {
+        let state = State::new("me".into(), PathBuf::from("/default"));
+        let now = std::time::Instant::now();
+        let long_ago = IDLE + std::time::Duration::from_secs(1);
+        let mut pools = state.pools.lock().unwrap();
+        let mut add = |checkout: &str, ago: std::time::Duration| {
+            let pool = Arc::new(Pool::stub(crate::marks::tests::app()));
+            *pool.used.lock().unwrap() = now.checked_sub(ago).unwrap();
+            let weak = Arc::downgrade(&pool);
+            pools.insert(PathBuf::from(checkout), pool);
+            weak
+        };
+        let idle = add("/idle", long_ago);
+        let fresh = add("/fresh", std::time::Duration::ZERO);
+        let default = add("/default", long_ago);
+        let viewed = add("/viewed", long_ago);
+        drop(pools);
+        // A live view, such as a chat, holds its pool while it is open.
+        let view = viewed.upgrade().unwrap();
+        state.reap(now);
+        let mut kept: Vec<PathBuf> = state.pools.lock().unwrap().keys().cloned().collect();
+        kept.sort();
+        assert_eq!(kept, ["/default", "/fresh", "/viewed"].map(PathBuf::from));
+        assert!(idle.upgrade().is_none(), "nothing holds it now");
+        assert!(fresh.upgrade().is_some() && default.upgrade().is_some());
+        drop(view);
+    }
+
+    #[test]
+    fn a_pool_let_go_lets_go_of_its_refresher() {
+        let pool = Arc::new(Pool::stub(crate::marks::tests::app()));
+        let (updates, read) = std::sync::mpsc::channel();
+        let (done, finished) = std::sync::mpsc::channel();
+        thread::spawn({
+            let pool = Arc::downgrade(&pool);
+            move || {
+                follow(&pool, &read);
+                drop(read);
+                let _ = done.send(());
+            }
+        });
+        updates.send(Update::Usage(None)).unwrap();
+        drop(pool);
+        finished
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("it stops following its clocks");
+        // So every clock stops at its next send, its watcher with it.
+        assert!(updates.send(Update::Usage(None)).is_err());
+    }
 
     #[test]
     fn a_line_not_sent_says_why_rather_than_the_tally() {
