@@ -25,14 +25,13 @@ mod github_plugin;
 mod guard;
 mod handoff;
 mod hook;
-mod inbox;
 mod jobs;
 mod keel;
 mod keeper;
 mod live;
+mod marks;
 mod naming;
 mod nomistakes_plugin;
-mod notify;
 mod phone;
 mod planned;
 mod plugin;
@@ -57,7 +56,7 @@ mod update;
 mod watch;
 mod workspaces;
 
-use std::io::{self, Stdout, Write};
+use std::io::{self, Stdout};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime};
@@ -269,32 +268,6 @@ fn leave_window(app: &mut App) -> Result<()> {
     Ok(())
 }
 
-/// Rings the terminal bell, which tmux passes on from whatever window you
-/// are in.
-fn ring() -> Result<()> {
-    let mut out = io::stdout();
-    out.write_all(b"\x07")?;
-    out.flush()?;
-    Ok(())
-}
-
-/// Rings the bell and, inside tmux, shows the news in the status line for
-/// a moment: the assistant's answer, which is no tree's, so never waits.
-fn announce(news: &[String]) -> Result<()> {
-    ring()?;
-    if let Some(first) = news.first()
-        && tmux::is_inside()
-    {
-        let more = match news.len() - 1 {
-            0 => String::new(),
-            n => format!(" (+{n} more)"),
-        };
-        let line: String = first.chars().take(160).collect();
-        tmux::notify(&format!("treetop: {line}{more}"));
-    }
-    Ok(())
-}
-
 /// Opens `text` in the user's editor, `$VISUAL`, else `$EDITOR`, else `vi`,
 /// with treetop's screen given back to the terminal until it exits, and
 /// returns what was saved.
@@ -360,9 +333,8 @@ fn send(
 /// Why `run` stopped showing a pool.
 enum Exit {
     Quit,
-    /// Show the pool of the repository checked out here instead, and open
-    /// what waits in the tree at the second path, once it is read.
-    Switch(PathBuf, Option<(PathBuf, inbox::Kind)>),
+    /// Show the pool of the repository checked out here instead.
+    Switch(PathBuf),
     /// Start the treetop installed over this one, on this workspace.
     Restart,
 }
@@ -400,17 +372,11 @@ fn run(
     term: &mut Term,
     app: &mut App,
     checkout: &Path,
-    desktop: &mut notify::Desktop,
     chats: &mut Chats,
     editor: &mut tree_issues::Editor,
 ) -> Result<Exit> {
     let refresher = Refresher::spawn(checkout.to_path_buf(), app.trees.clone());
     let worker = Worker::spawn();
-    let before = inbox::AwayRound {
-        trees: app.away_live.clone(),
-        ships_read: app.away_ships.clone(),
-    };
-    let away = inbox::spawn_reader(checkout.to_path_buf(), before);
     app.base = diff::base(checkout);
     let diffs = diff::Loader::spawn(app.base.clone());
     // Each PR the popup asks for is read on a thread of its own, since a
@@ -426,7 +392,7 @@ fn run(
     let mut is_stale = true;
     let mut drawn_at = Instant::now();
     let mut keeper = Keeper::default();
-    // Whether the mouse is captured for an open issue or the count, apart
+    // Whether the mouse is captured for an open issue or the list, apart
     // from a chat's.
     let mut is_issue_mouse = false;
     // The sizes the chats' terminals were last given: the window's, and the
@@ -480,14 +446,8 @@ fn run(
                 }
                 Update::Work(work) => app.apply_work(&work),
                 Update::Reports(reports) => {
-                    // Another workspace leases trees as its agents start, so
-                    // its cache is read again to place their reports.
-                    app.pools = inbox::other_pools(checkout);
                     app.planning = scratch::planning_jobs();
-                    let news = app.apply_reports(reports);
-                    if !news.is_empty() {
-                        announce(&news)?;
-                    }
+                    app.apply_reports(reports);
                 }
                 Update::Sidecars(sidecars) => app.apply_sidecars(sidecars),
                 Update::Ship(answer) => {
@@ -697,7 +657,7 @@ fn run(
         }
         was_issues = app.is_issues;
         // An open issue takes the mouse, for its links and the wheel, and
-        // the list does while the count shows, for a click on it; a chat
+        // the list does where it wants it; a chat
         // captures it on its own, and gives it back when it closes.
         if chat_has_keys(chats, app) {
             is_issue_mouse = false;
@@ -842,27 +802,6 @@ fn run(
             is_stale = true;
         }
         app.land_pick();
-        // What waits in another workspace, gone to from here, opens its
-        // agent once the pool is read, before any ask takes the screen.
-        if !chat_has_keys(chats, app) {
-            match app.arrival() {
-                Some(Outcome::Chat {
-                    command,
-                    agent,
-                    tree,
-                }) => {
-                    open_chat(term, app, chats, &command, agent, tree)?;
-                    is_stale = true;
-                }
-                // An agent with no chat here runs in a tmux pane, which
-                // arrival only offers inside tmux.
-                Some(Outcome::Enter(tree)) => {
-                    app.message = Some(tmux::open(&tree).unwrap_or_else(|err| format!("{err:#}")));
-                    is_stale = true;
-                }
-                _ => {}
-            }
-        }
         // Leaving the Plan screen leaves its chat running, off the screen.
         if was_plan && !app.is_plan && chats.open().is_some_and(|c| c.tree == app::SCRATCH) {
             chats.hide();
@@ -915,13 +854,6 @@ fn run(
                 let _ = done.send((chats, made));
             });
             plan_reading = Some(result);
-        }
-        // The other workspaces' agents and PRs, as their own reader last
-        // found them.
-        while let Ok(live) = away.rounds.try_recv() {
-            app.away_live = live.trees;
-            app.away_ships = live.ships_read;
-            is_stale = true;
         }
         // An agent asking you something gets its chat opened once nothing
         // else is on screen, the next as the last one closes.
@@ -1048,7 +980,6 @@ fn run(
             if tree == app::SCRATCH {
                 app.plan_undelivered(agent);
             }
-            app.unsent(tree);
             app.handoff_unsent(agent, tree);
         }
         if let Some((agent, _)) = &pumped.kept {
@@ -1075,25 +1006,6 @@ fn run(
                 open.resize(popup_rows, popup_cols);
             }
             chat_sized = Some(sizes);
-        }
-        if is_stale && let Some(is_new) = app.watch_waiting() {
-            if is_new {
-                ring()?;
-            }
-            let now = SystemTime::now();
-            let read: Vec<PathBuf> = app.away_live.keys().cloned().collect();
-            let ships: Vec<PathBuf> = app.away_ships.iter().cloned().collect();
-            let due = desktop.due(&inbox::needs_action(app), &read, &ships, now);
-            if !due.is_empty() {
-                let passthrough = app.is_in_tmux.then(tmux::allow_passthrough);
-                let (bytes, said) = desktop.tell(&due, passthrough.as_deref(), now);
-                let mut out = io::stdout();
-                out.write_all(&bytes)?;
-                out.flush()?;
-                if said.is_some() {
-                    app.message = said;
-                }
-            }
         }
         if is_stale || drawn_at.elapsed() >= REDRAW {
             let size = term.size()?;
@@ -1223,23 +1135,20 @@ fn run(
                         }
                     } else {
                         if is_window_chat(open, app) {
-                            app.typed_in_window(key);
+                            app.typed_in_window();
                         }
                         open.send_key(key);
                     }
                 }
                 Event::Paste(text) => {
                     if is_window_chat(open, app) {
-                        app.pasted_in_window(text);
+                        app.typed_in_window();
                     }
                     open.paste(text);
                 }
                 &Event::Mouse(mouse) => {
                     let size = term.size()?;
                     let screen = Rect::new(0, 0, size.width, size.height);
-                    // A click on the count over the chat leaves the chat
-                    // for the notifications, which the list's own click
-                    // below opens.
                     let area = if is_popup {
                         Some(popup::chat(screen))
                     } else {
@@ -1248,18 +1157,10 @@ fn run(
                     let is_click = mouse.kind == MouseEventKind::Down(MouseButton::Left);
                     let is_over =
                         area.is_some_and(|a| a.contains(Position::new(mouse.column, mouse.row)));
-                    if is_popup {
-                        is_list_click = is_click && ui::is_on_count(app, screen, mouse);
-                    } else {
-                        // A click outside the window gives the table the
-                        // keys, and lands there as a click on the list.
-                        is_list_click = is_click && !is_over;
-                    }
-                    if is_list_click && is_popup {
-                        let (agent, tree) = (open.agent.clone(), open.tree.clone());
-                        chats.hide();
-                        chat_closed(app, &agent, &tree)?;
-                    } else if is_list_click {
+                    // A click outside the window gives the table the keys,
+                    // and lands there as a click on the list.
+                    is_list_click = !is_popup && is_click && !is_over;
+                    if is_list_click {
                         leave_window(app)?;
                     } else if let Some(area) = area {
                         open.send_mouse(mouse, area);
@@ -1430,12 +1331,7 @@ fn run(
                 });
                 removing_scratch.push(result);
             }
-            Outcome::Switch(path) => return Ok(Exit::Switch(path, None)),
-            Outcome::SwitchTo {
-                checkout,
-                tree,
-                kind,
-            } => return Ok(Exit::Switch(checkout, Some((tree, kind)))),
+            Outcome::Switch(path) => return Ok(Exit::Switch(path)),
             Outcome::Edit(asked) => editor.send(checkout, asked),
             Outcome::Restart => return Ok(Exit::Restart),
             Outcome::Update => {
@@ -1592,15 +1488,7 @@ fn show(
     editor: &mut tree_issues::Editor,
 ) -> Result<Option<PathBuf>> {
     let mut here = Some(start);
-    // What waits, as the last workspace looked, so `e` keeps its place.
-    let mut watch = app::Watch::default();
-    // The other workspaces as last read, kept across a switch.
-    let mut away = inbox::AwayRound::default();
-    // What the desktop has been told of, kept across a switch too, so a
-    // reminder still comes.
-    let mut desktop = notify::Desktop::default();
     let mut is_issues = is_issues;
-    let mut arriving = None;
     // What was still to be sent in the workspace left, for the bar of the next.
     let mut unsent = None;
     let mut chats = Chats::default();
@@ -1608,11 +1496,6 @@ fn show(
         std::env::set_current_dir(&checkout)?;
         workspaces::record(&checkout);
         let mut app = App::new(here.take());
-        app.keep_watch(std::mem::take(&mut watch));
-        away.trees.remove(&checkout);
-        away.ships_read.remove(&checkout);
-        app.away_live = std::mem::take(&mut away.trees);
-        app.away_ships = std::mem::take(&mut away.ships_read);
         app.is_in_tmux = tmux::is_inside();
         app.checkout = checkout.clone();
         app.user = branch::user();
@@ -1636,26 +1519,18 @@ fn show(
         {
             app.keep_layout_in(file);
         }
-        if let Some(file) = state::put_away_file() {
-            app.put_away = state::read(&file);
-            app.put_away_file = Some(file);
-        }
-        app.arriving = arriving.take();
         app.message = unsent.take();
-        app.pools = inbox::other_pools(&checkout);
         app.ship_plugins = ship::plugins(&checkout).0;
         app.is_issues = std::mem::take(&mut is_issues);
         if let Some(mut cached) = cache::read(&checkout) {
             cached.insert(0, pool::main_tree(&checkout));
             app.set_cached(cached);
         }
-        let exit = run(term, &mut app, &checkout, &mut desktop, &mut chats, editor);
-        desktop.switched();
+        let exit = run(term, &mut app, &checkout, &mut chats, editor);
         if matches!(exit, Ok(Exit::Switch(..))) {
             let left = workspaces::name(&checkout);
             let mut to = Vec::new();
             for (agent, tree) in chats.unsent() {
-                app.unsent(&tree);
                 to.push(format!("{agent} in {left}:{tree}"));
             }
             unsent = (!to.is_empty()).then(|| {
@@ -1665,21 +1540,11 @@ fn show(
                 )
             });
         }
-        watch = app.take_watch();
-        // The workspace left is another from the next one, as last read.
-        away.trees = std::mem::take(&mut app.away_live);
-        away.ships_read = std::mem::take(&mut app.away_ships);
-        if app.has_read_ships() {
-            away.ships_read.insert(checkout.clone());
-        }
-        away.trees
-            .insert(checkout.clone(), std::mem::take(&mut app.trees));
         match exit? {
             Exit::Quit => return Ok(None),
-            Exit::Switch(next, tree) => {
+            Exit::Switch(next) => {
                 chats.switch(&checkout, &next);
                 checkout = next;
-                arriving = tree;
             }
             Exit::Restart => return Ok(Some(checkout)),
         }

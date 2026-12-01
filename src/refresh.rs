@@ -51,9 +51,6 @@ use crate::watch::Watcher;
 const FAST: Duration = Duration::from_secs(2);
 const SLOW: Duration = Duration::from_secs(120);
 const GIT_EVERY: u32 = 2;
-/// How often the open workspace's agents are read, which the other
-/// workspaces' agents match so what waits there is not news late.
-pub const AGENTS_EVERY: Duration = Duration::from_secs(FAST.as_secs() * GIT_EVERY as u64);
 const SHIP: Duration = Duration::from_secs(60);
 const SHIP_GAP: Duration = Duration::from_secs(15);
 const SHIP_BACKOFF: Duration = Duration::from_secs(300);
@@ -102,6 +99,9 @@ pub struct Refresher {
     ship_kick: Sender<()>,
     shares_kick: Sender<()>,
     paused: Arc<AtomicBool>,
+    /// Dropped with the refresher, which wakes the clocks that only sleep
+    /// to stop at once rather than at their next send, up to an hour off.
+    _stop: [Sender<()>; 2],
 }
 
 impl Refresher {
@@ -117,6 +117,8 @@ impl Refresher {
         let main_busy = Arc::new(AtomicBool::new(false));
         let paused = Arc::new(AtomicBool::new(false));
         let trees = Arc::new(Mutex::new(known));
+        let (usage_stop, usage_stopped) = mpsc::channel();
+        let (release_stop, release_stopped) = mpsc::channel();
 
         thread::spawn({
             let (updates_tx, paused, trees, checkout) = (
@@ -138,11 +140,11 @@ impl Refresher {
         });
         thread::spawn({
             let (updates_tx, paused) = (updates_tx.clone(), Arc::clone(&paused));
-            move || usage_clock(&updates_tx, &paused)
+            move || usage_clock(&updates_tx, &usage_stopped, &paused)
         });
         thread::spawn({
             let (updates_tx, paused) = (updates_tx.clone(), Arc::clone(&paused));
-            move || release_clock(&updates_tx, &paused)
+            move || release_clock(&updates_tx, &release_stopped, &paused)
         });
         thread::spawn({
             let (updates_tx, paused) = (updates_tx.clone(), Arc::clone(&paused));
@@ -179,6 +181,7 @@ impl Refresher {
             ship_kick,
             shares_kick,
             paused,
+            _stop: [usage_stop, release_stop],
         }
     }
 
@@ -401,7 +404,7 @@ fn run_catch_up_hook(checkout: &std::path::Path) -> Option<String> {
 
 /// Asks which treetop release is the latest, every RELEASE, until treetop
 /// moves on. One it cannot reach is asked again at the next.
-fn release_clock(updates: &Sender<Update>, paused: &AtomicBool) {
+fn release_clock(updates: &Sender<Update>, stopped: &Receiver<()>, paused: &AtomicBool) {
     loop {
         if !paused.load(Ordering::Relaxed)
             && let Ok(tag) = crate::update::latest_release()
@@ -409,7 +412,9 @@ fn release_clock(updates: &Sender<Update>, paused: &AtomicBool) {
         {
             return;
         }
-        thread::sleep(RELEASE);
+        if let Err(RecvTimeoutError::Disconnected) = stopped.recv_timeout(RELEASE) {
+            return;
+        }
     }
 }
 
@@ -452,13 +457,15 @@ fn runs_clock(updates: &Sender<Update>, paused: &AtomicBool) {
     }
 }
 
-fn usage_clock(updates: &Sender<Update>, paused: &AtomicBool) {
+fn usage_clock(updates: &Sender<Update>, stopped: &Receiver<()>, paused: &AtomicBool) {
     loop {
         if !paused.load(Ordering::Relaxed) && updates.send(Update::Usage(agents::usage())).is_err()
         {
             return;
         }
-        thread::sleep(USAGE);
+        if let Err(RecvTimeoutError::Disconnected) = stopped.recv_timeout(USAGE) {
+            return;
+        }
     }
 }
 

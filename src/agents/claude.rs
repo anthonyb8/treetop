@@ -39,7 +39,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::{self, File};
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io::{self, BufRead, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{LazyLock, Mutex, PoisonError};
@@ -96,6 +96,9 @@ struct Session {
     proc_start: Option<Value>,
     #[serde(default)]
     job_id: Option<String>,
+    /// Where it started.
+    #[serde(default)]
+    cwd: Option<PathBuf>,
 }
 
 /// `CLAUDE_CONFIG_DIR`, else `~/.claude`.
@@ -516,13 +519,42 @@ fn split(used: u64, window: u64, opening: Option<Opening>) -> Context {
 /// What is known of each transcript: its opening once it has one, its
 /// latest request, kept for a tail that holds none, and what it has spent up
 /// to `read_to`, with the replies already counted.
-#[derive(Default)]
 struct Known {
     opening: Option<Opening>,
     latest: Option<(u64, Option<String>)>,
     spend: Spend,
     read_to: u64,
     counted: HashSet<String>,
+    /// When a running session last asked for it.
+    looked_at: Instant,
+}
+
+impl Default for Known {
+    fn default() -> Known {
+        Known {
+            opening: None,
+            latest: None,
+            spend: Spend::default(),
+            read_to: 0,
+            counted: HashSet::new(),
+            looked_at: Instant::now(),
+        }
+    }
+}
+
+/// How long what is known of a transcript no running session asks for is
+/// kept.
+const FORGET: Duration = Duration::from_secs(10 * 60);
+
+/// Forgets each transcript gone from disk, or that no running session has
+/// asked about within FORGET of `now`.
+fn forget(now: Instant) {
+    KNOWN
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .retain(|path, known| {
+            now.saturating_duration_since(known.looked_at) < FORGET && path.exists()
+        });
 }
 
 static KNOWN: LazyLock<Mutex<HashMap<PathBuf, Known>>> = LazyLock::new(Mutex::default);
@@ -542,6 +574,7 @@ fn head(path: &Path) -> Option<String> {
 fn context(path: &Path, end: &str) -> Option<Context> {
     let mut known = KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
     let known = known.entry(path.to_path_buf()).or_default();
+    known.looked_at = Instant::now();
     if known.opening.is_none() {
         known.opening = head(path).as_deref().and_then(opening);
     }
@@ -559,6 +592,7 @@ fn context(path: &Path, end: &str) -> Option<Context> {
 fn spend(path: &Path) -> Spend {
     let mut known = KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
     let known = known.entry(path.to_path_buf()).or_default();
+    known.looked_at = Instant::now();
     let Ok(mut file) = File::open(path) else {
         return known.spend;
     };
@@ -568,20 +602,22 @@ fn spend(path: &Path) -> Spend {
         (known.spend, known.read_to) = (Spend::default(), 0);
         known.counted.clear();
     }
-    let mut bytes = Vec::new();
-    let read = file
-        .seek(SeekFrom::Start(known.read_to))
-        .and_then(|_| file.take(len - known.read_to).read_to_end(&mut bytes));
-    if read.is_err() {
+    if file.seek(SeekFrom::Start(known.read_to)).is_err() {
         return known.spend;
     }
-    // A line still being written is read next time, whole.
-    let complete = bytes
-        .iter()
-        .rposition(|b| *b == b'\n')
-        .map_or(0, |at| at + 1);
-    for line in bytes[..complete].split(|b| *b == b'\n') {
-        let line = String::from_utf8_lossy(line);
+    // A line at a time, so a long transcript read for the first time is
+    // never held whole.
+    let mut reader = io::BufReader::new(file.take(len - known.read_to));
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        match reader.read_until(b'\n', &mut line) {
+            // A line still being written is read next time, whole.
+            Ok(n) if n > 0 && line.ends_with(b"\n") => {}
+            _ => break,
+        }
+        known.read_to += line.len() as u64;
+        let line = String::from_utf8_lossy(&line);
         if !line.contains("\"usage\"") {
             continue;
         }
@@ -604,7 +640,6 @@ fn spend(path: &Path) -> Spend {
             known.spend.output += usage.output_tokens;
         }
     }
-    known.read_to += u64::try_from(complete).unwrap_or(0);
     known.spend
 }
 
@@ -656,8 +691,16 @@ pub fn running_jobs() -> HashSet<String> {
         .collect()
 }
 
-/// Every running session and where it works.
-fn live_sessions(config: &Path) -> Vec<Seen> {
+/// Whether `dir` is in one of `within`; with none asked for, every one is.
+fn is_in(dir: &Path, within: Option<&[PathBuf]>) -> bool {
+    within.is_none_or(|within| within.iter().any(|d| dir.starts_with(d)))
+}
+
+/// Every running session and where it works, of those in `within`. Where
+/// it works is read from its transcript, so a session neither started in
+/// nor running in one of them is left unread: an agent that moves to another
+/// tree moves its process there too.
+fn live_sessions(config: &Path, within: Option<&[PathBuf]>) -> Vec<Seen> {
     let sessions = dirs(&config.join("sessions"));
     if sessions.is_empty() {
         return Vec::new();
@@ -668,14 +711,21 @@ fn live_sessions(config: &Path) -> Vec<Seen> {
         .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
         .filter_map(|path| {
             let session: Session = serde_json::from_str(&fs::read_to_string(path).ok()?).ok()?;
+            let runs_in = fs::read_link(format!("/proc/{}/cwd", session.pid)).ok();
+            if within.is_some()
+                && !session
+                    .cwd
+                    .iter()
+                    .chain(&runs_in)
+                    .any(|dir| is_in(dir, within))
+            {
+                return None;
+            }
             // A session that has had no message yet has no transcript; until
             // it does, it works where its process runs.
             let transcript = transcript(&projects, &session.session_id);
             let end = transcript.as_deref().and_then(tail);
-            let cwd = end
-                .as_deref()
-                .and_then(last_cwd)
-                .or_else(|| fs::read_link(format!("/proc/{}/cwd", session.pid)).ok())?;
+            let cwd = end.as_deref().and_then(last_cwd).or(runs_in)?;
             let context = transcript
                 .as_deref()
                 .zip(end.as_deref())
@@ -706,9 +756,9 @@ fn live_sessions(config: &Path) -> Vec<Seen> {
 static JOBS: LazyLock<Mutex<Reader>> = LazyLock::new(Mutex::default);
 
 /// Every background job with no running session, as a cold agent where it
-/// last worked.
-fn cold(live: &[Seen]) -> Vec<Seen> {
-    let running: HashSet<&str> = live.iter().filter_map(|s| s.id.as_deref()).collect();
+/// last worked, of those in `within`.
+fn cold(within: Option<&[PathBuf]>) -> Vec<Seen> {
+    let running = running_jobs();
     let homes = config_dirs();
     let reports = JOBS
         .lock()
@@ -717,6 +767,7 @@ fn cold(live: &[Seen]) -> Vec<Seen> {
     reports
         .into_iter()
         .filter(|report| !running.contains(report.job.as_str()))
+        .filter(|report| report.dir.as_deref().is_some_and(|dir| is_in(dir, within)))
         .filter_map(|report| {
             let active_at = report
                 .updated
@@ -746,13 +797,15 @@ fn cold(live: &[Seen]) -> Vec<Seen> {
         .collect()
 }
 
-/// Every Claude Code agent, running or cold.
-fn find() -> Vec<Seen> {
+/// Every Claude Code agent working in `within`, running or cold; with
+/// none asked for, every one.
+fn find(within: Option<&[PathBuf]>) -> Vec<Seen> {
     let mut seen: Vec<Seen> = config_dirs()
         .iter()
-        .flat_map(|home| live_sessions(home))
+        .flat_map(|home| live_sessions(home, within))
         .collect();
-    seen.extend(cold(&seen));
+    forget(Instant::now());
+    seen.extend(cold(within));
     seen
 }
 
@@ -964,7 +1017,10 @@ fn home_for(id: &str) -> Result<PathBuf, Error> {
 fn send(args: &Value) -> Result<Value, Error> {
     let id = required(args, "id")?;
     let message = required(args, "text")?;
-    if find().iter().any(|s| s.live && s.id.as_deref() == Some(id)) {
+    if find(None)
+        .iter()
+        .any(|s| s.live && s.id.as_deref() == Some(id))
+    {
         return Err(Error::new(
             Code::Conflict,
             format!("{id} is running; type into its chat"),
@@ -982,7 +1038,7 @@ fn send(args: &Value) -> Result<Value, Error> {
 /// that last worked in `dir` and is not running, written since `since`
 /// seconds after the epoch when that is given.
 fn resume(args: &Value) -> Result<Value, Error> {
-    let seen = find();
+    let seen = find(None);
     let is_live = |id: &str| seen.iter().any(|s| s.live && s.id.as_deref() == Some(id));
     let id = match text(args, "id") {
         Some(id) => id.to_string(),
@@ -1140,7 +1196,7 @@ fn keep(args: &Value) -> Result<Value, Error> {
     if ids.is_empty() {
         return Ok(json!({ "woken": [] }));
     }
-    let seen = find();
+    let seen = find(None);
     let resumable = |id: &str| {
         let home = home_of(id)?;
         let projects = dirs(&home.join("projects"));
@@ -1200,7 +1256,10 @@ fn stop(args: &Value) -> Result<Value, Error> {
     let id = required(args, "id")?;
     let home = home_for(id)?;
     set_pinned(&home, &[id], false)?;
-    if find().iter().any(|s| s.live && s.id.as_deref() == Some(id)) {
+    if find(None)
+        .iter()
+        .any(|s| s.live && s.id.as_deref() == Some(id))
+    {
         claude(&home, &["stop", id], None)?;
     }
     Ok(json!({}))
@@ -1470,7 +1529,10 @@ pub fn op(op: &str, args: &Value) -> Result<Value, Error> {
                 "away": ["describe a task for a new session", "enter to return"],
             },
         })),
-        "find" => Ok(json!({ "agents": find() })),
+        "find" => {
+            let dirs: Option<Vec<PathBuf>> = serde_json::from_value(args["dirs"].clone()).ok();
+            Ok(json!({ "agents": find(dirs.as_deref()) }))
+        }
         "start" => start(args),
         "attach" => Ok(json!({ "argv": attach_job(required(args, "id")?) })),
         "send" => send(args),
@@ -1565,6 +1627,103 @@ mod tests {
 
     fn here() -> PathBuf {
         PathBuf::from("/p/4/app")
+    }
+
+    /// A config dir under the temp dir with a live session, run as this
+    /// test's own process, working in each of `dirs`, each with a
+    /// transcript; and the transcripts, in the same order.
+    fn config_with_sessions(name: &str, dirs: &[&Path]) -> (PathBuf, Vec<PathBuf>) {
+        let home =
+            std::env::temp_dir().join(format!("treetop-claude-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        fs::create_dir_all(home.join("sessions")).unwrap();
+        fs::create_dir_all(home.join("projects/p")).unwrap();
+        let pid = std::process::id();
+        let start = live::stat(pid).unwrap().start;
+        let transcripts = dirs
+            .iter()
+            .enumerate()
+            .map(|(n, dir)| {
+                let id = format!("{n:08}-0000-0000-0000-000000000000");
+                let session = json!({"pid": pid, "sessionId": id, "cwd": dir,
+                    "procStart": start.to_string(), "kind": "bg"});
+                fs::write(home.join(format!("sessions/{n}.json")), session.to_string()).unwrap();
+                let transcript = home.join(format!("projects/p/{id}.jsonl"));
+                let line = json!({"type": "user", "cwd": dir, "message": {"content": "hi"}});
+                fs::write(&transcript, format!("{line}\n")).unwrap();
+                transcript
+            })
+            .collect();
+        (home, transcripts)
+    }
+
+    #[test]
+    fn a_transcript_gone_or_not_looked_at_for_a_while_is_forgotten() {
+        let (home, transcripts) = config_with_sessions(
+            "forget",
+            &[
+                Path::new("/p/1/app"),
+                Path::new("/p/2/app"),
+                Path::new("/p/3/app"),
+            ],
+        );
+        let [kept, gone, stale] = [0, 1, 2].map(|n| transcripts[n].clone());
+        for path in [&kept, &gone, &stale] {
+            spend(path);
+        }
+        fs::remove_file(&gone).unwrap();
+        let now = Instant::now();
+        KNOWN.lock().unwrap().get_mut(&stale).unwrap().looked_at =
+            now.checked_sub(FORGET + Duration::from_secs(1)).unwrap();
+        forget(now);
+        let known = KNOWN.lock().unwrap();
+        assert!(known.contains_key(&kept));
+        assert!(!known.contains_key(&gone), "its file is gone");
+        assert!(!known.contains_key(&stale), "no session has asked for it");
+        drop(known);
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn spend_counts_each_reply_of_a_long_transcript_once() {
+        let home =
+            std::env::temp_dir().join(format!("treetop-claude-spend-{}", std::process::id()));
+        fs::create_dir_all(&home).unwrap();
+        let path = home.join("long.jsonl");
+        let reply = |n: usize| {
+            format!(
+                "{}\n",
+                json!({"type": "assistant", "message": {"id": format!("m{n}"),
+                    "usage": {"input_tokens": 1, "output_tokens": 2,
+                              "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0},
+                    "content": [{"type": "text", "text": "y".repeat(2_000)}]}})
+            )
+        };
+        let text: String = (0..2_000).map(reply).collect();
+        fs::write(&path, &text).unwrap();
+        let spent = spend(&path);
+        assert_eq!((spent.input, spent.output), (2_000, 4_000));
+        // Read again, nothing new is counted.
+        assert_eq!(spend(&path).output, 4_000);
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn find_asked_for_some_dirs_reads_no_transcript_outside_them() {
+        let (here, there) = (Path::new("/p/4/app"), Path::new("/q/7/web"));
+        let (home, transcripts) = config_with_sessions("scoped", &[here, there]);
+        let seen = live_sessions(&home, Some(&[PathBuf::from("/p")]));
+        assert_eq!(
+            seen.iter().map(|s| s.dir.as_path()).collect::<Vec<_>>(),
+            [here]
+        );
+        let known = KNOWN.lock().unwrap();
+        assert!(known.contains_key(&transcripts[0]), "its own is read");
+        assert!(!known.contains_key(&transcripts[1]), "the other is not");
+        drop(known);
+        // Asked for no dirs, as a plugin caller may, it finds them all.
+        assert_eq!(live_sessions(&home, None).len(), 2);
+        let _ = fs::remove_dir_all(&home);
     }
 
     #[test]

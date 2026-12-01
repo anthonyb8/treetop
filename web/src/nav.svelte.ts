@@ -8,15 +8,12 @@ export type Route =
   | { screen: "tree"; tree: string }
   | { screen: "chat"; tree: string }
   | { screen: "new"; tree: string | null }
-  | { screen: "waiting" }
   | { screen: "issues" }
   | { screen: "issue"; id: string }
   | { screen: "issue-form"; id: string | null };
 
 export function parse(path: string): Route {
   if (/^\/new\/?$/.test(path)) return { screen: "new", tree: null };
-  // `/inbox` was its name before, and stays a way there.
-  if (/^\/(waiting|inbox)\/?$/.test(path)) return { screen: "waiting" };
   if (/^\/issues\/?$/.test(path)) return { screen: "issues" };
   if (/^\/issues\/new\/?$/.test(path)) return { screen: "issue-form", id: null };
   const issue = /^\/issues\/([^/]+)(\/edit)?\/?$/.exec(path);
@@ -32,18 +29,9 @@ export function parse(path: string): Route {
   return { screen: "tree", tree };
 }
 
-// A link that names its workspace, as a notification's does, opens there
-// and makes it the one chosen, so its tree is the right repository's tree.
-// The address keeps only the screen, as every other one does.
-const linked = new URLSearchParams(location.search).get("workspace");
-if (linked) {
-  remember("workspace", linked);
-  history.replaceState(history.state, "", location.pathname);
-}
-
 export const nav = $state({
   path: location.pathname,
-  workspace: linked ?? recall<string>("workspace"),
+  workspace: recall<string>("workspace"),
   /** The issue source chosen; null for the repository's own. */
   source: recall<string>("source"),
   /** How many trees wait on you, for the tab bar. */

@@ -302,7 +302,6 @@ fn last_line(output: &str, otherwise: &str) -> String {
 mod tests {
     use super::*;
     use std::collections::HashMap;
-    use std::sync::Mutex;
 
     use serde_json::Value;
 
@@ -333,16 +332,7 @@ mod tests {
             name: "vite".into(),
             ports: vec![5173],
         }];
-        let pool = Pool {
-            name: "app".into(),
-            checkout: PathBuf::from("/nowhere"),
-            kick: Mutex::new(std::sync::mpsc::channel().0),
-            push: None,
-            seen: Mutex::default(),
-            ready: Mutex::default(),
-            away: Mutex::new(None),
-            app: Mutex::new(app),
-        };
+        let pool = Pool::stub(app);
         let sh = |script: &str| vec!["sh".to_string(), "-c".into(), script.into()];
         let public = |pool: &Pool| {
             let app = pool.app.lock().unwrap();
@@ -387,16 +377,7 @@ mod tests {
         let mut record = Sidecar::leased_now();
         record.ticket = Some("END-1".into());
         app.apply_sidecars(HashMap::from([(PathBuf::from("/pool/17"), record)]));
-        let pool = Pool {
-            name: "app".into(),
-            checkout: PathBuf::from("/nowhere"),
-            kick: Mutex::new(std::sync::mpsc::channel().0),
-            push: None,
-            seen: Mutex::default(),
-            ready: Mutex::default(),
-            away: Mutex::new(None),
-            app: Mutex::new(app),
-        };
+        let pool = Pool::stub(app);
         let ask = |id: &str, body: &[u8]| {
             let reply = pick(&pool, id, Some("no-such-source".into()), body);
             let json: Value = serde_json::from_slice(&reply.body).unwrap();

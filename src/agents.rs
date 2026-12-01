@@ -91,7 +91,7 @@ pub struct Agent {
     /// treetop; None when the agent offers none.
     pub attach: Option<Vec<String>>,
     /// The background job Claude Code keeps its reports under, which joins
-    /// the agent to its entry in the inbox.
+    /// the agent to its report.
     pub job: Option<String>,
     /// The agent plugin that reported it, which `send` and `stop` go
     /// through; None for one seen another way.

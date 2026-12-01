@@ -199,44 +199,6 @@ export interface Workspaces {
   workspaces: string[];
 }
 
-export type WaitingKind = "needs_you" | "failed" | "died";
-
-/** One thing that waits on you, as the desktop's banner names it. */
-export interface WaitingEntry {
-  /** What it is about, the same while it waits: its kind and tree. */
-  key: string;
-  kind: WaitingKind;
-  /** The workspace it lives in, named even when it is the one asked about,
-   *  so it opens there from any other. */
-  workspace: string;
-  tree: string;
-  title: string | null;
-  what: string;
-  /** Seconds it has waited, where that is known. */
-  ago: number | null;
-}
-
-/** A tree whose agent finished or whose PR merged: never waiting, only
- *  said at the foot. */
-export interface Finished {
-  kind: "done" | "merged";
-  workspace: string;
-  tree: string;
-  title: string | null;
-}
-
-/** What waits on you in every workspace, the oldest first, and what has
- *  finished. */
-export interface Waiting {
-  /** The workspace it was asked about. */
-  workspace: string;
-  entries: WaitingEntry[];
-  also: Finished[];
-  /** The server has not finished reading the pools yet, so the entries
-   *  may be missing some, or all. */
-  is_reading: boolean;
-}
-
 export interface IssueRow {
   id: string;
   title: string;
@@ -402,10 +364,6 @@ export function fetchWorkspaces(): Promise<Workspaces> {
   return get<Workspaces>("/api/workspaces");
 }
 
-export function fetchWaiting(workspace: string | null): Promise<Waiting> {
-  return get<Waiting>(`/api/waiting${workspaceQuery(workspace)}`);
-}
-
 export function chatUrl(workspace: string | null, tree: string): string {
   return `/api/trees/${encodeURIComponent(tree)}/chat${workspaceQuery(workspace)}`;
 }
@@ -485,22 +443,6 @@ export function publishPort(workspace: string | null, port: number): Promise<{ u
 /** Takes a port off the internet, and off the tailnet with it. */
 export function unsharePort(workspace: string | null, port: number): Promise<void> {
   return post<void>(`/api/ports/${port}/unshare${workspaceQuery(workspace)}`, {});
-}
-
-/** The server's key a browser subscribes to pushes with; null when it sends none. */
-export async function fetchPushKey(): Promise<string | null> {
-  try {
-    const response = await fetch("/api/push/key", { cache: "no-store" });
-    if (!response.ok) return null;
-    return ((await response.json()) as { key: string }).key;
-  } catch {
-    return null;
-  }
-}
-
-/** Tells the server where to push to this device. */
-export function subscribePush(subscription: PushSubscriptionJSON): Promise<void> {
-  return post<void>("/api/push/subscribe", subscription);
 }
 
 /** How a prompt the agent waits on is answered: let it run, stop it, or in words. */

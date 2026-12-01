@@ -4,7 +4,6 @@
   import Card from "../components/Card.svelte";
   import GitCounts from "../components/GitCounts.svelte";
   import Logo from "../components/Logo.svelte";
-  import Notifications from "../components/Notifications.svelte";
   import PortButton from "../components/PortButton.svelte";
   import SwipeRow from "../components/SwipeRow.svelte";
   import { chooseWorkspace, nav } from "../nav.svelte";
@@ -111,7 +110,6 @@
       <Logo />
       <h1 class="mono">treetop</h1>
       <div class="tools">
-        <Notifications />
         <label class="switcher">
           <span class="visually-hidden">Workspace</span>
           <span class="current">{shownName}</span>

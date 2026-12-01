@@ -1,6 +1,6 @@
 //! What background agents report back. Claude Code keeps every background
 //! session's progress under `<config>/jobs/<id>/`, the id being the short one
-//! `claude --bg` prints, so the inbox reads what is already written and needs
+//! `claude --bg` prints, so treetop reads what is already written and needs
 //! nothing from the agents:
 //!
 //! - `state.json`: its `state` (working, blocked, done, stopped or failed), a one-line
@@ -93,7 +93,7 @@ pub struct Report {
     pub text: String,
     /// Where it works: the tree it took, else where it was started.
     pub dir: Option<PathBuf>,
-    /// When it last wrote, which orders the inbox and marks what is read.
+    /// When it last wrote, which orders the reports.
     pub updated: SystemTime,
     /// Its latest steps, oldest first.
     pub steps: Vec<Step>,
@@ -194,7 +194,7 @@ fn is_old_ask(report: &Report, now: SystemTime) -> bool {
     report.state == State::Blocked && !is_recent(report, now)
 }
 
-/// Whether the inbox shows `report`, given the jobs whose session runs.
+/// Whether `report` is worth showing, given the jobs whose session runs.
 fn worth_showing(report: &Report, now: SystemTime, running: &HashSet<String>) -> bool {
     if report.state.is_settled() {
         return is_recent(report, now);
@@ -210,7 +210,7 @@ pub struct Reader {
 }
 
 impl Reader {
-    /// Every job worth showing in the inbox: working, waiting on you, or
+    /// Every job worth showing: working, waiting on you, or
     /// settled within RECENT. A question older than RECENT whose session no
     /// longer runs is left out too: its process ended without saying so, and
     /// nothing is left to answer it.
