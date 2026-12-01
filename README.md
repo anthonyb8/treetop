@@ -726,7 +726,7 @@ The PR column follows it, from the repository's ship plugins, so treetop knows n
   Once the run ends, the next plugin's answer shows, so `ship = ["no-mistakes", "github"]` follows a tree from its gate to its merge.
 
 treetop asks every minute, at once when a push lands in the repository's refs, and after `F` or `S`, but never twice within 15 seconds; a plugin it cannot reach is asked every five minutes instead.
-A failed check, a review asking for changes, a gate and a failed run need you: the tree sorts to the top, the summary counts it, and the bell rings once as it comes to need you.
+A failed check, a review asking for changes, a gate and a failed run need you: the tree sorts to the top and the summary counts it.
 
 `F` sends what failed to the tree's agents, as `m` sends a message: a line saying what it is, such as `CI failed on #12. Fix it and push.`, then the failing checks with the end of each failed Actions run's log, or the review's requested changes and its comments on lines, or the pipeline step's log.
 A cold agent gets it through its plugin, which starts it again.

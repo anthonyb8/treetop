@@ -611,7 +611,7 @@ fn summary(app: &App, is_compact: bool) -> Vec<Span<'static>> {
             let noun = if agents == 1 { "agent" } else { "agents" };
             spans.push(Span::raw(format!("  {agents} {noun}")));
         }
-        // The panels' top row says who waits.
+        // The panels say who waits on each tree's row, not in the bar.
         let is_said = app.shows_panels();
         if waiting > 0 && !is_said {
             spans.push(Span::styled(
@@ -11567,8 +11567,6 @@ mod panels_tests {
             !bar.contains("1 waiting") && !bar.contains("  2 need you"),
             "{bar}"
         );
-        // Another workspace's ask is the top row's, not the bar's.
-        assert!(!bar.contains("elsewhere"), "{bar}");
         app.look = Look::Table;
         app.show_panels(false);
         let bar = screen(&app, 220, 46).pop().unwrap();
