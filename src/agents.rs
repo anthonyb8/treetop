@@ -210,24 +210,6 @@ pub fn usage() -> Option<Usage> {
         .find(|usage| !usage.limits.is_empty())
 }
 
-/// When the tree's current lease began, in seconds since the epoch: as
-/// treehouse says, else as treetop recorded it. treetop writes a sidecar on
-/// trees it did not lease too, such as one it parks, so the sidecar's time
-/// can be long after the lease began. The main checkout is never handed out,
-/// so it has been its own all along; an available tree has no lease.
-fn lease_began(tree: &Tree, sidecars: &HashMap<PathBuf, Sidecar>) -> Option<u64> {
-    if tree.is_main {
-        return Some(0);
-    }
-    if !tree.is_held() {
-        return None;
-    }
-    tree.leased_at
-        .as_deref()
-        .and_then(pool::seconds)
-        .or_else(|| sidecars.get(&tree.path).map(|s| s.leased_at))
-}
-
 /// Puts each sighting in the tree its directory is in. A pid seen by two
 /// sources counts once, where the more specific one saw it: a Claude Code
 /// session that started in one tree and moved to another still stands in the
@@ -261,7 +243,7 @@ fn place(
                 let last = agent.job.as_ref().and_then(|job| active.get(job));
                 !is_another_jobs
                     && last
-                        .zip(lease_began(t, sidecars))
+                        .zip(t.lease_began(sidecars.get(&t.path)))
                         .is_some_and(|(at, began)| *at >= began)
             });
             named.or(worked_in)

@@ -1097,9 +1097,20 @@ impl App {
         }
     }
 
-    /// The keel run working in `tree`, if any.
+    /// The keel run working in `tree`, if any: one its last lease left
+    /// behind is not this lease's work. Only treehouse's lease time counts:
+    /// the sidecar's can be later than the lease began, which would hide a
+    /// run of this lease.
     pub fn run_of(&self, tree: &Tree) -> Option<&crate::keel::Run> {
-        self.runs.get(&tree.path)
+        let lease = tree.lease_began(None);
+        self.runs
+            .get(&tree.path)
+            .filter(|run| run.is_of_lease(lease))
+    }
+
+    /// The keel run that holds `tree` in its current lease, if any.
+    fn holding_run(&self, tree: &Tree) -> Option<&crate::keel::Run> {
+        self.run_of(tree).filter(|run| run.holds_tree())
     }
 
     pub fn is_here(&self, tree: &Tree) -> bool {
@@ -1555,7 +1566,7 @@ impl App {
         if self.shows_panels() && self.issue_on(tree).is_some() {
             tabs.push(WindowTab::Issue);
         }
-        if crate::keel::holding(&self.runs, &tree.path).is_some() {
+        if self.holding_run(tree).is_some() {
             tabs.push(WindowTab::Run);
         }
         tabs.push(WindowTab::Info);
@@ -1739,7 +1750,7 @@ impl App {
             return None;
         }
         let record = tree.sidecar.as_deref();
-        let goal = crate::keel::holding(&self.runs, &tree.path).map(|run| run.goal.as_str());
+        let goal = self.holding_run(tree).map(|run| run.goal.as_str());
         self.tree_issues.on(
             record.and_then(|r| r.ticket.as_deref()),
             record.and_then(|r| r.source.as_deref()),
@@ -9255,6 +9266,7 @@ pub(crate) mod tests {
             current,
             attention: 0,
             stale: false,
+            started_at: None,
         }
     }
 
@@ -9519,6 +9531,34 @@ pub(crate) mod tests {
         // Nor a free tree's, nor the main checkout's.
         app.trees[1].status = "available".into();
         assert!(app.issue_on(&app.trees[1]).is_none());
+    }
+
+    /// A keel run left active by the tree's last lease, as keel lists it
+    /// after the tree was returned and handed out again.
+    #[test]
+    fn a_run_from_the_trees_last_lease_is_not_its_run_nor_names_its_issue() {
+        let mut app = on_linear();
+        let tree = app.trees[1].clone();
+        app.trees[1].branch = Some("me/anb-77-login".into());
+        app.trees[1].leased_at = Some("2026-11-29T12:55:37-05:00".into());
+        let run = |started: &str| {
+            crate::keel::parse(&format!(
+                r#"[{{"tree":{:?},"playbook":"issue","state":"active",
+                     "goal":"Build ANB-12: the last lease's work","started_at":{started:?},
+                     "steps":[{{"title":"Audit it","state":"doing"}}],"current":1}}]"#,
+                tree.path
+            ))
+        };
+        app.runs = run("2026-11-26T14:17:22Z");
+        app.reselect(Some(tree.path.clone()));
+        assert!(app.run_of(&app.trees[1]).is_none());
+        assert!(!app.window_tabs().contains(&WindowTab::Run));
+        assert_eq!(app.shown_issue().unwrap().id, "ANB-77", "by its branch");
+        // One started in this lease is its own, and its goal names the issue.
+        app.runs = run("2026-11-29T18:02:00Z");
+        assert!(app.run_of(&app.trees[1]).is_some());
+        assert!(app.window_tabs().contains(&WindowTab::Run));
+        assert_eq!(app.shown_issue().unwrap().id, "ANB-12");
     }
 
     #[test]
@@ -10940,6 +10980,7 @@ pub(crate) mod tests {
             current: Some(2),
             attention: 0,
             stale: false,
+            started_at: None,
         }
     }
 
