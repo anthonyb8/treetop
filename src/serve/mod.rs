@@ -255,7 +255,8 @@ pub struct State {
 
 impl State {
     /// Lets go of each pool no request has asked for within IDLE of `now`
-    /// and nothing holds, such as a chat still open: with it go its clocks,
+    /// and nothing still holds, such as an action still running with it,
+    /// which would otherwise have it started twice: with it go its clocks,
     /// its watcher and its reading of agents. The default pool is kept,
     /// since it keeps the checkout up to date and `treetop status` quick.
     fn reap(&self, now: std::time::Instant) {
@@ -956,7 +957,7 @@ mod tests {
         let default = add("/default", long_ago);
         let viewed = add("/viewed", long_ago);
         drop(pools);
-        // A live view, such as a chat, holds its pool while it is open.
+        // An action still running, such as a return, holds its pool.
         let view = viewed.upgrade().unwrap();
         state.reap(now);
         let mut kept: Vec<PathBuf> = state.pools.lock().unwrap().keys().cloned().collect();

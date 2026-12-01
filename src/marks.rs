@@ -24,10 +24,9 @@ pub enum Said {
 /// What the tree's agents last came to, by the reports placed in it and
 /// its agents' running sessions: waiting on you, at a prompt or with a
 /// question; finished; its process dead; else nothing worth saying. None
-/// when neither a report nor a finished turn speaks for it. The same rules
-/// as for another workspace's tree, through `judge`.
+/// when neither a report nor a finished turn speaks for it.
 pub fn said(app: &App, tree: &Tree) -> Option<Said> {
-    judge(&placed(app, tree), tree, &app.trees).0
+    judge(&placed(app, tree), tree, &app.trees)
 }
 
 /// The reports placed in `tree`, one of this workspace's, the assistant's
@@ -41,17 +40,12 @@ fn placed<'a>(app: &'a App, tree: &Tree) -> Vec<&'a Report> {
 }
 
 /// What `tree` comes to from `reports`, the ones placed in it, and its
-/// agents, each report read by the running sessions in `live`; with the
-/// report that speaks for it, where one does. Each agent's newest report is
-/// its word. In order: an agent asking, by its report or at a prompt, needs
+/// agents, each report read by the running sessions in `live`. Each
+/// agent's newest report is its word. In order: an agent asking, by its report or at a prompt, needs
 /// you; else one whose report says it died is dead; else a busy lead keeps
 /// the tree working, whatever another agent reported; else a done report,
 /// or a lead idle after its turn, is done.
-fn judge<'a>(
-    reports: &[&'a Report],
-    tree: &Tree,
-    live: &[Tree],
-) -> (Option<Said>, Option<&'a Report>) {
+fn judge(reports: &[&Report], tree: &Tree, live: &[Tree]) -> Option<Said> {
     let mut newest: Vec<(&Report, State)> = Vec::new();
     for report in reports {
         match newest.iter_mut().find(|(r, _)| r.job == report.job) {
@@ -60,15 +54,9 @@ fn judge<'a>(
             None => newest.push((report, crate::app::report_state(report, live))),
         }
     }
-    let newest_in = |state: State| {
-        newest
-            .iter()
-            .filter(|(_, s)| *s == state)
-            .max_by_key(|(r, _)| r.updated)
-            .map(|(r, _)| *r)
-    };
-    if let Some(report) = newest_in(State::Blocked) {
-        return (Some(Said::NeedsYou), Some(report));
+    let any_in = |state: State| newest.iter().any(|(_, s)| *s == state);
+    if any_in(State::Blocked) {
+        return Some(Said::NeedsYou);
     }
     let agents = || {
         tree.agents
@@ -76,28 +64,28 @@ fn judge<'a>(
             .filter(|a| !assistant::is_assistant(&a.name))
     };
     if agents().any(|a| a.status == Some(Status::Waiting)) {
-        return (Some(Said::NeedsYou), None);
+        return Some(Said::NeedsYou);
     }
-    if let Some(report) = newest_in(State::Failed) {
-        return (Some(Said::Died), Some(report));
+    if any_in(State::Failed) {
+        return Some(Said::Died);
     }
     // Claude Code marks a finished turn idle; one agent still busy leads.
     let lead = App::agents_of(tree).into_iter().next();
     if lead.is_some_and(|a| a.status == Some(Status::Busy)) {
-        return (Some(Said::Other), None);
+        return Some(Said::Other);
     }
     let latest = newest.iter().max_by_key(|(r, _)| r.updated);
-    if let Some((report, State::Done)) = latest {
-        return (Some(Said::Done), Some(*report));
+    if let Some((_, State::Done)) = latest {
+        return Some(Said::Done);
     }
     if lead.is_some_and(|a| a.status == Some(Status::Idle) && a.active_at.is_some()) {
-        return (Some(Said::Done), None);
+        return Some(Said::Done);
     }
-    (latest.map(|_| Said::Other), None)
+    latest.map(|_| Said::Other)
 }
 
 /// The PR stages worth telling you about: its checks failed, or it merged.
-pub fn pr_kind(stage: Stage) -> Option<Kind> {
+fn pr_kind(stage: Stage) -> Option<Kind> {
     match stage {
         Stage::CiFailed | Stage::Failed => Some(Kind::Failed),
         Stage::Merged => Some(Kind::Merged),
@@ -105,7 +93,7 @@ pub fn pr_kind(stage: Stage) -> Option<Kind> {
     }
 }
 
-/// What an entry is about.
+/// What a tree's mark says of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Kind {
     NeedsYou,
