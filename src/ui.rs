@@ -3525,7 +3525,7 @@ pub fn has_usage_column(app: &App, screen: Rect) -> bool {
 }
 
 /// Something floats over the Trees screen and takes a click: a dialog,
-/// a menu, the palette, the help or the notifications.
+/// a menu, the palette or the help.
 pub fn is_floating(app: &App) -> bool {
     app.prompt.is_some()
         || app.picker.is_some()
@@ -3548,7 +3548,7 @@ pub fn is_on_usage(app: &App, screen: Rect, mouse: ratatui::crossterm::event::Mo
 /// The Trees screen's rows on `screen`: the screen above the bar, then the
 /// bar.
 struct ScreenRows {
-    /// The screens' tabs and the count, in the panels layout.
+    /// The screens' tabs, in the panels layout.
     top: Option<Rect>,
     main: Rect,
     footer: Rect,
@@ -3572,7 +3572,7 @@ fn screen_rows(app: &App, screen: Rect) -> ScreenRows {
 }
 
 /// The top row of the panels layout: the screens, the one shown marked and
-/// Plan with how many of its chats ask you; the count goes at its right.
+/// Plan with how many of its chats ask you.
 fn draw_top(frame: &mut Frame, app: &App, area: Rect) {
     let t = theme();
     let shown = if app.is_issues {
@@ -4262,8 +4262,8 @@ fn draw_floating_tab(frame: &mut Frame, app: &App) {
     draw_review_tab(frame, app, tree, app.shown_tab(), true, inner);
 }
 
-/// What a click on the list's screen does: on the count, opens or closes
-/// the notifications; on the project's name, with nothing else taking the
+/// What a click on the list's screen does: on the project's name, with
+/// nothing else taking the
 /// keys, lists the workspaces; on a window's tab, shows it. None for
 /// anywhere else.
 pub fn click(

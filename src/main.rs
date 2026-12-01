@@ -392,7 +392,7 @@ fn run(
     let mut is_stale = true;
     let mut drawn_at = Instant::now();
     let mut keeper = Keeper::default();
-    // Whether the mouse is captured for an open issue or the count, apart
+    // Whether the mouse is captured for an open issue or the list, apart
     // from a chat's.
     let mut is_issue_mouse = false;
     // The sizes the chats' terminals were last given: the window's, and the
@@ -657,7 +657,7 @@ fn run(
         }
         was_issues = app.is_issues;
         // An open issue takes the mouse, for its links and the wheel, and
-        // the list does while the count shows, for a click on it; a chat
+        // the list does where it wants it; a chat
         // captures it on its own, and gives it back when it closes.
         if chat_has_keys(chats, app) {
             is_issue_mouse = false;
