@@ -53,9 +53,23 @@ pub struct Run {
     /// Active, but its tree had no live process at keel's last sweep.
     #[serde(default)]
     pub stale: bool,
+    /// When it started, as RFC 3339.
+    #[serde(default)]
+    pub started_at: Option<String>,
 }
 
 impl Run {
+    /// Whether it is the work of the lease that began at `lease`, in
+    /// seconds since the epoch. keel keeps a run until it is stopped, so a
+    /// tree returned and handed out again can still list the last lease's;
+    /// one whose start or lease is not known is taken as the tree's.
+    pub fn is_of_lease(&self, lease: Option<u64>) -> bool {
+        let started = self.started_at.as_deref().and_then(crate::pool::seconds);
+        started
+            .zip(lease)
+            .is_none_or(|(started, lease)| started >= lease)
+    }
+
     /// Whether keel keeps its tree: an active or paused run is unfinished
     /// work, even with every change committed and pushed.
     pub fn holds_tree(&self) -> bool {

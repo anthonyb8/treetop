@@ -82,6 +82,25 @@ impl Tree {
         self.status != "available"
     }
 
+    /// When its current lease began, in seconds since the epoch: as
+    /// treehouse says, else as `sidecar`, treetop's record, says. treetop
+    /// writes a sidecar on trees it did not lease too, such as one it parks,
+    /// so the sidecar's time can be long after the lease began. The main
+    /// checkout is never handed out, so it has been its own all along; an
+    /// available tree has no lease.
+    pub fn lease_began(&self, sidecar: Option<&Sidecar>) -> Option<u64> {
+        if self.is_main {
+            return Some(0);
+        }
+        if !self.is_held() {
+            return None;
+        }
+        self.leased_at
+            .as_deref()
+            .and_then(seconds)
+            .or_else(|| sidecar.map(|s| s.leased_at))
+    }
+
     /// `dir` is this tree or inside it, compared by path component.
     pub fn contains(&self, dir: &Path) -> bool {
         dir.starts_with(&self.path)

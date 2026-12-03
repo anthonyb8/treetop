@@ -9225,6 +9225,7 @@ mod window_tests {
                 current: Some(2),
                 attention: 0,
                 stale: false,
+                started_at: None,
             },
         );
         app.tab = WindowTab::Run;
@@ -11192,6 +11193,7 @@ mod panels_tests {
                 current: Some(5),
                 attention: 0,
                 stale: false,
+                started_at: None,
             },
         );
         app.select_tree("4");
@@ -11882,6 +11884,7 @@ mod panels_tests {
                 current: None,
                 attention: 0,
                 stale: false,
+                started_at: None,
             },
         );
         app.ship_plugins = vec![crate::plugin::Plugin::Builtin("github")];
