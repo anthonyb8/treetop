@@ -5317,6 +5317,7 @@ impl App {
                 base: None,
                 is_assistant: true,
                 ticket: None,
+                checkout: None,
             },
         )
     }

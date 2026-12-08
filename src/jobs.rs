@@ -150,6 +150,10 @@ pub struct Launch {
     pub is_assistant: bool,
     /// The ticket it picks up, which gives it its task, name and branch.
     pub ticket: Option<Pick>,
+    /// The checkout of the repository whose pool a fresh or free tree is
+    /// leased from; None for the one this process stands in, as the screen
+    /// does. A server answering for several workspaces names it.
+    pub checkout: Option<PathBuf>,
 }
 
 /// A ticket to pick up, from the ticket source of the repository checked
@@ -195,6 +199,7 @@ impl Launch {
             base: None,
             is_assistant: false,
             ticket: None,
+            checkout: None,
         }
     }
 }
@@ -635,8 +640,15 @@ fn timed_steps(
     record.ticket = launch.ticket.as_ref().map(|pick| pick.id.clone());
     record.source = launch.ticket.as_ref().and_then(|pick| pick.source.clone());
     record.task = Some(launch.task.trim().to_string()).filter(|t| !t.is_empty());
-    if launch.is_new_tree {
+    let in_pool = || {
         let mut command = Command::new("treehouse");
+        if let Some(checkout) = &launch.checkout {
+            command.current_dir(checkout);
+        }
+        command
+    };
+    if launch.is_new_tree {
+        let mut command = in_pool();
         command.args(["get", "--lease", "--json", "--lease-holder", "treetop"]);
         if let Some(name) = branch.as_ref().filter(|_| !resumes) {
             command.args(["--branch", name]);
@@ -662,7 +674,7 @@ fn timed_steps(
         record.lease_id = lease.lease_id;
     } else if is_leasing {
         let out = exec(
-            Command::new("treehouse").args([
+            in_pool().args([
                 "lease",
                 &job.tree.name,
                 "--json",
@@ -2120,9 +2132,11 @@ PER-2) ticket '{"id":"PER-1","kind":"blocked by"}' ;;
     }
 
     /// Puts on the `PATH` a `treehouse` that leases `<root>/5/app` and records
-    /// what it was asked in `<root>/leased`, and has agents started by a
-    /// program that records its prompt in `<root>/started`.
-    fn fake_pool_and_agent(root: &Path) -> PathBuf {
+    /// what it was asked in `<root>/leased`, and the directory it ran in,
+    /// which says whose pool it leased from, in `<root>/leased-in`, and has
+    /// agents started by a program that records its prompt in
+    /// `<root>/started`.
+    pub(crate) fn fake_pool_and_agent(root: &Path) -> PathBuf {
         let (bin, tree) = (root.join("bin"), root.join("5/app"));
         std::fs::create_dir_all(&bin).unwrap();
         std::fs::create_dir_all(&tree).unwrap();
@@ -2144,7 +2158,8 @@ PER-2) ticket '{"id":"PER-1","kind":"blocked by"}' ;;
         script(
             "treehouse",
             format!(
-                "echo \"$@\" >> {root}/leased\necho '{{\"path\":\"{tree}\",\"lease_id\":\"l5\"}}'",
+                "echo \"$@\" >> {root}/leased\npwd >> {root}/leased-in\n\
+                 echo '{{\"path\":\"{tree}\",\"lease_id\":\"l5\"}}'",
                 root = root.display(),
                 tree = tree.display()
             ),

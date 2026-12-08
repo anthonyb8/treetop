@@ -49,6 +49,7 @@ pub fn dispatch(pool: &Pool, body: &[u8]) -> Reply {
     };
     let mut launch = Launch::agent(task.to_string(), asked.tree.is_none());
     launch.base = asked.base.filter(|b| !b.is_empty() && asked.tree.is_none());
+    launch.checkout = Some(pool.checkout.clone());
     let mut job = Job {
         launch: Some(launch),
         ..Job::new(Kind::Start, tree)
@@ -101,6 +102,7 @@ pub fn pick(pool: &Pool, id: &str, source: Option<String>, body: &[u8]) -> Reply
 fn pick_launch(pool: &Pool, id: &str, source: Option<String>, base: Option<String>) -> Launch {
     let mut launch = Launch::pick(id.to_string(), pool.checkout.clone(), source);
     launch.base = base.filter(|b| !b.is_empty());
+    launch.checkout = Some(pool.checkout.clone());
     launch
 }
 
@@ -398,6 +400,55 @@ mod tests {
             |asked: Option<&str>| pick_launch(&pool, "END-2", None, asked.map(str::to_string)).base;
         assert_eq!(base(Some("release")).as_deref(), Some("release"));
         assert_eq!(base(Some("")), None, "no choice is the pool's own");
+    }
+
+    /// One server answers for every workspace, standing in none of them, so
+    /// an agent started from the phone leases its tree from the pool of the
+    /// workspace on show: a fresh one cut from a base only that repository
+    /// has, and a free one named on its Tree screen.
+    #[test]
+    fn an_agent_started_from_the_phone_leases_from_its_workspaces_pool() {
+        let root = crate::jobs::tests::config_root("phone-lease");
+        if !crate::jobs::tests::in_process_of_its_own(
+            "serve::actions::tests::an_agent_started_from_the_phone_leases_from_its_workspaces_pool",
+            &root,
+        ) {
+            return;
+        }
+        let leased = crate::jobs::tests::fake_pool_and_agent(&root);
+        let checkout = root.join("workspace");
+        fs::create_dir_all(&checkout).unwrap();
+        let mut app = app_of_trees();
+        app.trees.iter_mut().find(|t| t.name == "3").unwrap().path = leased;
+        let mut pool = Pool::stub(app);
+        pool.checkout = checkout.clone();
+        let leased_in = || fs::read_to_string(root.join("leased-in")).unwrap_or_default();
+
+        let fresh = dispatch(
+            &pool,
+            br#"{"task": "fix the login redirect", "tree": null, "base": "development"}"#,
+        );
+        assert_eq!(
+            fresh.status,
+            200,
+            "{}",
+            String::from_utf8_lossy(&fresh.body)
+        );
+        assert_eq!(
+            leased_in().lines().collect::<Vec<_>>(),
+            [checkout.to_str().unwrap()]
+        );
+
+        let free = dispatch(
+            &pool,
+            br#"{"task": "fix the login redirect", "tree": "3", "base": null}"#,
+        );
+        assert_eq!(free.status, 200, "{}", String::from_utf8_lossy(&free.body));
+        assert_eq!(
+            leased_in().lines().last(),
+            Some(checkout.to_str().unwrap()),
+            "tree 3 is leased from this workspace's pool"
+        );
     }
 
     #[test]
