@@ -1,0 +1,41 @@
+# Runs the checks the release build runs, on every pull request, so a change
+# is tested before it merges rather than only when a version bump lands. It
+# needs no secrets and only reads the repository, so it is safe on PRs from
+# forks. The job names, web and rust, are the required checks on main.
+name: CI
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+# A new push to a PR cancels the run for its previous push.
+concurrency:
+  group: ci-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  web:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: 24
+      - run: npm ci
+      - run: npm run check
+      - run: npm run build
+      - run: npx playwright install --with-deps chromium
+      - run: npm run e2e
+
+  # build.rs embeds a placeholder page when web/dist is missing, so the Rust
+  # tests need no Node.
+  rust:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - run: cargo test --workspace --locked
