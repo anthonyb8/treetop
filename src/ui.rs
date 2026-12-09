@@ -45,7 +45,8 @@ use crate::syntax;
 use crate::theme::theme;
 use crate::tree_issues::{Key, TreeIssues};
 
-/// A row of the `?` overlay: its keys, written together, and what they do.
+/// A row of the `?` overlay, or a key of a bar: its keys, written
+/// together, and what they do.
 type HelpRow = (&'static [Hint], &'static str);
 
 /// Every key on the list, for the `?` overlay, in the groups it draws:
@@ -58,9 +59,15 @@ const HELP: [(&str, &[HelpRow]); 7] = [
         "Agents",
         &[
             (&[Fixed("Enter l")], "open, fold heading"),
-            (&[Fixed("^Q")], "window, Normal, table"),
-            (&[Fixed("M-j M-k")], "window, table"),
-            (&[Fixed("M-h M-l")], "left, right window"),
+            (&[Bound(Action::ToWindow)], "window, Normal, table"),
+            (
+                &[Bound(Action::KeysDown), Bound(Action::KeysUp)],
+                "window, table",
+            ),
+            (
+                &[Bound(Action::KeysLeft), Bound(Action::KeysRight)],
+                "left, right window",
+            ),
             (
                 &[
                     Bound(Action::FocusLeft),
@@ -163,7 +170,7 @@ const PANELS_HELP: [(&str, &[HelpRow]); 9] = [
             (&[Fixed("Enter l")], "open, fold heading"),
             (&[Bound(Action::Insert)], "type to agent"),
             (&[Bound(Action::Insert), Fixed("Enter")], "Insert in window"),
-            (&[Fixed("^Q")], "window, Normal, panel"),
+            (&[Bound(Action::ToWindow)], "window, Normal, panel"),
             (&[Fixed("1-9")], "answer its question"),
             (&[Bound(Action::NewAgent)], "new agent here"),
             (&[Bound(Action::NewTree)], "agent in new tree"),
@@ -201,7 +208,10 @@ const PANELS_HELP: [(&str, &[HelpRow]); 9] = [
         &[
             (&[Fixed("1")], "the window"),
             (&[Fixed("2-4")], "a panel"),
-            (&[Fixed("M-j M-k")], "window, panel"),
+            (
+                &[Bound(Action::KeysDown), Bound(Action::KeysUp)],
+                "window, panel",
+            ),
             (
                 &[Bound(Action::PrevTab), Bound(Action::NextTab)],
                 "window tabs",
@@ -290,17 +300,20 @@ const HELP_COLUMNS: [&[usize]; 3] = [&[1, 2, 2, 2], &[3, 4], &[7]];
 /// the panels do.
 const PANELS_HELP_COLUMNS: [&[usize]; 4] = [&[1, 3, 3, 2], &[3, 3, 3], &[4, 5], &[9]];
 
+/// The window's tabs' keys, which a bar writes as `[ ]`.
+const TABS: &[Hint] = &[Bound(Action::PrevTab), Bound(Action::NextTab)];
+
 /// Most useful first; Esc stays early so the way out is never the key a
 /// narrow bar drops.
-const DIFF_KEYS: [(&str, &str); 8] = [
-    ("j/k", "line"),
-    ("Space/b", "page"),
-    ("n/p", "file"),
-    ("Esc", "back"),
-    ("d/u", "half page"),
-    ("h/l", "sideways"),
-    ("g/G", "top/end"),
-    ("^R", "reload"),
+const DIFF_KEYS: [HelpRow; 8] = [
+    (&[Fixed("j/k")], "line"),
+    (&[Fixed("Space/b")], "page"),
+    (&[Bound(Action::NextFile), Bound(Action::PrevFile)], "file"),
+    (&[Fixed("Esc")], "back"),
+    (&[Fixed("d/u")], "half page"),
+    (&[Fixed("h/l")], "sideways"),
+    (&[Fixed("g/G")], "top/end"),
+    (&[Bound(Action::Reload)], "reload"),
 ];
 
 fn fg(color: Color) -> Style {
@@ -1379,10 +1392,11 @@ fn draw_linear(frame: &mut Frame, app: &App, area: Rect) {
     };
     let Some(key) = app.issue_on(tree) else {
         let mut none = vec![Span::styled("none", fg(t.muted))];
-        if tree.is_held() && !tree.is_main {
+        let picks = app.keymap.label(Action::Issue);
+        if tree.is_held() && !tree.is_main && !picks.is_empty() {
             none.extend([
                 Span::styled(" · ", fg(t.muted)),
-                Span::styled("I", fg(t.info).add_modifier(Modifier::BOLD)),
+                Span::styled(picks, fg(t.info).add_modifier(Modifier::BOLD)),
                 Span::styled(" picks one", fg(t.muted)),
             ]);
         }
@@ -1761,13 +1775,15 @@ fn draw_no_run(frame: &mut Frame, app: &App, tree: &Tree, area: Rect) {
 }
 
 /// A question's choices on their number keys, for the bottom border of a
-/// window `width` columns wide.
-fn answer_row(choices: &[String], width: u16) -> Line<'static> {
+/// window `width` columns wide, with `insert`'s key, which types instead.
+fn answer_row(choices: &[String], width: u16, keymap: &Keymap) -> Line<'static> {
     const HEAD: &str = " ▲ answer ";
-    const TAIL: &str = "i types instead ";
+    let tail = keymap
+        .says(Action::Insert, "types instead ")
+        .unwrap_or_default();
     let t = theme();
     // The borders, the key and the space round each choice, and the words.
-    let around = 2 + Line::raw(HEAD).width() + choices.len() * 6 + TAIL.len();
+    let around = 2 + Line::raw(HEAD).width() + choices.len() * 6 + Line::raw(tail.as_str()).width();
     let room = usize::from(width).saturating_sub(around);
     let mut row = vec![Span::styled(
         HEAD,
@@ -1783,7 +1799,7 @@ fn answer_row(choices: &[String], width: u16) -> Line<'static> {
         ));
         row.push(Span::raw(format!(" {choice}  ")));
     }
-    row.push(Span::styled(TAIL, fg(t.muted)));
+    row.push(Span::styled(tail, fg(t.muted)));
     Line::from(row)
 }
 
@@ -2283,7 +2299,7 @@ fn agent_spans(agent: &Agent) -> Vec<Span<'static>> {
 }
 
 /// Keys as badges on a bar, as lualine draws its sections.
-fn key_bar(keys: &[(&str, &str)]) -> Vec<Span<'static>> {
+fn key_bar(keys: &[(impl fmt::Display, &str)]) -> Vec<Span<'static>> {
     let t = theme();
     keys.iter()
         .flat_map(|(k, label)| {
@@ -2297,7 +2313,7 @@ fn key_bar(keys: &[(&str, &str)]) -> Vec<Span<'static>> {
 
 /// The keys that fit in `width` columns, dropping whole keys from the end
 /// rather than cutting one in half.
-fn fitting_keys(keys: &[(&str, &str)], width: u16) -> Vec<Span<'static>> {
+fn fitting_keys(keys: &[(impl fmt::Display, &str)], width: u16) -> Vec<Span<'static>> {
     let mut spans = Vec::new();
     let mut used = 0;
     for key in keys.chunks(1) {
@@ -2455,21 +2471,17 @@ fn badge(app: &App, is_panels: bool) -> String {
 
 /// The keys of a window asking a question, for the bar: the numbers of its
 /// choices.
-fn answer_keys(app: &App) -> &'static [(&'static str, &'static str)] {
-    const REST: [(&str, &str); 2] = [("i", "type"), ("Esc", "back")];
-    const KEYS: [[(&str, &str); 3]; 9] = {
-        let numbers = ["1", "1-2", "1-3", "1-4", "1-5", "1-6", "1-7", "1-8", "1-9"];
-        let mut keys = [[("", "answer"), REST[0], REST[1]]; 9];
-        let mut at = 0;
-        while at < 9 {
-            keys[at][0].0 = numbers[at];
-            at += 1;
-        }
-        keys
-    };
-    static ANSWERS: [[(&str, &str); 3]; 9] = KEYS;
+fn answer_keys(app: &App) -> Vec<(String, &'static str)> {
+    const NUMBERS: [&str; 9] = ["1", "1-2", "1-3", "1-4", "1-5", "1-6", "1-7", "1-8", "1-9"];
     let choices = app.dialog.as_ref().map_or(1, Vec::len);
-    &ANSWERS[choices.clamp(1, 9) - 1]
+    [
+        (NUMBERS[choices.clamp(1, 9) - 1].to_string(), "answer"),
+        (app.keymap.label(Action::Insert), "type"),
+        ("Esc".to_string(), "back"),
+    ]
+    .into_iter()
+    .filter(|(key, _)| !key.is_empty())
+    .collect()
 }
 
 /// The keys of what has them in the panels layout, for the bar: the
@@ -2480,23 +2492,15 @@ fn panel_keys(app: &App) -> Vec<(String, &'static str)> {
             .map(|(key, does)| (key.to_string(), *does))
             .collect()
     };
-    // Every other key goes to what is typed into.
+    // Every other key goes to what is typed into, so the way out is spelled
+    // out, where `^Q` could be read as typing.
     if app.is_inserting() {
-        return written(&[("Ctrl+Q", "normal")]);
+        return vec![(app.keymap.spelled(Action::ToWindow), "normal")];
     }
     if app.is_window_focused && app.dialog.is_some() {
-        return written(answer_keys(app));
+        return answer_keys(app);
     }
-    if app.is_plan && app.is_window_focused {
-        return written(&[
-            ("i", "insert"),
-            ("j/k", "scroll"),
-            ("Esc", "back"),
-            ("2-4", "panels"),
-            ("Tab", "Issues"),
-        ]);
-    }
-    if app.is_plan && app.plan_focus >= 3 {
+    if app.is_plan && app.plan_focus >= 3 && !app.is_window_focused {
         return written(&[
             ("j/k", "move"),
             ("p", "pick it up"),
@@ -2504,7 +2508,7 @@ fn panel_keys(app: &App) -> Vec<(String, &'static str)> {
             ("Tab", "Issues"),
         ]);
     }
-    if app.is_plan {
+    if app.is_plan && !app.is_window_focused {
         return written(&[
             ("j/k", "move"),
             ("n", "new chat"),
@@ -2515,88 +2519,94 @@ fn panel_keys(app: &App) -> Vec<(String, &'static str)> {
             ("Tab", "Issues"),
         ]);
     }
-    if app.is_window_focused && app.shown_tab() == WindowTab::Diff {
-        return written(&[
-            ("j/k", "scroll"),
-            ("n/p", "files"),
-            ("[ ]", "tabs"),
-            ("Esc", "back"),
-            ("2-4", "panels"),
-        ]);
-    }
-    if app.is_window_focused && app.shown_tab() == WindowTab::Pr {
-        return written(&[
-            ("h/l", "sections"),
-            ("j/k", "move"),
-            ("f", "send it"),
-            ("O", "browser"),
-            ("Esc", "back"),
-            ("2-4", "panels"),
-        ]);
-    }
-    if app.is_window_focused && app.shown_tab() == WindowTab::Issue {
-        return written(&[
-            ("h/l", "issue, project"),
-            ("j/k", "scroll"),
-            ("s", "status"),
-            ("c", "comment"),
-            ("O", "browser"),
-            ("Esc", "back"),
-            ("2-4", "panels"),
-        ]);
-    }
-    if app.is_window_focused && !matches!(app.shown_tab(), WindowTab::Chat | WindowTab::Shell) {
-        return written(&[("[ ]", "tabs"), ("Esc", "back"), ("2-4", "panels")]);
-    }
-    if app.is_window_focused {
-        return written(&[
-            ("i", "insert"),
-            ("[ ]", "tabs"),
-            ("Esc", "back"),
-            ("2-4", "panels"),
-        ]);
-    }
-    let hints: &[(Hint, &str)] = match app.panel {
-        Panel::Trees if !app.marked.is_empty() => &[
-            (Bound(Action::Return), "return them"),
-            (Bound(Action::Message), "message them"),
-            (Bound(Action::Park), "park"),
-            (Bound(Action::Backburner), "backburner"),
-            (Fixed("Esc"), "clear marks"),
-        ],
-        Panel::Linear => &[
-            (Fixed("Enter"), "read it"),
-            (Bound(Action::IssueStatus), "status"),
-            (Bound(Action::IssueComment), "comment"),
-            (Bound(Action::OpenIssue), "browser"),
-            (Bound(Action::Issue), "Issues"),
-            (Fixed("1"), "window"),
-            (Fixed("2-4"), "panels"),
-        ],
-        Panel::Keel => &[
-            (Fixed("j/k"), "steps"),
-            (Fixed("Enter"), "run"),
-            (Fixed("1"), "window"),
-            (Fixed("2-4"), "panels"),
-        ],
-        Panel::Trees => &[
-            (Fixed("j/k"), "move"),
-            (Fixed("Enter"), "chat"),
-            (Bound(Action::NewAgent), "new agent"),
-            (Bound(Action::Return), "return"),
-            (Bound(Action::Workspaces), "workspaces"),
-            (Bound(Action::Mark), "mark"),
-            (Bound(Action::Filter), "filter"),
-            (Fixed("1"), "window"),
-            (Fixed("2-4"), "panels"),
-        ],
+    let keys: &[HelpRow] = if app.is_plan {
+        &[
+            (&[Bound(Action::Insert)], "insert"),
+            (&[Fixed("j/k")], "scroll"),
+            (&[Fixed("Esc")], "back"),
+            (&[Fixed("2-4")], "panels"),
+            (&[Fixed("Tab")], "Issues"),
+        ]
+    } else if app.is_window_focused && app.shown_tab() == WindowTab::Diff {
+        &[
+            (&[Fixed("j/k")], "scroll"),
+            (&[Bound(Action::NextFile), Bound(Action::PrevFile)], "files"),
+            (TABS, "tabs"),
+            (&[Fixed("Esc")], "back"),
+            (&[Fixed("2-4")], "panels"),
+        ]
+    } else if app.is_window_focused && app.shown_tab() == WindowTab::Pr {
+        &[
+            (&[Fixed("h/l")], "sections"),
+            (&[Fixed("j/k")], "move"),
+            (&[Bound(Action::PrSend)], "send it"),
+            (&[Bound(Action::OpenPr)], "browser"),
+            (&[Fixed("Esc")], "back"),
+            (&[Fixed("2-4")], "panels"),
+        ]
+    } else if app.is_window_focused && app.shown_tab() == WindowTab::Issue {
+        &[
+            (&[Fixed("h/l")], "issue, project"),
+            (&[Fixed("j/k")], "scroll"),
+            (&[Bound(Action::IssueStatus)], "status"),
+            (&[Bound(Action::IssueComment)], "comment"),
+            (&[Bound(Action::OpenIssue)], "browser"),
+            (&[Fixed("Esc")], "back"),
+            (&[Fixed("2-4")], "panels"),
+        ]
+    } else if app.is_window_focused
+        && !matches!(app.shown_tab(), WindowTab::Chat | WindowTab::Shell)
+    {
+        &[
+            (TABS, "tabs"),
+            (&[Fixed("Esc")], "back"),
+            (&[Fixed("2-4")], "panels"),
+        ]
+    } else if app.is_window_focused {
+        &[
+            (&[Bound(Action::Insert)], "insert"),
+            (TABS, "tabs"),
+            (&[Fixed("Esc")], "back"),
+            (&[Fixed("2-4")], "panels"),
+        ]
+    } else {
+        match app.panel {
+            Panel::Trees if !app.marked.is_empty() => &[
+                (&[Bound(Action::Return)], "return them"),
+                (&[Bound(Action::Message)], "message them"),
+                (&[Bound(Action::Park)], "park"),
+                (&[Bound(Action::Backburner)], "backburner"),
+                (&[Fixed("Esc")], "clear marks"),
+            ],
+            Panel::Linear => &[
+                (&[Fixed("Enter")], "read it"),
+                (&[Bound(Action::IssueStatus)], "status"),
+                (&[Bound(Action::IssueComment)], "comment"),
+                (&[Bound(Action::OpenIssue)], "browser"),
+                (&[Bound(Action::Issue)], "Issues"),
+                (&[Fixed("1")], "window"),
+                (&[Fixed("2-4")], "panels"),
+            ],
+            Panel::Keel => &[
+                (&[Fixed("j/k")], "steps"),
+                (&[Fixed("Enter")], "run"),
+                (&[Fixed("1")], "window"),
+                (&[Fixed("2-4")], "panels"),
+            ],
+            Panel::Trees => &[
+                (&[Fixed("j/k")], "move"),
+                (&[Fixed("Enter")], "chat"),
+                (&[Bound(Action::NewAgent)], "new agent"),
+                (&[Bound(Action::Return)], "return"),
+                (&[Bound(Action::Workspaces)], "workspaces"),
+                (&[Bound(Action::Mark)], "mark"),
+                (&[Bound(Action::Filter)], "filter"),
+                (&[Fixed("1")], "window"),
+                (&[Fixed("2-4")], "panels"),
+            ],
+        }
     };
-    // An action on no key has no hint.
-    hints
-        .iter()
-        .map(|(hint, does)| (app.keymap.hint(*hint), *does))
-        .filter(|(key, _)| !key.is_empty())
-        .collect()
+    bar_keys(&app.keymap, keys)
 }
 
 /// The bottom bar: the mode and a message on the left, the summary on the
@@ -3254,7 +3264,7 @@ fn draw_plan(frame: &mut Frame, app: &App, main: Rect, chat: Option<&Chat>) {
     ));
     let block = match &app.dialog {
         Some(choices) if app.is_window_focused => {
-            block.title_bottom(answer_row(choices, window.width))
+            block.title_bottom(answer_row(choices, window.width, &app.keymap))
         }
         _ => block,
     };
@@ -4182,7 +4192,7 @@ fn draw_window(frame: &mut Frame, app: &App, area: Rect, pane: &Pane, chat: Opti
         .as_ref()
         .filter(|_| pane.is_cursor && !number.is_empty())
     {
-        block = block.title_bottom(answer_row(choices, area.width));
+        block = block.title_bottom(answer_row(choices, area.width, &app.keymap));
     }
     frame.render_widget(block, area);
     let [bar, body] = window_areas(area);
@@ -5250,7 +5260,7 @@ fn help_lines(groups: &[(&str, &[HelpRow])], keymap: &Keymap) -> Vec<Line<'stati
             fg(t.title).add_modifier(Modifier::BOLD),
         ));
         for (hints, does) in *keys {
-            let key = help_key(hints, keymap);
+            let key = joined(keymap, hints, " ");
             if key.is_empty() {
                 continue;
             }
@@ -5266,15 +5276,27 @@ fn help_lines(groups: &[(&str, &[HelpRow])], keymap: &Keymap) -> Vec<Line<'stati
     lines
 }
 
-/// A row's keys as the overlay writes them, each where the keymap has it,
-/// an action on no key left out.
-fn help_key(hints: &[Hint], keymap: &Keymap) -> String {
+/// `hints` as one key of a bar or the overlay, each where the keymap has
+/// it, `between` each, an action on no key left out.
+fn joined(keymap: &Keymap, hints: &[Hint], between: &str) -> String {
     hints
         .iter()
         .map(|hint| keymap.hint(*hint))
         .filter(|key| !key.is_empty())
         .collect::<Vec<String>>()
-        .join(" ")
+        .join(between)
+}
+
+/// `keys` as a bar writes them, a pair as `n/p` but for the tabs' `[ ]`;
+/// a key whose actions are on no key has no hint.
+fn bar_keys(keymap: &Keymap, keys: &[HelpRow]) -> Vec<(String, &'static str)> {
+    keys.iter()
+        .map(|(hints, does)| {
+            let between = if *hints == TABS { " " } else { "/" };
+            (joined(keymap, hints, between), *does)
+        })
+        .filter(|(key, _)| !key.is_empty())
+        .collect()
 }
 
 /// A dialog's frame: a border in `color` and its title in the theme's title
@@ -5687,7 +5709,11 @@ fn draw_diff_view(frame: &mut Frame, app: &App, view: &DiffView, area: Rect) {
     }
     frame.render_widget(Paragraph::new(Line::from(title)).style(t.diff.header), bar);
     frame.render_widget(
-        Paragraph::new(Line::from(fitting_keys(&DIFF_KEYS, key_row.width))).style(t.diff.header),
+        Paragraph::new(Line::from(fitting_keys(
+            &bar_keys(&app.keymap, &DIFF_KEYS),
+            key_row.width,
+        )))
+        .style(t.diff.header),
         key_row,
     );
     match loaded {
@@ -5707,36 +5733,36 @@ fn draw_diff_view(frame: &mut Frame, app: &App, view: &DiffView, area: Rect) {
 /// The keys of each PR tab, by `Tab::index`.
 // The tab row numbers the tabs, so the keys leave `1`-`4` out, and Esc
 // comes before what a narrow bar can drop.
-const PR_KEYS: [&[(&str, &str)]; 4] = [
+const PR_KEYS: [&[HelpRow]; 4] = [
     &[
-        ("j/k", "scroll"),
-        ("O", "GitHub"),
-        ("Esc", "back"),
-        ("^R", "reload"),
+        (&[Fixed("j/k")], "scroll"),
+        (&[Bound(Action::OpenPr)], "GitHub"),
+        (&[Fixed("Esc")], "back"),
+        (&[Bound(Action::Reload)], "reload"),
     ],
     &[
-        ("j/k", "check"),
-        ("f", "send to agent"),
-        ("Enter", "on GitHub"),
-        ("Esc", "back"),
-        ("^R", "reload"),
+        (&[Fixed("j/k")], "check"),
+        (&[Bound(Action::PrSend)], "send to agent"),
+        (&[Fixed("Enter")], "on GitHub"),
+        (&[Fixed("Esc")], "back"),
+        (&[Bound(Action::Reload)], "reload"),
     ],
     &[
-        ("j/k", "thread"),
-        ("d/u", "scroll"),
-        ("f", "send to agent"),
-        ("Esc", "back"),
-        ("O", "GitHub"),
-        ("^R", "reload"),
+        (&[Fixed("j/k")], "thread"),
+        (&[Fixed("d/u")], "scroll"),
+        (&[Bound(Action::PrSend)], "send to agent"),
+        (&[Fixed("Esc")], "back"),
+        (&[Bound(Action::OpenPr)], "GitHub"),
+        (&[Bound(Action::Reload)], "reload"),
     ],
     &[
-        ("j/k", "move"),
-        ("d/u", "scroll"),
-        ("f", "send"),
-        ("F", "send all"),
-        ("z", "nitpicks"),
-        ("Esc", "back"),
-        ("^R", "reload"),
+        (&[Fixed("j/k")], "move"),
+        (&[Fixed("d/u")], "scroll"),
+        (&[Bound(Action::PrSend)], "send"),
+        (&[Bound(Action::PrSendAll)], "send all"),
+        (&[Bound(Action::Nitpicks)], "nitpicks"),
+        (&[Fixed("Esc")], "back"),
+        (&[Bound(Action::Reload)], "reload"),
     ],
 ];
 
@@ -5809,15 +5835,21 @@ fn draw_pr_view(frame: &mut Frame, app: &App, popup: &PrPopup, area: Rect) {
     } else {
         Tab::Overview
     };
-    let keys: Vec<(&str, &str)> = match pr {
-        // `z` only where there are nitpicks to show.
+    let keys: Vec<HelpRow> = match pr {
+        // `nitpicks` only where there are nitpicks to show.
         Some(pr) => PR_KEYS[tab.index()]
             .iter()
-            .filter(|(key, _)| *key != "z" || pr_view::nitpick_count(pr) > 0)
+            .filter(|(hints, _)| {
+                *hints != [Bound(Action::Nitpicks)] || pr_view::nitpick_count(pr) > 0
+            })
             .copied()
             .collect(),
-        None => vec![("Esc", "back"), ("^R", "reload")],
+        None => vec![
+            (&[Fixed("Esc")], "back"),
+            (&[Bound(Action::Reload)], "reload"),
+        ],
     };
+    let keys = bar_keys(&app.keymap, &keys);
     frame.render_widget(
         Paragraph::new(Line::from(fitting_keys(&keys, key_row.width))).style(t.diff.header),
         key_row,
@@ -5847,17 +5879,27 @@ fn draw_pr_view(frame: &mut Frame, app: &App, popup: &PrPopup, area: Rect) {
             .unwrap_or("this branch");
         let lines = match answer {
             None => vec![Line::raw("reading the PR...")],
-            Some(Err(why)) => vec![
-                Line::styled(why.clone(), fg(t.danger)),
-                Line::styled("^R reads it again", fg(t.muted)),
-            ],
-            Some(Ok(_)) => vec![
-                Line::raw(format!("No pull request for {branch} yet.")),
-                Line::styled(
-                    "Esc, then S, starts a ship run, which pushes the branch and opens one.",
-                    fg(t.muted),
-                ),
-            ],
+            Some(Err(why)) => {
+                let again = app.keymap.says(Action::Reload, "reads it again");
+                let again = again.map(|says| Line::styled(says, fg(t.muted)));
+                [Line::styled(why.clone(), fg(t.danger))]
+                    .into_iter()
+                    .chain(again)
+                    .collect()
+            }
+            Some(Ok(_)) => {
+                let mut lines = vec![Line::raw(format!("No pull request for {branch} yet."))];
+                let ship = app.keymap.label(Action::Ship);
+                if !ship.is_empty() {
+                    lines.push(Line::styled(
+                        format!(
+                            "Esc, then {ship}, starts a ship run, which pushes the branch and opens one."
+                        ),
+                        fg(t.muted),
+                    ));
+                }
+                lines
+            }
         };
         // Inset a column, so a wrapped note keeps its margin.
         let content = Rect {
@@ -6925,7 +6967,14 @@ fn chat_frame(frame: &mut Frame, app: &App, agent: &str, tree: &str, seen: Optio
             Span::raw(format!("  tree {tree}  {agent} ")),
         ]
     };
-    let keys = key_bar(&[("^Q", "back to treetop"), ("^\\", "next chat")]);
+    let keys = bar_keys(
+        &app.keymap,
+        &[
+            (&[Bound(Action::ToWindow)], "back to treetop"),
+            (&[Bound(Action::Double)], "next chat"),
+        ],
+    );
+    let keys = key_bar(&keys);
     let screen = frame.area();
     bar_popup(frame, screen, title, keys);
     if let Some(side) = popup::sidebar(screen) {
@@ -11566,7 +11615,7 @@ mod panels_tests {
             let shown = screen(&app, width, height).join("\n");
             for (_, keys) in PANELS_HELP {
                 for (hints, does) in keys {
-                    let key = help_key(hints, &app.keymap);
+                    let key = joined(&app.keymap, hints, " ");
                     assert!(
                         shown.contains(&format!(" {key:<7} {does}")),
                         "{width}x{height} {key} {does}:\n{shown}"
@@ -11689,6 +11738,17 @@ mod panels_tests {
         app.keymap = crate::keys::tests::keymap_ok("park = []\nfold_parked = []");
         let shown = screen(&app, 220, 60).join("\n");
         assert!(!shown.contains("fold Parked"), "{shown}");
+    }
+
+    #[test]
+    fn the_windows_bar_shows_a_rebound_tab_key() {
+        let mut app = panels();
+        app.keymap = crate::keys::tests::keymap_ok("next_tab = \"L\"");
+        app.selected = 1;
+        app.window_rows = 40;
+        app.is_window_focused = true;
+        let bar = screen(&app, 160, 46).pop().unwrap();
+        assert!(bar.contains("[ L tabs"), "{bar}");
     }
 
     #[test]

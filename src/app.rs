@@ -248,14 +248,15 @@ const PANELS_COMMANDS: [(&str, Hint); 12] = [
     ("Quit", Hint::Bound(Action::Quit)),
 ];
 
-/// The way Alt+H, J, K or L moves the keys between the table and the
-/// windows, as vim's Ctrl+W does between its own; plain, Ctrl and Shift
-/// versions keep what they do.
-fn window_move(key: KeyEvent) -> Option<char> {
-    match key.code {
-        KeyCode::Char(to @ ('h' | 'j' | 'k' | 'l')) if key.modifiers == KeyModifiers::ALT => {
-            Some(to)
-        }
+/// The way `action`, Alt+H, J, K or L as treetop ships, moves the keys
+/// between the table and the windows, as vim's Ctrl+W does between its
+/// own. None for any other action.
+fn window_move(action: Action) -> Option<char> {
+    match action {
+        Action::KeysLeft => Some('h'),
+        Action::KeysDown => Some('j'),
+        Action::KeysUp => Some('k'),
+        Action::KeysRight => Some('l'),
         _ => None,
     }
 }
@@ -2008,14 +2009,18 @@ impl App {
     }
 
     /// The issue tab's own keys, with the window's: `h` and `l` go between
-    /// the issue and its project, j, k, d, u, g and G scroll, and `s`, `c`
-    /// and `O` are of the issue. None for what every tab takes.
+    /// the issue and its project, j, k, d, u, g and G scroll, and [3]
+    /// Linear's actions are of the issue. None for what every tab takes.
     fn handle_issue_key(&mut self, key: KeyEvent) -> Option<Outcome> {
-        if self.shown_tab() != WindowTab::Issue || !is_plain(key) {
+        if self.shown_tab() != WindowTab::Issue {
             return None;
         }
+        // Read before the plain keys, so one moved onto Ctrl or Alt counts.
         if let Some(outcome) = self.edit_issue_by(&key) {
             return Some(outcome);
+        }
+        if !is_plain(key) {
+            return None;
         }
         let on = self.shown_issue()?;
         let mut view = self.issue_view(&on);
@@ -2323,16 +2328,26 @@ impl App {
     }
 
     /// The Plan screen's window in Normal, on its planning chat, as a
-    /// tree's chat tab has it: `i` or Enter types to it, j, k, d and u
-    /// scroll it, and Esc, `q` or Ctrl+Q gives the keys back to the panels.
-    /// None for what the screen's own keys take: the panels' numbers, `e`,
-    /// `w` and Tab.
+    /// tree's chat tab has it: `insert` or Enter types to it, j, k, d and u
+    /// scroll it, and Esc, `leave` or `to_window` gives the keys back to the
+    /// panels. None for what the screen's own keys take: the panels'
+    /// numbers, `e`, `w` and Tab.
     fn handle_plan_window_key(&mut self, key: KeyEvent) -> Option<Outcome> {
         let half = isize::try_from(self.window_rows / 2).map_or(1, |h| h.max(1));
+        match self.keymap.action(Context::Window, &key) {
+            Some(Action::Leave | Action::ToWindow) => {
+                self.leave_plan_window();
+                return Some(Outcome::Continue);
+            }
+            Some(Action::Insert) => {
+                self.insert_in_window();
+                return Some(Outcome::Continue);
+            }
+            _ => {}
+        }
         match key.code {
-            KeyCode::Esc | KeyCode::Char('q') => self.leave_plan_window(),
-            _ if crate::chat::is_exit(key) => self.leave_plan_window(),
-            KeyCode::Char('i') | KeyCode::Enter => self.insert_in_window(),
+            KeyCode::Esc => self.leave_plan_window(),
+            KeyCode::Enter => self.insert_in_window(),
             KeyCode::Char('j') | KeyCode::Down => return Some(Outcome::ScrollChat(1)),
             KeyCode::Char('k') | KeyCode::Up => return Some(Outcome::ScrollChat(-1)),
             KeyCode::Char('d') => return Some(Outcome::ScrollChat(half)),
@@ -2968,25 +2983,32 @@ impl App {
     }
 
     /// The keys the Usage column takes while it has them: j and k scroll it
-    /// a line, g and G to its top and foot, a, q or Esc give them back to
-    /// the table, s goes down to the window, and e, w and ? work as on the
-    /// table.
+    /// a line, g and G to its top and foot, `focus_left`, `leave` or Esc
+    /// give them back to the table, `focus_down` goes down to the window,
+    /// and `workspaces` and `help` work as on the table.
     fn handle_usage_key(&mut self, key: KeyEvent) -> Outcome {
+        if let Some(action) = self.keymap.action(Context::Usage, &key) {
+            match action {
+                Action::FocusLeft | Action::Leave => self.is_usage_focused = false,
+                Action::FocusDown => {
+                    self.is_usage_focused = false;
+                    self.move_keys('j');
+                }
+                Action::Workspaces => {
+                    self.is_usage_focused = false;
+                    return Outcome::Workspaces;
+                }
+                Action::Help => self.is_help = true,
+                _ => {}
+            }
+            return Outcome::Continue;
+        }
         match key.code {
             KeyCode::Char('j') => self.scroll_usage(1),
             KeyCode::Char('k') => self.scroll_usage(-1),
             KeyCode::Char('g') => self.scroll_usage(isize::MIN),
             KeyCode::Char('G') => self.scroll_usage(isize::MAX),
-            KeyCode::Char('a' | 'q') | KeyCode::Esc => self.is_usage_focused = false,
-            KeyCode::Char('s') => {
-                self.is_usage_focused = false;
-                self.move_keys('j');
-            }
-            KeyCode::Char('w') => {
-                self.is_usage_focused = false;
-                return Outcome::Workspaces;
-            }
-            KeyCode::Char('?') => self.is_help = true,
+            KeyCode::Esc => self.is_usage_focused = false,
             _ => {}
         }
         Outcome::Continue
@@ -3599,36 +3621,67 @@ impl App {
     }
 
     /// The keys a window takes in Normal, on a tab with no keys of its own:
-    /// Esc or q gives them back to the table, the arrows, [ and ] step its
-    /// tabs, on a chat or shell i or Enter starts Insert while j, k, d
-    /// and u scroll it, a and f go to the left or right window of two, and
-    /// w goes to the other workspaces.
+    /// Esc or `leave` gives them back to the table, the arrows, `prev_tab`
+    /// and `next_tab` step its tabs, on a chat or shell `insert` or Enter
+    /// starts Insert while j, k, d and u scroll it, `focus_left` and
+    /// `focus_right` go to the left or right window of two, and
+    /// `workspaces` goes to the other workspaces.
     fn handle_window_key(&mut self, key: KeyEvent) -> Outcome {
         let is_terminal = matches!(self.shown_tab(), WindowTab::Chat | WindowTab::Shell);
         let half = isize::try_from(self.window_rows / 2).map_or(1, |h| h.max(1));
+        if let Some(action) = self.keymap.action(Context::Window, &key) {
+            if let Some(outcome) = self.act_in_window(action) {
+                return outcome;
+            }
+            match action {
+                Action::Insert if is_terminal => {
+                    self.is_inserting = self.window_chat().is_some();
+                }
+                Action::Issue if self.shows_panels() => return self.show_origin(),
+                Action::Help if self.shows_panels() => self.is_help = true,
+                _ => {}
+            }
+            return Outcome::Continue;
+        }
         match key.code {
-            KeyCode::Esc | KeyCode::Char('q') => self.is_window_focused = false,
+            KeyCode::Esc => self.is_window_focused = false,
             KeyCode::Left | KeyCode::Right => self.step_tab(key.code == KeyCode::Right),
-            KeyCode::Char('[' | ']') => self.step_tab(key.code == KeyCode::Char(']')),
-            // a and f go to the left or right window, as from the table.
-            KeyCode::Char('a') => self.move_keys('h'),
-            KeyCode::Char('f') => self.move_keys('l'),
-            KeyCode::Char('i') | KeyCode::Enter if is_terminal => {
+            KeyCode::Enter if is_terminal => {
                 self.is_inserting = self.window_chat().is_some();
             }
             KeyCode::Char('j') | KeyCode::Down if is_terminal => return Outcome::ScrollChat(1),
             KeyCode::Char('k') | KeyCode::Up if is_terminal => return Outcome::ScrollChat(-1),
             KeyCode::Char('d') if is_terminal => return Outcome::ScrollChat(half),
             KeyCode::Char('u') if is_terminal => return Outcome::ScrollChat(-half),
-            KeyCode::Char('I') if self.shows_panels() => return self.show_origin(),
-            KeyCode::Char('?') if self.shows_panels() => self.is_help = true,
-            KeyCode::Char('w') => {
-                self.is_window_focused = false;
-                return Outcome::Workspaces;
-            }
             _ => {}
         }
         Outcome::Continue
+    }
+
+    /// What `action` does in a window with the keys in Normal, whatever its
+    /// tab; None for one a tab has its own way with. The diff and the PR
+    /// read their keys before the global ones are, so take those here too,
+    /// with no double.
+    fn act_in_window(&mut self, action: Action) -> Option<Outcome> {
+        match action {
+            Action::Leave => self.is_window_focused = false,
+            Action::NextTab => self.step_tab(true),
+            Action::PrevTab => self.step_tab(false),
+            // These go to the left or right window, as from the table.
+            Action::FocusLeft => self.move_keys('h'),
+            Action::FocusRight => self.move_keys('l'),
+            Action::Workspaces => {
+                self.is_window_focused = false;
+                return Some(Outcome::Workspaces);
+            }
+            Action::ToWindow => self.cycle_keys(),
+            Action::Zoom => self.toggle_zoom(Zoom::Windows),
+            Action::Palette => self.open_palette(),
+            Action::Double => {}
+            action if let Some(to) = window_move(action) => self.move_keys(to),
+            _ => return None,
+        }
+        Some(Outcome::Continue)
     }
 
     /// The wheel over the Usage column scrolls it, three lines at a time.
@@ -3802,43 +3855,33 @@ impl App {
         let Some(path) = self.pr_popup.as_ref().map(|p| p.path.clone()) else {
             return Outcome::Continue;
         };
-        if key.modifiers.contains(KeyModifiers::CONTROL) {
-            match key.code {
-                KeyCode::Char('c') => return Outcome::Quit,
-                KeyCode::Char('r') => self.read_pr(path),
-                KeyCode::Char('q' | 'Q') => self.cycle_keys(),
-                KeyCode::Char('f' | 'F') => self.toggle_zoom(Zoom::Windows),
-                KeyCode::Char('p' | 'P') => self.open_palette(),
-                _ => {}
+        let action = self.keymap.action(Context::Pr, &key);
+        match action {
+            Some(Action::Reload) => {
+                self.read_pr(path);
+                return Outcome::Continue;
             }
-            return Outcome::Continue;
+            Some(action) if let Some(outcome) = self.act_in_window(action) => return outcome,
+            _ => {}
         }
-        if let Some(to) = window_move(key) {
-            self.move_keys(to);
-            return Outcome::Continue;
+        if key.modifiers.contains(KeyModifiers::CONTROL) {
+            if key.code == KeyCode::Char('c') {
+                return Outcome::Quit;
+            }
+            // Any other Ctrl key does nothing, but for one of the PR's own.
+            if action.is_none() {
+                return Outcome::Continue;
+            }
         }
-        // The arrows, [ and ] step the window's tabs, as on every tab in Normal; h
+        // The arrows step the window's tabs, as on every tab in Normal; h
         // and l step the PR's own.
-        if matches!(
-            key.code,
-            KeyCode::Left | KeyCode::Right | KeyCode::Char('[' | ']')
-        ) {
-            self.step_tab(matches!(key.code, KeyCode::Right | KeyCode::Char(']')));
+        if matches!(key.code, KeyCode::Left | KeyCode::Right) {
+            self.step_tab(key.code == KeyCode::Right);
             return Outcome::Continue;
         }
         // Esc gives the keys back to the table; the PR stays in its tab.
-        if matches!(key.code, KeyCode::Esc | KeyCode::Char('q')) {
+        if key.code == KeyCode::Esc {
             self.is_window_focused = false;
-            return Outcome::Continue;
-        }
-        // w goes to the other workspaces, as on every tab in Normal.
-        if key.code == KeyCode::Char('w') {
-            self.is_window_focused = false;
-            return Outcome::Workspaces;
-        }
-        // a goes to the left window, as from the table; f sends here.
-        if key.code == KeyCode::Char('a') {
-            self.move_keys('h');
             return Outcome::Continue;
         }
         let pr = self.prs.get(&path).and_then(|r| r.pr.clone()?.ok()?);
@@ -3851,10 +3894,12 @@ impl App {
         let tabs = pr_view::tabs(&pr);
         let at = tabs.iter().position(|t| *t == popup.tab).unwrap_or(0);
         // Anything but a scroll moves off the item, so starts it at its top.
-        if !matches!(
-            key.code,
-            KeyCode::Char('d' | 'u' | 'f' | 'F' | 'O') | KeyCode::Enter
-        ) {
+        let is_on_item = matches!(key.code, KeyCode::Char('d' | 'u') | KeyCode::Enter)
+            || matches!(
+                action,
+                Some(Action::PrSend | Action::PrSendAll | Action::OpenPr)
+            );
+        if !is_on_item {
             popup.offset = 0;
         }
         let index = popup.tab.index();
@@ -3881,21 +3926,24 @@ impl App {
             KeyCode::Char('u') => popup.offset = popup.offset.saturating_sub(SCROLL.unsigned_abs()),
             KeyCode::Char('g') => popup.selected[index] = 0,
             KeyCode::Char('G') => step(popup, isize::MAX),
-            KeyCode::Char('z') if popup.tab == Tab::CodeRabbit => {
-                popup.nitpicks = !popup.nitpicks;
-                clamp(popup, &pr);
-            }
-            KeyCode::Char('O') => {
-                if let Some(url) = pr.url.clone() {
-                    return Outcome::OpenUrl(url);
-                }
-            }
             KeyCode::Enter if popup.tab == Tab::Checks => {
                 if let Some(url) = pr.checks.get(popup.selected()).and_then(|c| c.url.clone()) {
                     return Outcome::OpenUrl(url);
                 }
             }
-            KeyCode::Char('f') => {
+            _ => {}
+        }
+        match action {
+            Some(Action::Nitpicks) if popup.tab == Tab::CodeRabbit => {
+                popup.nitpicks = !popup.nitpicks;
+                clamp(popup, &pr);
+            }
+            Some(Action::OpenPr) => {
+                if let Some(url) = pr.url.clone() {
+                    return Outcome::OpenUrl(url);
+                }
+            }
+            Some(Action::PrSend) => {
                 let selected = popup.selected();
                 let (what, text) = match popup.tab {
                     Tab::Overview => return Outcome::Continue,
@@ -3929,7 +3977,7 @@ impl App {
                 };
                 return self.send_to_tree(&path, &what, text);
             }
-            KeyCode::Char('F') if popup.tab == Tab::CodeRabbit => {
+            Some(Action::PrSendAll) if popup.tab == Tab::CodeRabbit => {
                 let open = pr_view::actionable(&pr);
                 if open.is_empty() {
                     self.message = Some("CodeRabbit has nothing open to send".into());
@@ -3962,49 +4010,33 @@ impl App {
         let Some(path) = self.view.as_ref().map(|v| v.path.clone()) else {
             return Outcome::Continue;
         };
-        if key.modifiers.contains(KeyModifiers::CONTROL) {
-            match key.code {
-                KeyCode::Char('c') => return Outcome::Quit,
-                KeyCode::Char('r') => {
-                    self.diffs.remove(&path);
-                }
-                KeyCode::Char('q' | 'Q') => self.cycle_keys(),
-                KeyCode::Char('f' | 'F') => self.toggle_zoom(Zoom::Windows),
-                KeyCode::Char('p' | 'P') => self.open_palette(),
-                _ => {}
+        let action = self.keymap.action(Context::Diff, &key);
+        match action {
+            Some(Action::Reload) => {
+                self.diffs.remove(&path);
+                return Outcome::Continue;
             }
-            return Outcome::Continue;
+            Some(action) if let Some(outcome) = self.act_in_window(action) => return outcome,
+            _ => {}
         }
-        if let Some(to) = window_move(key) {
-            self.move_keys(to);
-            return Outcome::Continue;
+        if key.modifiers.contains(KeyModifiers::CONTROL) {
+            if key.code == KeyCode::Char('c') {
+                return Outcome::Quit;
+            }
+            // Any other Ctrl key does nothing, but for one of the diff's own.
+            if action.is_none() {
+                return Outcome::Continue;
+            }
         }
-        // The arrows, [ and ] step the window's tabs, as on every tab in Normal; h
+        // The arrows step the window's tabs, as on every tab in Normal; h
         // and l scroll the diff sideways.
-        if matches!(
-            key.code,
-            KeyCode::Left | KeyCode::Right | KeyCode::Char('[' | ']')
-        ) {
-            self.step_tab(matches!(key.code, KeyCode::Right | KeyCode::Char(']')));
+        if matches!(key.code, KeyCode::Left | KeyCode::Right) {
+            self.step_tab(key.code == KeyCode::Right);
             return Outcome::Continue;
         }
         // Esc gives the keys back to the table; the diff stays in its tab.
-        if matches!(key.code, KeyCode::Esc | KeyCode::Tab | KeyCode::Char('q')) {
+        if matches!(key.code, KeyCode::Esc | KeyCode::Tab) {
             self.is_window_focused = false;
-            return Outcome::Continue;
-        }
-        // w goes to the other workspaces, as on every tab in Normal.
-        if key.code == KeyCode::Char('w') {
-            self.is_window_focused = false;
-            return Outcome::Workspaces;
-        }
-        // a and f go to the left or right window, as from the table.
-        if key.code == KeyCode::Char('a') {
-            self.move_keys('h');
-            return Outcome::Continue;
-        }
-        if key.code == KeyCode::Char('f') {
-            self.move_keys('l');
             return Outcome::Continue;
         }
         let (len, starts) = match self.diffs.get(&path).map(|d| &d.layout) {
@@ -4028,12 +4060,12 @@ impl App {
             KeyCode::Char('u') => view.scroll = by(-page / 2),
             KeyCode::Home | KeyCode::Char('g') => view.scroll = 0,
             KeyCode::End | KeyCode::Char('G') => view.scroll = last,
-            KeyCode::Char('n') => {
+            _ if action == Some(Action::NextFile) => {
                 if let Some(&start) = starts.iter().find(|&&s| s > view.scroll) {
                     view.scroll = start;
                 }
             }
-            KeyCode::Char('p') => {
+            _ if action == Some(Action::PrevFile) => {
                 if let Some(&start) = starts.iter().rev().find(|&&s| s < view.scroll) {
                     view.scroll = start;
                 }
@@ -5915,7 +5947,8 @@ impl App {
             if is_ctrl && key.code == KeyCode::Char('c') {
                 return Outcome::Quit;
             }
-            let is_back = key.code == KeyCode::Esc || crate::chat::is_exit(key);
+            let is_back = key.code == KeyCode::Esc
+                || self.keymap.action(Context::Global, &key) == Some(Action::ToWindow);
             if is_back {
                 self.message = Some(format!(
                     "{} keeps starting; Enter on its tree opens its chat once it is up",
@@ -5927,62 +5960,68 @@ impl App {
             }
             return Outcome::Continue;
         }
+        // Nothing else on screen waits on the keys, which the palette and
+        // the moves below need first. Unlike `is_free`, a window may hold
+        // them.
+        let is_unclaimed = self.reviews.is_empty()
+            && self.pending.is_none()
+            && self.shipping.is_none()
+            && !self.is_help
+            && !self.is_filtering;
         match self.keymap.action(Context::Global, &key) {
             // The command palette, once nothing else on screen waits on the
             // keys, so no command lands in a dialog.
             Some(Action::Palette) => {
-                let is_free = self.reviews.is_empty()
-                    && self.pending.is_none()
-                    && self.shipping.is_none()
-                    && !self.is_help
-                    && !self.is_filtering;
-                if is_free {
+                if is_unclaimed {
                     self.open_palette();
                 }
                 return Outcome::Continue;
             }
             Some(action @ (Action::Zoom | Action::Double)) => return self.act(action),
+            // `to_window` moves the keys on to the window under the table,
+            // or round the two of a double, once nothing else on screen
+            // waits on them.
+            Some(Action::ToWindow) => {
+                // Zoomed to the table there is no window to give the keys
+                // to, as before treetop had windows.
+                if is_unclaimed && self.zoom != Some(Zoom::Table) {
+                    self.cycle_keys();
+                }
+                return Outcome::Continue;
+            }
+            // Alt+H, J, K and L move the keys between the table and the
+            // windows, once nothing else on screen waits on them.
+            Some(action) if let Some(to) = window_move(action) => {
+                if is_unclaimed {
+                    self.move_keys(to);
+                }
+                return Outcome::Continue;
+            }
             _ => {}
         }
         if key.modifiers.contains(KeyModifiers::CONTROL) {
-            match key.code {
-                KeyCode::Char('c') => return Outcome::Quit,
-                // Ctrl+Q moves the keys on to the window under the table,
-                // or round the two of a double, once nothing else on screen
-                // waits on them.
-                KeyCode::Char('q' | 'Q') => {
-                    let is_free = self.reviews.is_empty()
-                        && self.pending.is_none()
-                        && self.shipping.is_none()
-                        && !self.is_help
-                        && !self.is_filtering;
-                    // Zoomed to the table there is no window to give the
-                    // keys to, as before treetop had windows.
-                    if is_free && self.zoom != Some(Zoom::Table) {
-                        self.cycle_keys();
-                    }
-                    return Outcome::Continue;
+            if key.code == KeyCode::Char('c') {
+                return Outcome::Quit;
+            }
+            // A key moved onto Ctrl goes on to what has the keys, as a
+            // plain one does; any other Ctrl key does nothing.
+            let contexts: &[Context] = if !self.is_window_focused {
+                if self.has_usage_keys() {
+                    &[Context::Usage]
+                } else {
+                    &[Context::Trees]
                 }
-                // A table key moved onto Ctrl goes on to the table, as a
-                // plain one does; any other Ctrl key does nothing.
-                _ => match self.keymap.action(Context::Trees, &key) {
-                    Some(action) if !action.contexts().contains(&Context::Global) => {}
-                    _ => return Outcome::Continue,
-                },
+            } else if self.shown_tab() == WindowTab::Issue {
+                &[Context::Linear, Context::Window]
+            } else {
+                &[Context::Window]
+            };
+            if !contexts
+                .iter()
+                .any(|context| self.keymap.action(*context, &key).is_some())
+            {
+                return Outcome::Continue;
             }
-        }
-        // Alt+H, J, K and L move the keys between the table and the
-        // windows, once nothing else on screen waits on them.
-        if let Some(to) = window_move(key) {
-            let is_free = self.reviews.is_empty()
-                && self.pending.is_none()
-                && self.shipping.is_none()
-                && !self.is_help
-                && !self.is_filtering;
-            if is_free {
-                self.move_keys(to);
-            }
-            return Outcome::Continue;
         }
         if self.is_help {
             self.is_help = false;
@@ -9758,6 +9797,19 @@ pub(crate) mod tests {
             press(&mut app, KeyCode::Char('['));
             assert_eq!(app.shown_tab(), before, "{panel:?}");
         }
+    }
+
+    #[test]
+    fn a_rebound_tab_key_steps_the_windows_tabs_from_the_window() {
+        let mut app = crate::marks::tests::in_panels();
+        app.keymap = keymap_ok("next_tab = \"L\"");
+        app.reselect(Some(app.trees[0].path.clone()));
+        app.is_window_focused = true;
+        let before = app.shown_tab();
+        press(&mut app, KeyCode::Char(']'));
+        assert_eq!(app.shown_tab(), before, "] is no longer next_tab's");
+        press(&mut app, KeyCode::Char('L'));
+        assert_ne!(app.shown_tab(), before);
     }
 
     #[test]

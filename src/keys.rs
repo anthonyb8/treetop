@@ -400,15 +400,27 @@ impl Key {
     /// The key as the bars and the `?` overlay write keys: `^Q`, `M-h`,
     /// `Space`.
     pub fn label(&self) -> String {
+        self.written(["^", "M-", "S-"])
+    }
+
+    /// The key spelled out, as a bar over a chat writes it, where `^Q`
+    /// could be read as typing: `Ctrl+Q`, `Alt+h`, `F18`.
+    pub fn spelled(&self) -> String {
+        self.written(["Ctrl+", "Alt+", "Shift+"])
+    }
+
+    /// The key's name after `held`, the words for Ctrl, Alt and Shift.
+    fn written(&self, held: [&str; 3]) -> String {
         let mut label = String::new();
-        if self.modifiers.contains(KeyModifiers::CONTROL) {
-            label.push('^');
-        }
-        if self.modifiers.contains(KeyModifiers::ALT) {
-            label.push_str("M-");
-        }
-        if self.modifiers.contains(KeyModifiers::SHIFT) {
-            label.push_str("S-");
+        let modifiers = [
+            KeyModifiers::CONTROL,
+            KeyModifiers::ALT,
+            KeyModifiers::SHIFT,
+        ];
+        for (modifier, word) in modifiers.into_iter().zip(held) {
+            if self.modifiers.contains(modifier) {
+                label.push_str(word);
+            }
         }
         let name = match self.code {
             KeyCode::Char(' ') => "Space".to_string(),
@@ -651,6 +663,22 @@ impl Keymap {
             .unwrap_or_default()
     }
 
+    /// The first key of `action` spelled out, as `Key::spelled` has it,
+    /// empty when it has none.
+    pub fn spelled(&self, action: Action) -> String {
+        self.keys(action)
+            .first()
+            .map(Key::spelled)
+            .unwrap_or_default()
+    }
+
+    /// `event` is a key some action is on, wherever it is read.
+    pub fn binds(&self, event: &KeyEvent) -> bool {
+        self.keys
+            .iter()
+            .any(|(_, keys)| keys.iter().any(|k| k.matches(event)))
+    }
+
     /// `does` after the key of `action`, as a message says how to do it,
     /// as "A opens its chat"; None when it is on no key, so the message
     /// says nothing of it.
@@ -884,6 +912,33 @@ pub(crate) mod tests {
         );
         assert_eq!(keymap.label(Action::ToWindow), "^Q");
         assert_eq!(keymap.label(Action::Mark), "Space");
+    }
+
+    /// A chat's keys go to it but for the global ones, so each is read
+    /// however a terminal with no extended keys reports it, and Claude
+    /// Code's Ctrl+] is left to the chat.
+    #[test]
+    fn a_chats_global_keys_are_read_however_the_terminal_reports_them() {
+        let keymap = Keymap::default();
+        let global = |code, modifiers| keymap.action(Context::Global, &event(code, modifiers));
+        let (ctrl, none) = (KeyModifiers::CONTROL, KeyModifiers::NONE);
+        assert_eq!(global(KeyCode::Char('\\'), ctrl), Some(Action::Double));
+        assert_eq!(
+            global(KeyCode::Char('4'), ctrl),
+            Some(Action::Double),
+            "Ctrl+\\ as 0x1c"
+        );
+        assert_eq!(global(KeyCode::Char('\\'), none), None);
+        assert_eq!(global(KeyCode::Char('q'), ctrl), Some(Action::ToWindow));
+        assert_eq!(global(KeyCode::Char(']'), ctrl), None, "Claude Code's");
+        assert_eq!(global(KeyCode::Char('5'), ctrl), None, "Ctrl+] as 0x1d");
+        for f in [13, 16, 19, 24] {
+            assert_eq!(
+                global(KeyCode::F(f), none),
+                Some(Action::ToWindow),
+                "a remapped Caps Lock: F{f}"
+            );
+        }
     }
 
     #[test]
