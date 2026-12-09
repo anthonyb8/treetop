@@ -72,3 +72,37 @@ fn a_misspelt_action_stops_treetop_before_it_opens() {
         assert!(stderr.contains("config.toml"), "{arg:?}: {stderr}");
     }
 }
+
+#[test]
+fn init_adds_every_action_commented_out_and_once_only() {
+    let home = config_home("init", "");
+    let config = home.join("treetop/config.toml");
+    std::fs::write(&config, "layout = \"table\"\n").unwrap();
+    let out = treetop(&home, Some("keys")).stdout;
+    let before = String::from_utf8_lossy(&out).into_owned();
+    let init = || {
+        Command::new(env!("CARGO_BIN_EXE_treetop"))
+            .args(["keys", "--init"])
+            .env("XDG_CONFIG_HOME", &home)
+            .env("HOME", &home)
+            .output()
+            .unwrap()
+    };
+    let out = init();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let written = std::fs::read_to_string(&config).unwrap();
+    assert!(written.starts_with("layout = \"table\"\n"), "{written}");
+    assert!(written.contains("\n# park = \"z\"\n"), "{written}");
+    // Commented out, it changes no key.
+    let out = treetop(&home, Some("keys")).stdout;
+    assert_eq!(String::from_utf8_lossy(&out), before);
+    // A second time it would write over nothing: it says so and leaves it.
+    let out = init();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("already has a [keys] table"));
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), written);
+}

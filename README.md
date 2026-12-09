@@ -363,6 +363,8 @@ next_tab = ["]", "ctrl+n"]
 
 This parks a tree with Shift+z, starts a new issue on the Issues screen with Shift+n, and steps the window's tabs with Ctrl+N as well as `]`.
 An action named here is on only the keys it gives, so `park` is no longer on `z`, and `[]` leaves an action on no key at all.
+`treetop keys --init` adds `[keys]` to the end of the config with every action in it, each on its own key, commented out and under a line saying what it does and where, so a key is changed by uncommenting its action's line and editing it.
+It makes the config file where there is none, and leaves one that already has `[keys]` as it is.
 
 A key is written as it is typed, `z` or `]`, with `Z` for Shift+z, which `shift+z` also means.
 A named key is `space`, `enter`, `tab`, `esc`, `left`, `right`, `up`, `down`, `home`, `end`, `pageup`, `pagedown`, `backspace` or `f1` to `f24`.

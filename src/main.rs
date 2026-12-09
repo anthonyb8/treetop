@@ -1590,6 +1590,14 @@ fn main() -> Result<()> {
         return update::run(rest.first().map(String::as_str));
     }
     // `treetop keys` reads only the config, so it works anywhere.
+    if args == ["keys", "--init"] {
+        let path = keys::init().map_err(anyhow::Error::msg)?;
+        println!(
+            "added every action under [keys] in {}, commented out: uncomment a line to change its key",
+            path.display()
+        );
+        return Ok(());
+    }
     if args == ["keys"] {
         let keymap = keys::Keymap::load().map_err(anyhow::Error::msg)?;
         println!("{}", keymap.table());
