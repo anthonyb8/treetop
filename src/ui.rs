@@ -4,6 +4,7 @@
 //! never leaves the screen. Every colour comes from `theme`.
 
 use std::collections::{HashMap, HashSet};
+use std::fmt;
 use std::path::PathBuf;
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -30,6 +31,8 @@ use crate::config::Look;
 use crate::diff::{Change, FileDiff, Layout as DiffLayout, Row as DiffRow, Side, ViewRow};
 use crate::dispatch::{Prompt, Purpose, Target};
 use crate::guard;
+use crate::keys::Hint::{Bound, Fixed};
+use crate::keys::{Action, Hint, Keymap};
 use crate::marks::Kind;
 use crate::phone::QUIET_ZONE;
 use crate::plugin::{Context, Spend, Usage};
@@ -42,200 +45,238 @@ use crate::syntax;
 use crate::theme::theme;
 use crate::tree_issues::{Key, TreeIssues};
 
+/// A row of the `?` overlay: its keys, written together, and what they do.
+type HelpRow = (&'static [Hint], &'static str);
+
 /// Every key on the list, for the `?` overlay, in the groups it draws:
 /// the agents first, since that is what the list is for, then the trees
 /// themselves and the ways round them, what they serve and where their work
 /// goes, and treetop itself last. Each says what it does in a few words, so
 /// four columns fit a laptop's terminal.
-const HELP: [(&str, &[(&str, &str)]); 7] = [
+const HELP: [(&str, &[HelpRow]); 7] = [
     (
         "Agents",
         &[
-            ("Enter l", "open, fold heading"),
-            ("^Q", "window, Normal, table"),
-            ("M-j M-k", "window, table"),
-            ("M-h M-l", "left, right window"),
-            ("a s d f", "left, down, up, right"),
-            ("f", "Usage, from the table"),
-            ("i", "type to agent"),
-            ("i Enter", "Insert in window"),
-            ("^\\", "two windows, next agent"),
-            ("^F", "zoom table, windows"),
-            ("^P", "command palette"),
-            ("[ ]", "window tabs"),
-            ("n", "new agent here"),
-            ("N", "agent in new tree"),
-            ("m", "message agents"),
-            (":", "ask the assistant"),
-            ("A", "assistant's chat"),
-            ("R", "resume agent"),
-            ("H", "hand off work"),
+            (&[Fixed("Enter l")], "open, fold heading"),
+            (&[Fixed("^Q")], "window, Normal, table"),
+            (&[Fixed("M-j M-k")], "window, table"),
+            (&[Fixed("M-h M-l")], "left, right window"),
+            (
+                &[
+                    Bound(Action::FocusLeft),
+                    Bound(Action::FocusDown),
+                    Bound(Action::FocusUp),
+                    Bound(Action::FocusRight),
+                ],
+                "left, down, up, right",
+            ),
+            (&[Bound(Action::FocusRight)], "Usage, from the table"),
+            (&[Bound(Action::Insert)], "type to agent"),
+            (&[Bound(Action::Insert), Fixed("Enter")], "Insert in window"),
+            (&[Bound(Action::Double)], "two windows, next agent"),
+            (&[Bound(Action::Zoom)], "zoom table, windows"),
+            (&[Bound(Action::Palette)], "command palette"),
+            (
+                &[Bound(Action::PrevTab), Bound(Action::NextTab)],
+                "window tabs",
+            ),
+            (&[Bound(Action::NewAgent)], "new agent here"),
+            (&[Bound(Action::NewTree)], "agent in new tree"),
+            (&[Bound(Action::Message)], "message agents"),
+            (&[Bound(Action::Ask)], "ask the assistant"),
+            (&[Bound(Action::Assistant)], "assistant's chat"),
+            (&[Bound(Action::Resume)], "resume agent"),
+            (&[Bound(Action::HandOff)], "hand off work"),
         ],
     ),
     (
         "Trees",
         &[
-            ("t", "go to tree"),
-            ("D", "diff vs base"),
-            ("Space", "mark"),
-            ("r", "return tree"),
-            ("x X", "backburner, fold it"),
-            ("z Z", "park, fold Parked"),
-            ("b", "rename branch"),
-            ("/", "filter"),
-            ("Esc", "clear filter, marks"),
+            (&[Bound(Action::GoToTree)], "go to tree"),
+            (&[Bound(Action::Diff)], "diff vs base"),
+            (&[Bound(Action::Mark)], "mark"),
+            (&[Bound(Action::Return)], "return tree"),
+            (
+                &[Bound(Action::Backburner), Bound(Action::FoldBackburner)],
+                "backburner, fold it",
+            ),
+            (
+                &[Bound(Action::Park), Bound(Action::FoldParked)],
+                "park, fold Parked",
+            ),
+            (&[Bound(Action::Rename)], "rename branch"),
+            (&[Bound(Action::Filter)], "filter"),
+            (&[Fixed("Esc")], "clear filter, marks"),
         ],
     ),
     (
         "Moving",
         &[
-            ("j k", "move"),
-            ("g G", "top, bottom"),
-            ("d u", "half page in a window"),
+            (&[Fixed("j k")], "move"),
+            (&[Fixed("g G")], "top, bottom"),
+            (&[Fixed("d u")], "half page in a window"),
         ],
     ),
     (
         "Ports",
         &[
-            ("o", "open in browser"),
-            ("p", "share to phone"),
-            ("P", "public link"),
-            ("Q", "show share code"),
+            (&[Bound(Action::OpenPort)], "open in browser"),
+            (&[Bound(Action::SharePort)], "share to phone"),
+            (&[Bound(Action::PublishPort)], "public link"),
+            (&[Bound(Action::ShareCode)], "show share code"),
         ],
     ),
     (
         "Ship",
         &[
-            ("S", "ship branch"),
-            ("v", "view PR"),
-            ("O", "open PR"),
-            ("F", "send CI failures"),
+            (&[Bound(Action::Ship)], "ship branch"),
+            (&[Bound(Action::Pr)], "view PR"),
+            (&[Bound(Action::OpenPr)], "open PR"),
+            (&[Bound(Action::SendFailure)], "send CI failures"),
         ],
     ),
-    ("Issues", &[("Tab", "all issues"), ("I", "tree's issue")]),
+    (
+        "Issues",
+        &[
+            (&[Fixed("Tab")], "all issues"),
+            (&[Bound(Action::Issue)], "tree's issue"),
+        ],
+    ),
     (
         "treetop",
         &[
-            ("w", "switch workspace"),
-            ("C", "scratch chats"),
-            ("U", "update treetop"),
-            ("?", "this help"),
-            ("q", "quit"),
+            (&[Bound(Action::Workspaces)], "switch workspace"),
+            (&[Bound(Action::Scratches)], "scratch chats"),
+            (&[Bound(Action::Update)], "update treetop"),
+            (&[Bound(Action::Help)], "this help"),
+            (&[Bound(Action::Quit)], "quit"),
         ],
     ),
 ];
 
 /// The same for the panels layout, whose keys differ: its panels, the
 /// workspaces and Plan in place of the table's windows and zoom.
-const PANELS_HELP: [(&str, &[(&str, &str)]); 9] = [
+const PANELS_HELP: [(&str, &[HelpRow]); 9] = [
     (
         "Agents",
         &[
-            ("Enter l", "open, fold heading"),
-            ("i", "type to agent"),
-            ("i Enter", "Insert in window"),
-            ("^Q", "window, Normal, panel"),
-            ("1-9", "answer its question"),
-            ("n", "new agent here"),
-            ("N", "agent in new tree"),
-            ("m", "message agents"),
-            (":", "ask the assistant"),
-            ("A", "assistant's chat"),
-            ("R", "resume agent"),
-            ("H", "hand off work"),
-            ("^P", "command palette"),
+            (&[Fixed("Enter l")], "open, fold heading"),
+            (&[Bound(Action::Insert)], "type to agent"),
+            (&[Bound(Action::Insert), Fixed("Enter")], "Insert in window"),
+            (&[Fixed("^Q")], "window, Normal, panel"),
+            (&[Fixed("1-9")], "answer its question"),
+            (&[Bound(Action::NewAgent)], "new agent here"),
+            (&[Bound(Action::NewTree)], "agent in new tree"),
+            (&[Bound(Action::Message)], "message agents"),
+            (&[Bound(Action::Ask)], "ask the assistant"),
+            (&[Bound(Action::Assistant)], "assistant's chat"),
+            (&[Bound(Action::Resume)], "resume agent"),
+            (&[Bound(Action::HandOff)], "hand off work"),
+            (&[Bound(Action::Palette)], "command palette"),
         ],
     ),
     (
         "Plan",
         &[
-            ("n", "new planning chat"),
-            ("D S", "draft, create issues"),
-            ("p", "pick an issue up"),
-            ("1", "its chat"),
-            ("2-4", "its panels"),
+            (&[Fixed("n")], "new planning chat"),
+            (&[Fixed("D S")], "draft, create issues"),
+            (&[Fixed("p")], "pick an issue up"),
+            (&[Fixed("1")], "its chat"),
+            (&[Fixed("2-4")], "its panels"),
         ],
     ),
     (
         "Screens",
         &[
-            ("Tab", "Plan, Issues"),
-            ("I", "tree's plan, issue"),
-            ("s c", "status, comment, in [3]"),
+            (&[Fixed("Tab")], "Plan, Issues"),
+            (&[Bound(Action::Issue)], "tree's plan, issue"),
+            (
+                &[Bound(Action::IssueStatus), Bound(Action::IssueComment)],
+                "status, comment, in [3]",
+            ),
         ],
     ),
     (
         "Panels",
         &[
-            ("1", "the window"),
-            ("2-4", "a panel"),
-            ("M-j M-k", "window, panel"),
-            ("[ ]", "window tabs"),
-            ("j k", "move"),
-            ("g G", "top, bottom"),
-            ("d u", "half page in a window"),
+            (&[Fixed("1")], "the window"),
+            (&[Fixed("2-4")], "a panel"),
+            (&[Fixed("M-j M-k")], "window, panel"),
+            (
+                &[Bound(Action::PrevTab), Bound(Action::NextTab)],
+                "window tabs",
+            ),
+            (&[Fixed("j k")], "move"),
+            (&[Fixed("g G")], "top, bottom"),
+            (&[Fixed("d u")], "half page in a window"),
         ],
     ),
     (
         "Trees",
         &[
-            ("t", "go to tree"),
-            ("D", "diff vs base"),
-            ("Space", "mark"),
-            ("r", "return tree"),
-            ("x X", "backburner, fold it"),
-            ("z Z", "park, fold Parked"),
-            ("b", "rename branch"),
-            ("/", "filter"),
-            ("Esc", "clear filter, marks"),
+            (&[Bound(Action::GoToTree)], "go to tree"),
+            (&[Bound(Action::Diff)], "diff vs base"),
+            (&[Bound(Action::Mark)], "mark"),
+            (&[Bound(Action::Return)], "return tree"),
+            (
+                &[Bound(Action::Backburner), Bound(Action::FoldBackburner)],
+                "backburner, fold it",
+            ),
+            (
+                &[Bound(Action::Park), Bound(Action::FoldParked)],
+                "park, fold Parked",
+            ),
+            (&[Bound(Action::Rename)], "rename branch"),
+            (&[Bound(Action::Filter)], "filter"),
+            (&[Fixed("Esc")], "clear filter, marks"),
         ],
     ),
     (
         "Ports",
         &[
-            ("o", "open in browser"),
-            ("p", "share to phone"),
-            ("P", "public link"),
-            ("Q", "show share code"),
+            (&[Bound(Action::OpenPort)], "open in browser"),
+            (&[Bound(Action::SharePort)], "share to phone"),
+            (&[Bound(Action::PublishPort)], "public link"),
+            (&[Bound(Action::ShareCode)], "show share code"),
         ],
     ),
     (
         "Ship",
         &[
-            ("S", "ship branch"),
-            ("v", "view PR"),
-            ("O", "open PR"),
-            ("F", "send CI failures"),
-            ("M", "merge"),
+            (&[Bound(Action::Ship)], "ship branch"),
+            (&[Bound(Action::Pr)], "view PR"),
+            (&[Bound(Action::OpenPr)], "open PR"),
+            (&[Bound(Action::SendFailure)], "send CI failures"),
+            (&[Bound(Action::Merge)], "merge"),
         ],
     ),
     (
         "Issues",
         &[
-            ("1 2 3", "the issue, list, project"),
-            ("Tab", "[1]'s links"),
-            ("J K", "scroll [1] from [2]"),
-            ("f", "filters, in place of views"),
-            ("/", "search"),
-            ("m", "mine, everyone's"),
-            ("[ ] w", "issue sources"),
-            ("z Z", "fold, fold all"),
-            ("x X", "mark, mark all"),
-            ("s l a P", "status, labels, who, project"),
-            ("n e c", "new, edit, comment"),
-            ("p", "pick it up"),
-            ("o", "open in browser"),
-            ("r", "read again"),
+            (&[Fixed("1 2 3")], "the issue, list, project"),
+            (&[Fixed("Tab")], "[1]'s links"),
+            (&[Fixed("J K")], "scroll [1] from [2]"),
+            (&[Fixed("f")], "filters, in place of views"),
+            (&[Fixed("/")], "search"),
+            (&[Fixed("m")], "mine, everyone's"),
+            (&[Fixed("[ ] w")], "issue sources"),
+            (&[Fixed("z Z")], "fold, fold all"),
+            (&[Fixed("x X")], "mark, mark all"),
+            (&[Fixed("s l a P")], "status, labels, who, project"),
+            (&[Fixed("n e c")], "new, edit, comment"),
+            (&[Fixed("p")], "pick it up"),
+            (&[Fixed("o")], "open in browser"),
+            (&[Fixed("r")], "read again"),
         ],
     ),
     (
         "treetop",
         &[
-            ("w", "workspaces"),
-            ("C", "scratch chats"),
-            ("U", "update treetop"),
-            ("?", "this help"),
-            ("q", "quit"),
+            (&[Bound(Action::Workspaces)], "workspaces"),
+            (&[Bound(Action::Scratches)], "scratch chats"),
+            (&[Bound(Action::Update)], "update treetop"),
+            (&[Bound(Action::Help)], "this help"),
+            (&[Bound(Action::Quit)], "quit"),
         ],
     ),
 ];
@@ -374,10 +415,11 @@ pub fn draw(
             } else {
                 let fold = folds(app, rows.main);
                 // The table has the keys unless the window does.
-                let title = if fold {
-                    " Trees · ^F shows them all "
+                let zoom = app.keymap.label(Action::Zoom);
+                let title = if fold && !zoom.is_empty() {
+                    format!(" Trees · {zoom} shows them all ")
                 } else {
-                    " Trees "
+                    " Trees ".to_string()
                 };
                 let block = window_block(has_keys.then_some(Mode::Normal)).title(title);
                 let body = block.inner(windows.top);
@@ -459,7 +501,7 @@ pub fn draw(
         draw_scratch_menu(frame, app, menu);
     } else if app.is_issues && app.is_help {
         // Asked for on the panels, whose Issues keys it lists with the rest.
-        draw_help(frame, &PANELS_HELP, &PANELS_HELP_COLUMNS);
+        draw_help(frame, &app.keymap, &PANELS_HELP, &PANELS_HELP_COLUMNS);
     } else if app.is_issues {
         // The trees' own dialogs wait until the trees are back on screen.
     } else if let Some(review) = app.reviews.front() {
@@ -470,9 +512,9 @@ pub fn draw(
         draw_confirm(frame, pending);
     } else if app.is_help {
         if app.shows_panels() {
-            draw_help(frame, &PANELS_HELP, &PANELS_HELP_COLUMNS);
+            draw_help(frame, &app.keymap, &PANELS_HELP, &PANELS_HELP_COLUMNS);
         } else {
-            draw_help(frame, &HELP, &HELP_COLUMNS);
+            draw_help(frame, &app.keymap, &HELP, &HELP_COLUMNS);
         }
     }
     // The palette opens over whatever is on screen, a chat's popup too.
@@ -636,14 +678,20 @@ fn summary(app: &App, is_compact: bool) -> Vec<Span<'static>> {
         if !app.marked.is_empty() {
             spans.push(Span::raw(format!("  {} marked", app.marked.len())));
         }
+        let says = |does| {
+            app.keymap
+                .says(Action::Update, does)
+                .map(|says| format!(": {says}"))
+                .unwrap_or_default()
+        };
         let update = if app.replaced.is_some() {
-            Some("treetop updated: U restarts".to_string())
+            Some(format!("treetop updated{}", says("restarts")))
         } else if app.is_updating {
             Some("treetop updating...".to_string())
         } else {
             app.newer
                 .as_ref()
-                .map(|tag| format!("treetop {tag} out: U updates"))
+                .map(|tag| format!("treetop {tag} out{}", says("updates")))
         };
         if let Some(update) = update {
             spans.push(Span::styled(
@@ -1159,14 +1207,16 @@ fn columns(app: &App, compact: bool, width: u16) -> Vec<(&'static str, Constrain
     few
 }
 
-/// The key that moves a PR on at `stage`, for the bar over [2] Trees, with
-/// what it does; None while it moves on by itself, or `r`, there already,
-/// does it.
-fn ship_key(stage: Stage) -> Option<(&'static str, &'static str)> {
+/// The action that moves a PR on at `stage`, for the bar over [2] Trees,
+/// with what it does; None while it moves on by itself, or `return`, there
+/// already, does it.
+fn ship_key(stage: Stage) -> Option<(Action, &'static str)> {
     match stage {
-        Stage::CiFailed | Stage::Failed | Stage::Changes => Some(("F", "send failure")),
-        Stage::Gate => Some(("S", "see the run")),
-        Stage::Approved => Some(("M", "merge")),
+        Stage::CiFailed | Stage::Failed | Stage::Changes => {
+            Some((Action::SendFailure, "send failure"))
+        }
+        Stage::Gate => Some((Action::Ship, "see the run")),
+        Stage::Approved => Some((Action::Merge, "merge")),
         _ => None,
     }
 }
@@ -2335,9 +2385,10 @@ fn footer_left(app: &App, is_panels: bool, room: usize) -> Line<'static> {
         // A dialog's keys are its own: what has them under it would only
         // type into it.
         // Each hint whole, as many as fit, `?` listing the rest.
-        let mut keys = panel_keys(app).to_vec();
-        if !app.is_inserting() {
-            keys.push(("?", "help"));
+        let mut keys: Vec<(String, &str)> = panel_keys(app);
+        let help = app.keymap.label(Action::Help);
+        if !app.is_inserting() && !help.is_empty() {
+            keys.push((help, "help"));
         }
         // On the row of free trees, the one a new agent takes.
         let on_trees = app.panel == Panel::Trees && !app.is_window_focused && !app.is_plan;
@@ -2346,16 +2397,22 @@ fn footer_left(app: &App, is_panels: bool, room: usize) -> Line<'static> {
         let starts = first
             .filter(|_| is_free)
             .map(|name| format!("new agent in {name}"));
+        let new_agent = app.keymap.label(Action::NewAgent);
         for (key, does) in &mut keys {
-            if let ("n", Some(starts)) = (*key, &starts) {
+            if let Some(starts) = &starts
+                && *key == new_agent
+            {
                 *does = starts;
             }
         }
         // On a tree, the key that moves its PR on, after the cursor's own.
         let is_one = on_trees && app.marked.is_empty();
         let ship = app.current().and_then(|tree| tree.ship.as_ref());
-        if let Some(key) = ship.filter(|_| is_one).and_then(|s| ship_key(s.stage)) {
-            keys.insert(2, key);
+        if let Some((action, does)) = ship.filter(|_| is_one).and_then(|s| ship_key(s.stage)) {
+            let key = app.keymap.label(action);
+            if !key.is_empty() {
+                keys.insert(2, (key, does));
+            }
         }
         push_keys(&mut spans, &keys, room);
     }
@@ -2364,7 +2421,7 @@ fn footer_left(app: &App, is_panels: bool, room: usize) -> Line<'static> {
 
 /// Each of `keys` whole after `spans`, as many as fit in `room` columns,
 /// an ellipsis saying there are more.
-fn push_keys(spans: &mut Vec<Span<'static>>, keys: &[(&str, &str)], room: usize) {
+fn push_keys(spans: &mut Vec<Span<'static>>, keys: &[(impl fmt::Display, &str)], room: usize) {
     let t = theme();
     let mut used = Line::from(spans.clone()).width();
     for (at, (key, does)) in keys.iter().enumerate() {
@@ -2417,33 +2474,38 @@ fn answer_keys(app: &App) -> &'static [(&'static str, &'static str)] {
 
 /// The keys of what has them in the panels layout, for the bar: the
 /// window's or a panel's.
-fn panel_keys(app: &App) -> &'static [(&'static str, &'static str)] {
+fn panel_keys(app: &App) -> Vec<(String, &'static str)> {
+    let written = |keys: &[(&str, &'static str)]| -> Vec<(String, &'static str)> {
+        keys.iter()
+            .map(|(key, does)| (key.to_string(), *does))
+            .collect()
+    };
     // Every other key goes to what is typed into.
     if app.is_inserting() {
-        return &[("Ctrl+Q", "normal")];
+        return written(&[("Ctrl+Q", "normal")]);
     }
     if app.is_window_focused && app.dialog.is_some() {
-        return answer_keys(app);
+        return written(answer_keys(app));
     }
     if app.is_plan && app.is_window_focused {
-        return &[
+        return written(&[
             ("i", "insert"),
             ("j/k", "scroll"),
             ("Esc", "back"),
             ("2-4", "panels"),
             ("Tab", "Issues"),
-        ];
+        ]);
     }
     if app.is_plan && app.plan_focus >= 3 {
-        return &[
+        return written(&[
             ("j/k", "move"),
             ("p", "pick it up"),
             ("2-4", "panels"),
             ("Tab", "Issues"),
-        ];
+        ]);
     }
     if app.is_plan {
-        return &[
+        return written(&[
             ("j/k", "move"),
             ("n", "new chat"),
             ("Enter", "open"),
@@ -2451,29 +2513,29 @@ fn panel_keys(app: &App) -> &'static [(&'static str, &'static str)] {
             ("S", "create in Linear"),
             ("2-4", "panels"),
             ("Tab", "Issues"),
-        ];
+        ]);
     }
     if app.is_window_focused && app.shown_tab() == WindowTab::Diff {
-        return &[
+        return written(&[
             ("j/k", "scroll"),
             ("n/p", "files"),
             ("[ ]", "tabs"),
             ("Esc", "back"),
             ("2-4", "panels"),
-        ];
+        ]);
     }
     if app.is_window_focused && app.shown_tab() == WindowTab::Pr {
-        return &[
+        return written(&[
             ("h/l", "sections"),
             ("j/k", "move"),
             ("f", "send it"),
             ("O", "browser"),
             ("Esc", "back"),
             ("2-4", "panels"),
-        ];
+        ]);
     }
     if app.is_window_focused && app.shown_tab() == WindowTab::Issue {
-        return &[
+        return written(&[
             ("h/l", "issue, project"),
             ("j/k", "scroll"),
             ("s", "status"),
@@ -2481,54 +2543,60 @@ fn panel_keys(app: &App) -> &'static [(&'static str, &'static str)] {
             ("O", "browser"),
             ("Esc", "back"),
             ("2-4", "panels"),
-        ];
+        ]);
     }
     if app.is_window_focused && !matches!(app.shown_tab(), WindowTab::Chat | WindowTab::Shell) {
-        return &[("[ ]", "tabs"), ("Esc", "back"), ("2-4", "panels")];
+        return written(&[("[ ]", "tabs"), ("Esc", "back"), ("2-4", "panels")]);
     }
     if app.is_window_focused {
-        return &[
+        return written(&[
             ("i", "insert"),
             ("[ ]", "tabs"),
             ("Esc", "back"),
             ("2-4", "panels"),
-        ];
+        ]);
     }
-    match app.panel {
+    let hints: &[(Hint, &str)] = match app.panel {
         Panel::Trees if !app.marked.is_empty() => &[
-            ("r", "return them"),
-            ("m", "message them"),
-            ("z", "park"),
-            ("x", "backburner"),
-            ("Esc", "clear marks"),
+            (Bound(Action::Return), "return them"),
+            (Bound(Action::Message), "message them"),
+            (Bound(Action::Park), "park"),
+            (Bound(Action::Backburner), "backburner"),
+            (Fixed("Esc"), "clear marks"),
         ],
         Panel::Linear => &[
-            ("Enter", "read it"),
-            ("s", "status"),
-            ("c", "comment"),
-            ("O", "browser"),
-            ("I", "Issues"),
-            ("1", "window"),
-            ("2-4", "panels"),
+            (Fixed("Enter"), "read it"),
+            (Bound(Action::IssueStatus), "status"),
+            (Bound(Action::IssueComment), "comment"),
+            (Bound(Action::OpenIssue), "browser"),
+            (Bound(Action::Issue), "Issues"),
+            (Fixed("1"), "window"),
+            (Fixed("2-4"), "panels"),
         ],
         Panel::Keel => &[
-            ("j/k", "steps"),
-            ("Enter", "run"),
-            ("1", "window"),
-            ("2-4", "panels"),
+            (Fixed("j/k"), "steps"),
+            (Fixed("Enter"), "run"),
+            (Fixed("1"), "window"),
+            (Fixed("2-4"), "panels"),
         ],
         Panel::Trees => &[
-            ("j/k", "move"),
-            ("Enter", "chat"),
-            ("n", "new agent"),
-            ("r", "return"),
-            ("w", "workspaces"),
-            ("Space", "mark"),
-            ("/", "filter"),
-            ("1", "window"),
-            ("2-4", "panels"),
+            (Fixed("j/k"), "move"),
+            (Fixed("Enter"), "chat"),
+            (Bound(Action::NewAgent), "new agent"),
+            (Bound(Action::Return), "return"),
+            (Bound(Action::Workspaces), "workspaces"),
+            (Bound(Action::Mark), "mark"),
+            (Bound(Action::Filter), "filter"),
+            (Fixed("1"), "window"),
+            (Fixed("2-4"), "panels"),
         ],
-    }
+    };
+    // An action on no key has no hint.
+    hints
+        .iter()
+        .map(|(hint, does)| (app.keymap.hint(*hint), *does))
+        .filter(|(key, _)| !key.is_empty())
+        .collect()
 }
 
 /// The bottom bar: the mode and a message on the left, the summary on the
@@ -5089,9 +5157,14 @@ fn branch_line(prompt: &Prompt) -> Line<'static> {
 
 /// The `?` overlay: every key in its groups, in the HELP_COLUMNS columns
 /// side by side, or fewer where the screen is too narrow for them.
-fn draw_help(frame: &mut Frame, help: &[(&str, &[(&str, &str)])], columns: &[&[usize]]) {
+fn draw_help(
+    frame: &mut Frame,
+    keymap: &Keymap,
+    help: &[(&str, &[HelpRow])],
+    columns: &[&[usize]],
+) {
     let t = theme();
-    let (lines, width) = help_layout(help, columns, usize::from(frame.area().width));
+    let (lines, width) = help_layout(help, columns, usize::from(frame.area().width), keymap);
     let width = u16::try_from(width).unwrap_or(u16::MAX);
     let height = u16::try_from(lines.len() + 2).unwrap_or(u16::MAX);
     let area = popup::centered(frame.area(), width, height);
@@ -5111,9 +5184,10 @@ fn draw_help(frame: &mut Frame, help: &[(&str, &[(&str, &str)])], columns: &[&[u
 /// The overlay's lines and the width of its box: the first of `layouts`, how
 /// many groups go down each column, that fits `room` columns of screen. Every line stays whole; a narrow screen gets a taller box.
 fn help_layout(
-    help: &[(&str, &[(&str, &str)])],
+    help: &[(&str, &[HelpRow])],
     layouts: &[&[usize]],
     room: usize,
+    keymap: &Keymap,
 ) -> (Vec<Line<'static>>, usize) {
     const GAP: usize = 3;
     let widest = |lines: &[Line]| lines.iter().map(Line::width).max().unwrap_or(0);
@@ -5128,7 +5202,7 @@ fn help_layout(
                 (*size).min(rest.len())
             };
             let (column, after) = rest.split_at(take);
-            columns.push(help_lines(column));
+            columns.push(help_lines(column, keymap));
             rest = after;
         }
         let widths: Vec<usize> = columns.iter().map(|column| widest(column)).collect();
@@ -5163,8 +5237,8 @@ fn help_layout(
 
 /// One column of the overlay: each group's name over its keys, a space, the
 /// key in seven columns, a space, then what it does, with a blank line
-/// between groups.
-fn help_lines(groups: &[(&str, &[(&str, &str)])]) -> Vec<Line<'static>> {
+/// between groups. A row whose actions are on no key is left out.
+fn help_lines(groups: &[(&str, &[HelpRow])], keymap: &Keymap) -> Vec<Line<'static>> {
     let t = theme();
     let mut lines: Vec<Line> = Vec::new();
     for (name, keys) in groups {
@@ -5175,7 +5249,11 @@ fn help_lines(groups: &[(&str, &[(&str, &str)])]) -> Vec<Line<'static>> {
             format!(" {name}"),
             fg(t.title).add_modifier(Modifier::BOLD),
         ));
-        for (key, does) in *keys {
+        for (hints, does) in *keys {
+            let key = help_key(hints, keymap);
+            if key.is_empty() {
+                continue;
+            }
             lines.push(Line::from(vec![
                 Span::styled(
                     format!(" {key:<7} "),
@@ -5186,6 +5264,17 @@ fn help_lines(groups: &[(&str, &[(&str, &str)])]) -> Vec<Line<'static>> {
         }
     }
     lines
+}
+
+/// A row's keys as the overlay writes them, each where the keymap has it,
+/// an action on no key left out.
+fn help_key(hints: &[Hint], keymap: &Keymap) -> String {
+    hints
+        .iter()
+        .map(|hint| keymap.hint(*hint))
+        .filter(|key| !key.is_empty())
+        .collect::<Vec<String>>()
+        .join(" ")
 }
 
 /// A dialog's frame: a border in `color` and its title in the theme's title
@@ -7288,7 +7377,7 @@ pub mod tests {
             (80, vec!["Agents", "Ports"]),
             (40, vec!["Agents"]),
         ] {
-            let (lines, width) = help_layout(&HELP, &HELP_COLUMNS, room);
+            let (lines, width) = help_layout(&HELP, &HELP_COLUMNS, room, &Keymap::default());
             assert!(width <= room, "{width} columns fit in {room}");
             let first = text(&lines[0]);
             let found: Vec<&str> = first.split_whitespace().collect();
@@ -11476,7 +11565,8 @@ mod panels_tests {
         for (width, height) in [(120, 31), (160, 46), (220, 60)] {
             let shown = screen(&app, width, height).join("\n");
             for (_, keys) in PANELS_HELP {
-                for (key, does) in keys {
+                for (hints, does) in keys {
+                    let key = help_key(hints, &app.keymap);
                     assert!(
                         shown.contains(&format!(" {key:<7} {does}")),
                         "{width}x{height} {key} {does}:\n{shown}"
@@ -11583,6 +11673,22 @@ mod panels_tests {
             rows[0].contains("title 100") && rows[0].contains("from plan 1"),
             "{rows:?}"
         );
+    }
+
+    #[test]
+    fn the_help_and_the_bar_show_a_rebound_key() {
+        let mut app = panels();
+        app.keymap = crate::keys::tests::keymap_ok("park = \"Y\"");
+        app.marked.insert(app.trees[0].path.clone());
+        let bar = screen(&app, 220, 60).join("\n");
+        assert!(bar.contains("Y park"), "{bar}");
+        app.is_help = true;
+        let shown = screen(&app, 220, 60).join("\n");
+        assert!(shown.contains(" Y Z     park, fold Parked"), "{shown}");
+        // A row with none of its actions on a key is left out.
+        app.keymap = crate::keys::tests::keymap_ok("park = []\nfold_parked = []");
+        let shown = screen(&app, 220, 60).join("\n");
+        assert!(!shown.contains("fold Parked"), "{shown}");
     }
 
     #[test]

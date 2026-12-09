@@ -370,10 +370,6 @@ impl Key {
     }
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the handlers ask the keymap from the next change")
-)]
 impl Key {
     /// `event` is this key, as the handlers have matched keys: Shift is in
     /// a character's case, and Ctrl and a letter are the same key in
@@ -468,7 +464,7 @@ impl fmt::Display for Key {
 
 /// Every action's keys: treetop's own, with each action `[keys]` names on
 /// the keys it gives instead.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Keymap {
     /// In `Action::ALL`'s order.
     keys: Vec<(Action, Vec<Key>)>,
@@ -635,10 +631,6 @@ impl Keymap {
     }
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the handlers ask the keymap from the next change")
-)]
 impl Keymap {
     /// The action `event` is in `context`, with the global keys read first
     /// as treetop reads them; None for a key on none.
@@ -658,10 +650,43 @@ impl Keymap {
             .map(Key::label)
             .unwrap_or_default()
     }
+
+    /// `does` after the key of `action`, as a message says how to do it,
+    /// as "A opens its chat"; None when it is on no key, so the message
+    /// says nothing of it.
+    pub fn says(&self, action: Action, does: &str) -> Option<String> {
+        self.keys(action)
+            .first()
+            .map(|key| format!("{} {does}", key.label()))
+    }
+
+    /// `hint` as a bar writes it, empty for an action on no key.
+    pub fn hint(&self, hint: Hint) -> String {
+        match hint {
+            Hint::Fixed(key) => key.to_string(),
+            Hint::Bound(action) => self.label(action),
+        }
+    }
+}
+
+/// Treetop's own keys, which its tests and a screen opened without a
+/// config read.
+impl Default for Keymap {
+    fn default() -> Keymap {
+        Keymap::new(&BTreeMap::new()).expect("treetop's own keys pass its checks")
+    }
+}
+
+/// A key as the bars, the `?` overlay and the palette name it: a fixed one,
+/// as written, or an action's, wherever the keymap has put it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hint {
+    Fixed(&'static str),
+    Bound(Action),
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn key(text: &str) -> Key {
@@ -820,7 +845,8 @@ mod tests {
         assert_eq!(keymap_ok("park = []").keys(Action::Park), []);
     }
 
-    fn keymap_ok(toml: &str) -> Keymap {
+    /// The keymap of `toml`, which treetop takes.
+    pub(crate) fn keymap_ok(toml: &str) -> Keymap {
         keymap(toml).unwrap()
     }
 

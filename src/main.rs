@@ -1476,16 +1476,17 @@ fn checkout_for(start: &Path, is_screen: bool) -> Result<PathBuf> {
 }
 
 /// Shows the pool of `checkout`, and of each workspace `w` switches to,
-/// until treetop quits, opening on the Issues screen when `is_issues`. Each
-/// switch starts the pool's clocks and worker afresh; ending the old pool's
-/// chat clients leaves its agents running, and its shells keep running for
-/// coming back. Returns the workspace to restart on, when `U` asked for the
-/// newer treetop.
+/// until treetop quits, opening on the Issues screen when `is_issues`, its
+/// keys where `keymap` has them. Each switch starts the pool's clocks and
+/// worker afresh; ending the old pool's chat clients leaves its agents
+/// running, and its shells keep running for coming back. Returns the
+/// workspace to restart on, when `U` asked for the newer treetop.
 fn show(
     term: &mut Term,
     start: PathBuf,
     mut checkout: PathBuf,
     is_issues: bool,
+    keymap: &keys::Keymap,
     editor: &mut tree_issues::Editor,
 ) -> Result<Option<PathBuf>> {
     let mut here = Some(start);
@@ -1505,6 +1506,7 @@ fn show(
             app.keep_asked_in(file);
         }
         app.look = config::load().map(|c| c.layout).unwrap_or_default();
+        app.keymap = keymap.clone();
         // As the first draw will have it, so the cursor is placed by it.
         let size = term.size()?;
         app.show_panels(ui::has_panels(
@@ -1606,7 +1608,7 @@ fn main() -> Result<()> {
 
     // A bad `[keys]` stops treetop here, where it can be read, rather than
     // behind the screen.
-    keys::Keymap::load().map_err(anyhow::Error::msg)?;
+    let keymap = keys::Keymap::load().map_err(anyhow::Error::msg)?;
 
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -1618,7 +1620,7 @@ fn main() -> Result<()> {
     // Kept across a switch, so a change made just before one still goes, and
     // waited for before quitting.
     let mut editor = tree_issues::Editor::spawn(tickets::named);
-    let result = show(&mut term, start, checkout, is_issues, &mut editor);
+    let result = show(&mut term, start, checkout, is_issues, &keymap, &mut editor);
     leave_screen()?;
     for answered in editor.finish() {
         if let Some(why) = answered.failed() {
