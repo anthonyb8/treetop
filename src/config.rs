@@ -100,6 +100,28 @@
 //! [claude]
 //! config_dirs = ["~/.claude", "~/.keel/claude"]
 //! ```
+//!
+//! `[keys]` moves actions onto keys of your own, each named as `treetop
+//! keys` lists them, on one key or a list of them, or none with `[]`; an
+//! action named here is on only the keys it gives. A key is a character,
+//! `Z` being Shift+z, or `space`, `enter`, `tab`, `esc`, an arrow, `home`,
+//! `end`, `pageup`, `pagedown`, `backspace` or `f1` to `f24`, with
+//! `ctrl+`, `alt+` or `shift+` before it. A key given here is taken from
+//! treetop's own action on it where the two are read together, so
+//! `park = "Z"` leaves `fold_parked` on no key.
+//! treetop refuses to start on an action it has no such name for, a key it
+//! cannot read, one key in two entries where both are read, a typed key
+//! without Ctrl or Alt for an action read on every screen, a fixed key, or
+//! `to_window` on no key. The fixed keys are movement, the numbers,
+//! Ctrl+C, Enter, Tab and Esc, and a few each screen scrolls or goes back
+//! with (see `keys`):
+//!
+//! ```toml
+//! [keys]
+//! park = "Z"
+//! issue_new = "N"
+//! next_tab = ["]", "ctrl+n"]
+//! ```
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -309,6 +331,26 @@ pub struct Config {
     /// How the Trees screen is laid out.
     #[serde(default)]
     pub layout: Look,
+    /// Actions on keys of your own, by name; checked as the keymap is built.
+    #[serde(default)]
+    pub keys: BTreeMap<String, Binding>,
+}
+
+/// The keys `[keys]` puts an action on: one, or a list of them.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(untagged, expecting = "a key, as \"z\", or a list of keys")]
+pub enum Binding {
+    One(String),
+    Many(Vec<String>),
+}
+
+impl Binding {
+    pub fn keys(&self) -> &[String] {
+        match self {
+            Binding::One(key) => std::slice::from_ref(key),
+            Binding::Many(keys) => keys,
+        }
+    }
 }
 
 /// How the Trees screen is laid out: the table with the window under it, or

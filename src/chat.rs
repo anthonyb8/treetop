@@ -2,7 +2,8 @@
 //! owns, its output parsed into a screen treetop draws in its own frame, so
 //! the real terminal is never handed over: whatever modes the chat switches
 //! on (mouse tracking, extended keys, bracketed paste) land in the parser,
-//! and treetop sees every key first, keeping Ctrl+Q to leave.
+//! and treetop sees every key first, keeping `to_window`'s, Ctrl+Q as
+//! treetop ships, to leave.
 //!
 //! A chat left with Ctrl+Q keeps running in the background, its screen kept
 //! current, so opening it again is instant.
@@ -28,6 +29,7 @@ use ratatui::layout::{Position, Rect};
 use vt100::{MouseProtocolEncoding, MouseProtocolMode};
 
 use crate::app::SHELL;
+use crate::keys::Keymap;
 use crate::plugin::Screen;
 
 /// Lines of scrollback kept; the chat draws its own history, so none.
@@ -1096,50 +1098,31 @@ fn encode_mouse_by(
     Some(if is_wheel { bytes.repeat(lines) } else { bytes })
 }
 
-/// Ctrl+\\, which goes to the next agent's chat. Without the terminal's
-/// extended key modes, crossterm reports the byte it sends (0x1c) as Ctrl+4.
-pub fn is_next(key: KeyEvent) -> bool {
-    key.modifiers.contains(KeyModifiers::CONTROL) && matches!(key.code, KeyCode::Char('\\' | '4'))
-}
-
-/// Ctrl+F, which zooms the windows from an agent's chat. A shell keeps it,
-/// as cursor-forward and as vim's and less's page down.
-pub fn is_zoom(key: KeyEvent) -> bool {
-    key.modifiers.contains(KeyModifiers::CONTROL) && matches!(key.code, KeyCode::Char('f' | 'F'))
-}
-
-/// Ctrl+P, which opens the command palette from an agent's chat. A shell
-/// keeps it, as its history's previous line.
-pub fn is_palette(key: KeyEvent) -> bool {
-    key.modifiers.contains(KeyModifiers::CONTROL) && matches!(key.code, KeyCode::Char('p' | 'P'))
-}
-
-/// Ctrl+Q, which leaves the chat. Claude Code binds no Ctrl+Q, and in raw
-/// mode it is no flow control, so the chat never needs it; Ctrl+], which
-/// Claude Code uses, passes through.
-pub fn is_exit(key: KeyEvent) -> bool {
-    key.modifiers.contains(KeyModifiers::CONTROL) && matches!(key.code, KeyCode::Char('q' | 'Q'))
-}
-
-/// Reads F13 to F24 as Ctrl+Q, so a Caps Lock remapped to one of them does
-/// all Ctrl+Q does, one key instead of two: no keyboard has them, so
-/// nothing needs them, and Esc stays free to interrupt Claude Code. xterm
-/// and the terminals that copy it, GNOME's among them, send F13 as Shift+F1
-/// and F19 as Shift+F7.
-pub fn as_ctrl_q(event: Event) -> Event {
-    match event {
-        Event::Key(key) if is_caps(key) => Event::Key(KeyEvent::new_with_kind(
-            KeyCode::Char('q'),
-            KeyModifiers::CONTROL,
-            key.kind,
-        )),
-        other => other,
+/// Reads Shift+F1 to Shift+F12 as F13 to F24 where a key of `keymap` is
+/// on that one and none on the Shift key itself. xterm and the terminals
+/// that copy it, GNOME's among them, send F13 to F24 so, and a Caps Lock
+/// remapped to one of them then does what `to_window` does, Ctrl+Q's work
+/// in one key instead of two, with Esc left free to interrupt Claude Code.
+/// One no action is on reaches the chat as it was sent.
+pub fn as_high_f(event: Event, keymap: &Keymap) -> Event {
+    let Event::Key(key) = event else {
+        return event;
+    };
+    let high = match key.code {
+        KeyCode::F(n @ 1..=12) if key.modifiers.contains(KeyModifiers::SHIFT) => {
+            KeyEvent::new_with_kind(
+                KeyCode::F(n + 12),
+                key.modifiers - KeyModifiers::SHIFT,
+                key.kind,
+            )
+        }
+        _ => return event,
+    };
+    if keymap.binds(&high) && !keymap.binds(&key) {
+        Event::Key(high)
+    } else {
+        event
     }
-}
-
-fn is_caps(key: KeyEvent) -> bool {
-    let is_shift = key.modifiers.contains(KeyModifiers::SHIFT);
-    matches!(key.code, KeyCode::F(n) if n >= 13 || is_shift && matches!(n, 1 | 7))
 }
 
 /// The bytes a terminal sends for `key`, in the xterm encoding a program
@@ -1211,6 +1194,7 @@ pub fn encode(key: KeyEvent, application_cursor: bool) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::keys::tests::keymap_ok;
 
     /// Claude Code's own hints, as its plugin gives them.
     fn claude() -> Screen {
@@ -1783,35 +1767,44 @@ mod tests {
         );
     }
 
+    /// A Caps Lock remapped to F13 to F24, as xterm and GNOME's terminal
+    /// send them, does what the key it stands for does, and Shift+F1 to
+    /// Shift+F12 reach the chat as sent where no action is on that key.
     #[test]
-    fn ctrl_backslash_goes_to_the_next_chat_however_it_is_reported() {
-        assert!(is_next(key(KeyCode::Char('\\'), KeyModifiers::CONTROL)));
-        assert!(is_next(key(KeyCode::Char('4'), KeyModifiers::CONTROL)));
-        assert!(!is_next(key(KeyCode::Char('\\'), KeyModifiers::NONE)));
-    }
-
-    #[test]
-    fn ctrl_q_leaves_and_ctrl_right_bracket_goes_to_the_chat() {
-        assert!(is_exit(key(KeyCode::Char('q'), KeyModifiers::CONTROL)));
-        assert!(!is_exit(key(KeyCode::Char('q'), KeyModifiers::NONE)));
-        assert!(!is_exit(key(KeyCode::Char(']'), KeyModifiers::CONTROL)));
-        assert!(!is_exit(key(KeyCode::Char('5'), KeyModifiers::CONTROL)));
-        let ctrl_q = Event::Key(key(KeyCode::Char('q'), KeyModifiers::CONTROL));
-        for f in [13, 16, 19, 24] {
-            let caps = Event::Key(key(KeyCode::F(f), KeyModifiers::NONE));
-            assert_eq!(as_ctrl_q(caps), ctrl_q, "a remapped Caps Lock: F{f}");
+    fn shift_f1_to_f12_read_as_f13_to_f24_only_where_a_key_is_on_them() {
+        let f = |n| Event::Key(key(KeyCode::F(n), KeyModifiers::NONE));
+        let shift_f = |n| Event::Key(key(KeyCode::F(n), KeyModifiers::SHIFT));
+        let shipped = Keymap::default();
+        assert_eq!(
+            as_high_f(shift_f(1), &shipped),
+            f(13),
+            "F13 as xterm sends it"
+        );
+        assert_eq!(
+            as_high_f(shift_f(7), &shipped),
+            f(19),
+            "F19 as GNOME sends it"
+        );
+        let esc = Event::Key(key(KeyCode::Esc, KeyModifiers::NONE));
+        for kept in [f(13), f(1), f(7), esc] {
+            assert_eq!(as_high_f(kept.clone(), &shipped), kept);
         }
-        let f13 = Event::Key(key(KeyCode::F(1), KeyModifiers::SHIFT));
-        assert_eq!(as_ctrl_q(f13), ctrl_q, "F13 as xterm sends it");
-        let f19 = Event::Key(key(KeyCode::F(7), KeyModifiers::SHIFT));
-        assert_eq!(as_ctrl_q(f19), ctrl_q, "F19 as GNOME sends it");
-        for kept in [
-            key(KeyCode::F(1), KeyModifiers::NONE),
-            key(KeyCode::F(7), KeyModifiers::NONE),
-            key(KeyCode::F(2), KeyModifiers::SHIFT),
-            key(KeyCode::Esc, KeyModifiers::NONE),
-        ] {
-            assert_eq!(as_ctrl_q(Event::Key(kept)), Event::Key(kept));
-        }
+        let rebound = keymap_ok("to_window = \"f18\"");
+        assert_eq!(
+            as_high_f(shift_f(6), &rebound),
+            f(18),
+            "F18 as xterm sends it"
+        );
+        assert_eq!(
+            as_high_f(shift_f(1), &rebound),
+            shift_f(1),
+            "F13 is on nothing"
+        );
+        let own = keymap_ok("zoom = \"shift+f1\"");
+        assert_eq!(
+            as_high_f(shift_f(1), &own),
+            shift_f(1),
+            "Shift+F1 is zoom's"
+        );
     }
 }

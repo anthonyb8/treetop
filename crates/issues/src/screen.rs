@@ -19,6 +19,7 @@ use crate::Filters;
 use crate::backend::{Backend, READ_ONLY};
 use crate::compose::{Compose, Edit};
 use crate::form::{Filled, Form, TextBox};
+use crate::keys::{Command, Keys};
 use crate::panel::{self, ROWS};
 use crate::picker::{self, Picked, Picker};
 use crate::picture::Picture;
@@ -69,6 +70,8 @@ pub enum Focus {
 
 pub struct Screen {
     backends: Vec<Arc<dyn Backend>>,
+    /// Where its commands are.
+    pub(crate) keys: Keys,
     worker: Worker,
     /// The source on screen, an index into `backends`.
     pub(crate) source: usize,
@@ -190,17 +193,18 @@ impl Screen {
     }
 
     /// The screen for a repository with no issue source of its own: it
-    /// lists nothing, says `why`, and `w` shows the sources there are.
+    /// lists nothing, says `why`, and `source` shows the sources there are.
     pub fn without_source(backends: Vec<Arc<dyn Backend>>, why: String, extra: Vec<View>) -> Self {
         let mut screen = Screen::idle(backends, 0, extra);
         screen.is_without_source = true;
-        let more = if screen.backends.is_empty() {
-            String::new()
-        } else {
-            format!("; w shows {} anyway", screen.source_name())
-        };
-        screen.error = Some(format!("{why}{more}"));
+        screen.error = Some(why);
         screen
+    }
+
+    /// The screen with its commands on `keys` in place of its own.
+    pub fn with_keys(mut self, keys: Keys) -> Self {
+        self.keys = keys;
+        self
     }
 
     /// The screen, nothing asked for yet.
@@ -212,6 +216,7 @@ impl Screen {
         Screen {
             source: source.min(backends.len().saturating_sub(1)),
             backends,
+            keys: Keys::default(),
             worker,
             all: Vec::new(),
             issues: Vec::new(),
@@ -695,7 +700,10 @@ impl Screen {
             format!("{what}: {err}; it is open again to retry")
         } else {
             self.retry = Some(form);
-            format!("{what}: {err}; n opens it again")
+            match self.keys.says(Command::New, "opens it again") {
+                Some(says) => format!("{what}: {err}; {says}"),
+                None => format!("{what}: {err}"),
+            }
         }
     }
 
@@ -769,7 +777,10 @@ impl Screen {
             return;
         }
         let Some(detail) = self.detail() else {
-            self.message = Some(format!("reading {id}; try e again in a moment"));
+            self.message = Some(match self.keys.says(Command::Edit, "again in a moment") {
+                Some(says) => format!("reading {id}; try {says}"),
+                None => format!("reading {id}; try again in a moment"),
+            });
             return;
         };
         let description = detail.issue.description.clone().unwrap_or_default();
@@ -1104,11 +1115,12 @@ impl Screen {
     }
 
     /// Keys in the filter panel: move between its rows, Enter changes one,
-    /// `x` clears it and `c` clears them all.
+    /// `x` clears it and `c` clears them all, and Esc, `q` or the key that
+    /// opened it closes it.
     fn on_panel(&mut self, key: KeyEvent, at: usize) {
         let row = ROWS[at];
         match key.code {
-            KeyCode::Esc | KeyCode::Char('f') | KeyCode::Char('q') => self.panel = None,
+            KeyCode::Esc | KeyCode::Char('q') => self.panel = None,
             KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => {
                 self.panel = Some((at + 1).min(ROWS.len() - 1));
             }
@@ -1130,6 +1142,7 @@ impl Screen {
                 self.view = None;
                 self.reload_list();
             }
+            _ if self.keys.command(&key) == Some(Command::Filters) => self.panel = None,
             _ => {}
         }
     }
@@ -1206,7 +1219,7 @@ impl Screen {
     /// Folds the group under the cursor to its heading, or unfolds it.
     fn toggle_fold(&mut self) {
         let Some(group) = self.group_of(self.selected) else {
-            self.message = Some(format!("z folds a group: {}", self.how_to_group()));
+            self.message = Some(self.how_to_fold(Command::Fold, "folds a group"));
             return;
         };
         if self.folded.remove(&group) {
@@ -1221,13 +1234,21 @@ impl Screen {
         self.scroll = 0;
     }
 
-    /// How the list is grouped: by view 4 on its own, and by the filters on
-    /// the panels, where the digits move between them.
-    fn how_to_group(&self) -> &'static str {
-        if self.is_panels {
-            "f groups the list by status"
+    /// Why `command`, which `does` what it says on a grouped list, did
+    /// nothing: the list is not grouped, which view 4 does on its own, and
+    /// the filters on the panels, where the digits move between them.
+    fn how_to_fold(&self, command: Command, does: &str) -> String {
+        let group = if self.is_panels {
+            self.keys
+                .says(Command::Filters, "groups the list by status")
         } else {
-            "4 groups the list by status"
+            Some("4 groups the list by status".to_string())
+        };
+        match (self.keys.says(command, does), group) {
+            (Some(says), Some(group)) => format!("{says}: {group}"),
+            (None, Some(group)) => group,
+            (Some(says), None) => format!("{says} once the list is grouped by status"),
+            (None, None) => "the list is not grouped".to_string(),
         }
     }
 
@@ -1264,7 +1285,7 @@ impl Screen {
             .filter_map(|at| self.group_of(at))
             .collect();
         if groups.is_empty() {
-            self.message = Some(format!("Z folds the groups: {}", self.how_to_group()));
+            self.message = Some(self.how_to_fold(Command::FoldAll, "folds the groups"));
             return;
         }
         if groups.is_subset(&self.folded) {
@@ -1455,13 +1476,18 @@ impl Screen {
             }
             return Action::None;
         }
-        // Ctrl keys belong to the boxes and pickers above; past them only
-        // Ctrl+C means anything, and it quits.
+        // Ctrl keys belong to the boxes and pickers above; past them Ctrl+C
+        // quits, and another means only what a command on it does, on the
+        // list or an issue.
         if key.modifiers.contains(KeyModifiers::CONTROL) {
-            return match key.code {
-                KeyCode::Char('c') => Action::Quit,
-                _ => Action::None,
-            };
+            if key.code == KeyCode::Char('c') {
+                return Action::Quit;
+            }
+            let has_own_keys =
+                self.search.is_some() || self.panel.is_some() || self.viewer.is_some();
+            if has_own_keys || self.keys.command(&key).is_none() {
+                return Action::None;
+            }
         }
         self.message = None;
         if self.search.is_some() {
@@ -1510,7 +1536,7 @@ impl Screen {
                 KeyCode::Home | KeyCode::Char('g') => self.scroll = 0,
                 KeyCode::End | KeyCode::Char('G') => self.scroll = max,
                 KeyCode::Left | KeyCode::Char('h') | KeyCode::Esc => return self.back(),
-                _ => return self.on_issue(key),
+                _ => return self.on_issue(self.keys.command(&key)),
             }
             return Action::None;
         }
@@ -1539,8 +1565,6 @@ impl Screen {
                 self.marked.clear();
             }
             KeyCode::Tab | KeyCode::Esc => return Action::Back,
-            KeyCode::Char('x') => self.toggle_mark(),
-            KeyCode::Char('X') => self.toggle_mark_all(),
             KeyCode::Down | KeyCode::Char('j') => self.move_by(1),
             KeyCode::Up | KeyCode::Char('k') => self.move_by(-1),
             KeyCode::Home | KeyCode::Char('g') => self.move_by(isize::MIN),
@@ -1552,13 +1576,7 @@ impl Screen {
             KeyCode::Char('K') => self.scroll_preview(-1),
             KeyCode::PageDown => self.scroll_preview(self.preview_page()),
             KeyCode::PageUp => self.scroll_preview(-self.preview_page()),
-            KeyCode::Char('z') => self.toggle_fold(),
-            KeyCode::Char('Z') => self.toggle_all_folds(),
             KeyCode::Enter | KeyCode::Right if self.current().is_some() => self.read(),
-            KeyCode::Char('/') => {
-                self.search = Some(self.filters.query.clone().unwrap_or_default());
-            }
-            KeyCode::Char('f') => self.panel = Some(0),
             // On the panels the digits move the keys between them, as on the
             // program's other screens, and the filters do what views did.
             KeyCode::Char('1') if self.is_panels && self.current().is_some() => self.read(),
@@ -1567,23 +1585,34 @@ impl Screen {
             KeyCode::Char(c @ '1'..='9') => {
                 self.show_view(usize::from(c as u8 - b'1'));
             }
-            KeyCode::Char('m') => {
-                self.view = None;
-                self.filters.mine = !self.filters.mine;
-                self.filters.assignee = None;
-                self.reload_list();
-            }
-            KeyCode::Char('r') => self.reload(),
-            KeyCode::Char('n') => self.open_new(),
-            KeyCode::Char('w') => self.next_source(),
-            // The tabs of what has the keys, as on Trees: here the sources.
-            KeyCode::Char(']') => {
-                self.step_source(1);
-            }
-            KeyCode::Char('[') => {
-                self.step_source(-1);
-            }
-            _ => return self.on_issue(key),
+            // The list's own commands, and those of the issue under its cursor.
+            _ => match self.keys.command(&key) {
+                Some(Command::Mark) => self.toggle_mark(),
+                Some(Command::MarkAll) => self.toggle_mark_all(),
+                Some(Command::Fold) => self.toggle_fold(),
+                Some(Command::FoldAll) => self.toggle_all_folds(),
+                Some(Command::Filter) => {
+                    self.search = Some(self.filters.query.clone().unwrap_or_default());
+                }
+                Some(Command::Filters) => self.panel = Some(0),
+                Some(Command::Mine) => {
+                    self.view = None;
+                    self.filters.mine = !self.filters.mine;
+                    self.filters.assignee = None;
+                    self.reload_list();
+                }
+                Some(Command::Reload) => self.reload(),
+                Some(Command::New) => self.open_new(),
+                Some(Command::Source) => self.next_source(),
+                // The tabs of what has the keys, as on Trees: here the sources.
+                Some(Command::NextTab) => {
+                    self.step_source(1);
+                }
+                Some(Command::PrevTab) => {
+                    self.step_source(-1);
+                }
+                command => return self.on_issue(command),
+            },
         }
         Action::None
     }
@@ -1626,8 +1655,8 @@ impl Screen {
     }
 
     /// The keys of [3] on the panels: j and k move its cursor, Enter shows
-    /// the issue it is on in [1], `p` picks that up, and the digits, Tab
-    /// and Esc go where they go from the list.
+    /// the issue it is on in [1], `pick_up` picks that up, and the digits,
+    /// Tab and Esc go where they go from the list.
     fn on_project(&mut self, key: KeyEvent) -> Action {
         let last = self.project.len().saturating_sub(1);
         match key.code {
@@ -1644,16 +1673,20 @@ impl Screen {
                     self.show_from_project(id);
                 }
             }
-            KeyCode::Char('p') => {
-                if let Some(id) = self.project.get(self.project_at) {
-                    return Action::PickFromProject(id.clone());
-                }
-            }
             KeyCode::Char('1') if self.current().is_some() => self.read(),
             KeyCode::Char('2') | KeyCode::Esc => self.give_list_keys(),
             KeyCode::Tab => return Action::Back,
-            KeyCode::Char('q' | '?' | ':') => return self.on_issue(key),
-            _ => {}
+            _ => match self.keys.command(&key) {
+                Some(Command::PickUp) => {
+                    if let Some(id) = self.project.get(self.project_at) {
+                        return Action::PickFromProject(id.clone());
+                    }
+                }
+                command @ Some(Command::Quit | Command::Help | Command::Ask) => {
+                    return self.on_issue(command);
+                }
+                _ => {}
+            },
         }
         Action::None
     }
@@ -1795,7 +1828,7 @@ impl Screen {
                 self.viewer = step(1);
             }
             KeyCode::Left | KeyCode::Char('h') | KeyCode::BackTab => self.viewer = step(-1),
-            KeyCode::Char('o') => {
+            _ if self.keys.command(&key) == Some(Command::Browser) => {
                 if let Some((_, url)) = images.get(here) {
                     return Action::Open(url.clone());
                 }
@@ -1857,11 +1890,14 @@ impl Screen {
         Action::None
     }
 
-    /// The keys that act on the issue under the cursor, the same from the
-    /// list and from inside the issue.
-    fn on_issue(&mut self, key: KeyEvent) -> Action {
-        match key.code {
-            KeyCode::Char(':') => {
+    /// The commands that act on the issue under the cursor, the same from
+    /// the list and from inside the issue.
+    fn on_issue(&mut self, command: Option<Command>) -> Action {
+        let Some(command) = command else {
+            return Action::None;
+        };
+        match command {
+            Command::Ask => {
                 let context = match self.current() {
                     Some(issue) => format!(
                         "the Issues screen, on {} \"{}\" ({})",
@@ -1871,21 +1907,21 @@ impl Screen {
                 };
                 return Action::Ask(context);
             }
-            KeyCode::Char('q') => return Action::Quit,
-            KeyCode::Char('?') if self.is_panels => return Action::Help,
-            KeyCode::Char('?') => self.is_help = true,
-            KeyCode::Char('s') => self.open_picker(picker::Kind::Status),
-            KeyCode::Char('l') => self.open_picker(picker::Kind::Labels),
-            KeyCode::Char('a') => self.open_picker(picker::Kind::Assignee),
-            KeyCode::Char('P') => self.open_picker(picker::Kind::Project),
-            KeyCode::Char('c') => self.open_compose(),
-            KeyCode::Char('e') => self.open_edit(),
-            KeyCode::Char('o') => {
+            Command::Quit => return Action::Quit,
+            Command::Help if self.is_panels => return Action::Help,
+            Command::Help => self.is_help = true,
+            Command::Status => self.open_picker(picker::Kind::Status),
+            Command::Labels => self.open_picker(picker::Kind::Labels),
+            Command::Assignee => self.open_picker(picker::Kind::Assignee),
+            Command::Project => self.open_picker(picker::Kind::Project),
+            Command::Comment => self.open_compose(),
+            Command::Edit => self.open_edit(),
+            Command::Browser => {
                 if let Some(url) = self.current().and_then(|i| i.url.clone()) {
                     return Action::Open(url);
                 }
             }
-            KeyCode::Char('p') => {
+            Command::PickUp => {
                 if let Some(issue) = self.current().cloned() {
                     // Picking up leaves the screen, so a tree's choice ends
                     // unanswered rather than answering the next Enter.
@@ -3477,6 +3513,51 @@ mod tests {
         assert_eq!(screen.handle_key(key(KeyCode::Char('?'))), Action::None);
         let drawn = drawn(&screen).join("\n");
         assert!(drawn.contains(" Keys "), "{drawn}");
+    }
+
+    #[test]
+    fn a_command_on_no_key_is_left_off_the_bar_and_the_question_mark_overlay() {
+        let unbound = |command: Command| matches!(command, Command::Fold | Command::FoldAll);
+        let keys = Keys::new(
+            move |key| Keys::default().command(key).filter(|c| !unbound(*c)),
+            move |command| {
+                if unbound(command) {
+                    String::new()
+                } else {
+                    Keys::default().label(command).to_string()
+                }
+            },
+        );
+        let (screen, _) = screen();
+        let mut screen = screen.with_keys(keys);
+        let crate::Bar::Keys(bar) = screen.bar() else {
+            panic!("the bar has keys");
+        };
+        assert!(bar.contains(&("p", "pick up")), "{bar:?}");
+        assert!(!bar.iter().any(|(_, does)| *does == "fold"), "{bar:?}");
+        screen.handle_key(key(KeyCode::Char('?')));
+        let drawn = drawn_with(&screen, &crate::NoTrees, 100).join("\n");
+        assert!(drawn.contains("pick it up: an agent"), "{drawn}");
+        assert!(!drawn.contains("fold the status"), "{drawn}");
+    }
+
+    #[test]
+    fn one_of_a_pair_on_no_key_keeps_its_place_in_the_overlay() {
+        let keys = Keys::new(
+            move |key| Keys::default().command(key).filter(|c| *c != Command::Fold),
+            move |command| {
+                if command == Command::Fold {
+                    String::new()
+                } else {
+                    Keys::default().label(command).to_string()
+                }
+            },
+        );
+        let (screen, _) = screen();
+        let mut screen = screen.with_keys(keys);
+        screen.handle_key(key(KeyCode::Char('?')));
+        let drawn = drawn_with(&screen, &crate::NoTrees, 100).join("\n");
+        assert!(drawn.contains(" - Z "), "{drawn}");
     }
 
     fn reading(fake: Fake) -> Screen {

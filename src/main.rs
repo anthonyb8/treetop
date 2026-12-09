@@ -28,6 +28,7 @@ mod hook;
 mod jobs;
 mod keel;
 mod keeper;
+mod keys;
 mod live;
 mod marks;
 mod naming;
@@ -595,14 +596,16 @@ fn run(
             match issues.as_mut() {
                 None => match tickets::backends(checkout) {
                     Ok((backends, Ok(at))) => {
-                        issues = Some(issues::Screen::new(backends, at, tickets::views()));
+                        issues = Some(
+                            issues::Screen::new(backends, at, tickets::views())
+                                .with_keys(app.keymap.issues()),
+                        );
                     }
                     Ok((backends, Err(why))) => {
-                        issues = Some(issues::Screen::without_source(
-                            backends,
-                            why,
-                            tickets::views(),
-                        ));
+                        issues = Some(
+                            issues::Screen::without_source(backends, why, tickets::views())
+                                .with_keys(app.keymap.issues()),
+                        );
                     }
                     Err(err) => {
                         app.is_issues = false;
@@ -983,7 +986,8 @@ fn run(
             app.handoff_unsent(agent, tree);
         }
         if let Some((agent, _)) = &pumped.kept {
-            app.message = Some(format!("kept in {agent}'s chat; Ctrl+Q leaves it"));
+            let leave = app.keymap.spelled(keys::Action::ToWindow);
+            app.message = Some(format!("kept in {agent}'s chat; {leave} leaves it"));
         }
         if let Some((agent, tree)) = pumped.ended {
             if app.is_window_focused || ui::is_popup(app, &agent, &tree) {
@@ -1056,7 +1060,7 @@ fn run(
         }
         // A key or a resize: either way the screen is drawn again.
         is_stale = true;
-        let event = chat::as_ctrl_q(event::read()?);
+        let event = chat::as_high_f(event::read()?, &app.keymap);
         // Over the window's chat while the table has the keys, the wheel
         // scrolls it and a click gives it the keys.
         if let &Event::Mouse(mouse) = &event
@@ -1092,37 +1096,43 @@ fn run(
             let mut is_list_click = false;
             match &event {
                 &Event::Key(key) if key.kind != KeyEventKind::Release => {
-                    // Ctrl+F zooms the windows from an agent's chat; a shell
-                    // keeps it, as cursor-forward and page down.
+                    // Of the global keys a chat takes these four; the rest
+                    // go to it. Claude Code binds no Ctrl+Q, and in raw mode
+                    // it is no flow control, so the chat never needs it.
+                    let global = app.keymap.action(keys::Context::Global, &key);
+                    let is = |action| global == Some(action);
+                    // The palette and zoom are taken from an agent's chat; a
+                    // shell keeps Ctrl+P as its history's previous line,
+                    // and Ctrl+F as cursor-forward and page down.
                     // From a tree's chat only: the assistant's and a scratch
                     // chat's popups belong to no tree, and would cover a
                     // command's dialog.
                     // The Plan screen's has no tree either.
                     let is_trees = !is_popup && !app.is_plan;
-                    if chat::is_palette(key) && is_trees && open.agent != app::SHELL {
+                    if is(keys::Action::Palette) && is_trees && open.agent != app::SHELL {
                         app.open_palette();
-                    } else if chat::is_zoom(key)
+                    } else if is(keys::Action::Zoom)
                         && !app.is_plan
                         && !ui::is_popup_chat(app, open)
                         && open.agent != app::SHELL
                     {
                         app.toggle_zoom(app::Zoom::Windows);
-                    } else if chat::is_exit(key) && !is_popup {
+                    } else if is(keys::Action::ToWindow) && !is_popup {
                         // Ctrl+Q drops Insert to Normal, the window keeping
                         // the keys and the mouse, for the wheel and a click.
                         app.is_inserting = false;
-                    } else if chat::is_exit(key) && !ui::is_popup_chat(app, open) {
+                    } else if is(keys::Action::ToWindow) && !ui::is_popup_chat(app, open) {
                         // A tree's chat floating over the Issues screen or a
                         // short terminal has no Normal to drop to on screen.
                         app.cycle_keys();
                         if !app.is_window_focused {
                             leave_window(app)?;
                         }
-                    } else if chat::is_exit(key) {
+                    } else if is(keys::Action::ToWindow) {
                         let (agent, tree) = (open.agent.clone(), open.tree.clone());
                         chats.hide();
                         chat_closed(app, &agent, &tree)?;
-                    } else if chat::is_next(key) && !app.is_plan {
+                    } else if is(keys::Action::Double) && !app.is_plan {
                         let from = open.tree.clone();
                         if let Some(Outcome::Chat {
                             command,
@@ -1475,16 +1485,17 @@ fn checkout_for(start: &Path, is_screen: bool) -> Result<PathBuf> {
 }
 
 /// Shows the pool of `checkout`, and of each workspace `w` switches to,
-/// until treetop quits, opening on the Issues screen when `is_issues`. Each
-/// switch starts the pool's clocks and worker afresh; ending the old pool's
-/// chat clients leaves its agents running, and its shells keep running for
-/// coming back. Returns the workspace to restart on, when `U` asked for the
-/// newer treetop.
+/// until treetop quits, opening on the Issues screen when `is_issues`, its
+/// keys where `keymap` has them. Each switch starts the pool's clocks and
+/// worker afresh; ending the old pool's chat clients leaves its agents
+/// running, and its shells keep running for coming back. Returns the
+/// workspace to restart on, when `U` asked for the newer treetop.
 fn show(
     term: &mut Term,
     start: PathBuf,
     mut checkout: PathBuf,
     is_issues: bool,
+    keymap: &keys::Keymap,
     editor: &mut tree_issues::Editor,
 ) -> Result<Option<PathBuf>> {
     let mut here = Some(start);
@@ -1504,6 +1515,7 @@ fn show(
             app.keep_asked_in(file);
         }
         app.look = config::load().map(|c| c.layout).unwrap_or_default();
+        app.keymap = keymap.clone();
         // As the first draw will have it, so the cursor is placed by it.
         let size = term.size()?;
         app.show_panels(ui::has_panels(
@@ -1577,6 +1589,12 @@ fn main() -> Result<()> {
     {
         return update::run(rest.first().map(String::as_str));
     }
+    // `treetop keys` reads only the config, so it works anywhere.
+    if args == ["keys"] {
+        let keymap = keys::Keymap::load().map_err(anyhow::Error::msg)?;
+        println!("{}", keymap.table());
+        return Ok(());
+    }
     // `treetop serve` serves the pool treetop would open here, as the
     // screen does from outside any repository.
     if let [command, rest @ ..] = args.as_slice()
@@ -1591,9 +1609,18 @@ fn main() -> Result<()> {
     }
     // `treetop issues` opens the screen on the Issues screen.
     let is_issues = args == ["issues"];
-    let checkout = checkout_for(&start, args.is_empty() || is_issues)?;
+    let is_screen = args.is_empty() || is_issues;
+    // A bad `[keys]` stops treetop here, where it can be read, rather than
+    // behind the screen, and before the workspace is looked for, so it is
+    // said wherever treetop is run.
+    let keymap = if is_screen {
+        keys::Keymap::load().map_err(anyhow::Error::msg)?
+    } else {
+        keys::Keymap::default()
+    };
+    let checkout = checkout_for(&start, is_screen)?;
     std::env::set_current_dir(&checkout)?;
-    if !args.is_empty() && !is_issues {
+    if !is_screen {
         return cli::run(&args, &checkout, &start);
     }
 
@@ -1607,7 +1634,7 @@ fn main() -> Result<()> {
     // Kept across a switch, so a change made just before one still goes, and
     // waited for before quitting.
     let mut editor = tree_issues::Editor::spawn(tickets::named);
-    let result = show(&mut term, start, checkout, is_issues, &mut editor);
+    let result = show(&mut term, start, checkout, is_issues, &keymap, &mut editor);
     leave_screen()?;
     for answered in editor.finish() {
         if let Some(why) = answered.failed() {

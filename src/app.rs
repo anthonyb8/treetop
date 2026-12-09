@@ -14,6 +14,7 @@ use crate::dispatch::{Edit, Prompt, Purpose, Recipient, Target};
 use crate::handoff;
 use crate::jobs::{Job, Kind, Launch, Message, Pick, Replaced, ShipAction, ShipCall};
 use crate::keeper::Kept;
+use crate::keys::{Action, Context, Hint, Keymap};
 use crate::phone::{Code, Shared};
 use crate::plugin::{self, Plugin, Usage};
 use crate::pool::{self, Process, Tree, Work};
@@ -162,7 +163,7 @@ pub struct Palette {
 }
 
 /// A command the palette offers: what it says it does, the key that does
-/// the same, and what running it presses.
+/// the same, and what running it does.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Command {
     pub label: String,
@@ -170,92 +171,93 @@ pub struct Command {
     run: Run,
 }
 
-/// What running a command does: presses its key on the table, or puts the
-/// cursor on a tree and opens it, as Enter there does.
+/// What running a command does: its action, as its key on the table does,
+/// even with no key; or puts the cursor on a tree and opens it, as Enter
+/// there does.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Run {
-    Key(KeyEvent),
+    Action(Action),
     Open(String),
     Issues,
     Plan,
 }
 
 /// The commands on the tree under the cursor, `{}` its name, each with the
-/// key that does it.
-const TREE_COMMANDS: [(&str, char); 20] = [
-    ("Return tree {} to the pool", 'r'),
-    ("New agent in tree {}", 'n'),
-    ("Write to tree {}'s agent", 'm'),
-    ("Show the diff of tree {}", 'D'),
-    ("Show the PR of tree {}", 'v'),
-    ("Open tree {}'s PR on GitHub", 'O'),
-    ("Send tree {}'s failure to its agent", 'F'),
-    ("Start a ship run of tree {}", 'S'),
-    ("Resume tree {}'s agent", 'R'),
-    ("Hand tree {}'s work to a new agent", 'H'),
-    ("Go to tree {} itself", 't'),
-    ("Rename the branch of tree {}", 'b'),
-    ("Park tree {}", 'z'),
-    ("Put tree {} on the Backburner", 'x'),
-    ("Mark tree {}", ' '),
-    ("Open tree {}'s port in the browser", 'o'),
-    ("Share tree {}'s port with the phone", 'p'),
-    ("Put tree {}'s port on the internet", 'P'),
-    ("Open tree {}'s issue", 'I'),
-    ("Type to tree {}'s agent", 'i'),
+/// action that does it.
+const TREE_COMMANDS: [(&str, Action); 20] = [
+    ("Return tree {} to the pool", Action::Return),
+    ("New agent in tree {}", Action::NewAgent),
+    ("Write to tree {}'s agent", Action::Message),
+    ("Show the diff of tree {}", Action::Diff),
+    ("Show the PR of tree {}", Action::Pr),
+    ("Open tree {}'s PR on GitHub", Action::OpenPr),
+    ("Send tree {}'s failure to its agent", Action::SendFailure),
+    ("Start a ship run of tree {}", Action::Ship),
+    ("Resume tree {}'s agent", Action::Resume),
+    ("Hand tree {}'s work to a new agent", Action::HandOff),
+    ("Go to tree {} itself", Action::GoToTree),
+    ("Rename the branch of tree {}", Action::Rename),
+    ("Park tree {}", Action::Park),
+    ("Put tree {} on the Backburner", Action::Backburner),
+    ("Mark tree {}", Action::Mark),
+    ("Open tree {}'s port in the browser", Action::OpenPort),
+    ("Share tree {}'s port with the phone", Action::SharePort),
+    ("Put tree {}'s port on the internet", Action::PublishPort),
+    ("Open tree {}'s issue", Action::Issue),
+    ("Type to tree {}'s agent", Action::Insert),
 ];
 
-/// The commands on the pool, each with the key that does it, `^` for one
-/// with Ctrl.
-const POOL_COMMANDS: [(&str, &str); 11] = [
-    ("New agent in a fresh tree", "N"),
-    ("Ask the assistant", ":"),
-    ("Open the assistant's chat", "A"),
-    ("Issues", "Tab"),
-    ("Switch workspace", "w"),
-    ("Scratch chats", "C"),
-    ("Filter the trees", "/"),
-    ("Two windows, or one", "^\\"),
-    ("Zoom the table or the windows", "^F"),
-    ("Every key", "?"),
-    ("Quit", "q"),
+/// The commands on the pool, each with the action that does it, or the
+/// fixed key that does.
+const POOL_COMMANDS: [(&str, Hint); 13] = [
+    ("New agent in a fresh tree", Hint::Bound(Action::NewTree)),
+    ("Ask the assistant", Hint::Bound(Action::Ask)),
+    ("Open the assistant's chat", Hint::Bound(Action::Assistant)),
+    ("Issues", Hint::Fixed("Tab")),
+    ("Switch workspace", Hint::Bound(Action::Workspaces)),
+    ("Scratch chats", Hint::Bound(Action::Scratches)),
+    ("Filter the trees", Hint::Bound(Action::Filter)),
+    ("Fold Parked, or open it", Hint::Bound(Action::FoldParked)),
+    (
+        "Fold the Backburner, or open it",
+        Hint::Bound(Action::FoldBackburner),
+    ),
+    ("Two windows, or one", Hint::Bound(Action::Double)),
+    ("Zoom the table or the windows", Hint::Bound(Action::Zoom)),
+    ("Every key", Hint::Bound(Action::Help)),
+    ("Quit", Hint::Bound(Action::Quit)),
 ];
 
 /// The same in the panels, where some of those keys do something else: no
 /// double and no zoom, and Tab to Plan.
-const PANELS_COMMANDS: [(&str, &str); 10] = [
-    ("New agent in a fresh tree", "N"),
-    ("Ask the assistant", ":"),
-    ("Open the assistant's chat", "A"),
-    ("Planning chats", "Tab"),
-    ("Issues", ""),
-    ("Switch workspace", "w"),
-    ("Scratch chats", "C"),
-    ("Filter the trees", "/"),
-    ("Every key", "?"),
-    ("Quit", "q"),
+const PANELS_COMMANDS: [(&str, Hint); 12] = [
+    ("New agent in a fresh tree", Hint::Bound(Action::NewTree)),
+    ("Ask the assistant", Hint::Bound(Action::Ask)),
+    ("Open the assistant's chat", Hint::Bound(Action::Assistant)),
+    ("Planning chats", Hint::Fixed("Tab")),
+    ("Issues", Hint::Fixed("")),
+    ("Switch workspace", Hint::Bound(Action::Workspaces)),
+    ("Scratch chats", Hint::Bound(Action::Scratches)),
+    ("Filter the trees", Hint::Bound(Action::Filter)),
+    ("Fold Parked, or open it", Hint::Bound(Action::FoldParked)),
+    (
+        "Fold the Backburner, or open it",
+        Hint::Bound(Action::FoldBackburner),
+    ),
+    ("Every key", Hint::Bound(Action::Help)),
+    ("Quit", Hint::Bound(Action::Quit)),
 ];
 
-/// The way Alt+H, J, K or L moves the keys between the table and the
-/// windows, as vim's Ctrl+W does between its own; plain, Ctrl and Shift
-/// versions keep what they do.
-fn window_move(key: KeyEvent) -> Option<char> {
-    match key.code {
-        KeyCode::Char(to @ ('h' | 'j' | 'k' | 'l')) if key.modifiers == KeyModifiers::ALT => {
-            Some(to)
-        }
+/// The way `action`, Alt+H, J, K or L as treetop ships, moves the keys
+/// between the table and the windows, as vim's Ctrl+W does between its
+/// own. None for any other action.
+fn window_move(action: Action) -> Option<char> {
+    match action {
+        Action::KeysLeft => Some('h'),
+        Action::KeysDown => Some('j'),
+        Action::KeysUp => Some('k'),
+        Action::KeysRight => Some('l'),
         _ => None,
-    }
-}
-
-/// The key event a command's key stands for.
-fn key_event(key: &str) -> KeyEvent {
-    match key {
-        "Tab" => KeyEvent::from(KeyCode::Tab),
-        _ => match key.strip_prefix('^').and_then(|rest| rest.chars().next()) {
-            Some(c) => KeyEvent::new(KeyCode::Char(c.to_ascii_lowercase()), KeyModifiers::CONTROL),
-            None => KeyEvent::from(KeyCode::Char(key.chars().next().unwrap_or(' '))),
-        },
     }
 }
 
@@ -849,6 +851,8 @@ pub struct App {
     pub zoom: Option<Zoom>,
     /// How the Trees screen is laid out, as the config says.
     pub look: crate::config::Look,
+    /// The keys each action is on, as the config's `[keys]` moves them.
+    pub keymap: Keymap,
     /// In the panels layout, the panel on the left that has the keys while
     /// the window, [1], does not.
     pub panel: Panel,
@@ -1058,34 +1062,33 @@ fn hold(at: &mut usize, held: &mut Held, items: Vec<String>) {
     };
 }
 
-/// `code` is a key that does something to the tree under the table's cursor,
-/// which the other panels leave alone.
-fn acts_on_tree(code: KeyCode) -> bool {
+/// `action` does something to the tree under the table's cursor, which the
+/// other panels leave alone.
+fn acts_on_tree(action: Action) -> bool {
     matches!(
-        code,
-        KeyCode::Char(
-            'i' | 't'
-                | 'n'
-                | 'm'
-                | 'D'
-                | 'r'
-                | 'x'
-                | 'z'
-                | 'o'
-                | 'p'
-                | 'P'
-                | 'Q'
-                | 'v'
-                | 'O'
-                | 'F'
-                | 'M'
-                | 'R'
-                | 'H'
-                | 'S'
-                | 'b'
-                | 'I'
-                | ':'
-        )
+        action,
+        Action::Insert
+            | Action::GoToTree
+            | Action::NewAgent
+            | Action::Message
+            | Action::Diff
+            | Action::Return
+            | Action::Backburner
+            | Action::Park
+            | Action::OpenPort
+            | Action::SharePort
+            | Action::PublishPort
+            | Action::ShareCode
+            | Action::Pr
+            | Action::OpenPr
+            | Action::SendFailure
+            | Action::Merge
+            | Action::Resume
+            | Action::HandOff
+            | Action::Ship
+            | Action::Rename
+            | Action::Issue
+            | Action::Ask
     )
 }
 
@@ -1196,12 +1199,16 @@ impl App {
         })
     }
 
-    /// What `Z` does to Parked as it stands.
-    fn says_parked(&self) -> &'static str {
-        if self.is_folded(&Group::Parked) {
-            "Z opens Parked"
+    /// What `fold_parked`'s key does to Parked as it stands, after a `; `;
+    /// nothing while it is on no key.
+    fn says_parked(&self) -> String {
+        let key = self.keymap.label(Action::FoldParked);
+        if key.is_empty() {
+            String::new()
+        } else if self.is_folded(&Group::Parked) {
+            format!("; {key} opens Parked")
         } else {
-            "Z folds Parked"
+            format!("; {key} folds Parked")
         }
     }
 
@@ -1404,7 +1411,7 @@ impl App {
         let to = (record.shelf() != Some(shelf)).then_some(shelf);
         record.shelve(to);
         self.message = Some(match to {
-            Some(Shelf::Parked) => format!("parked tree {name}; {}", self.says_parked()),
+            Some(Shelf::Parked) => format!("parked tree {name}{}", self.says_parked()),
             Some(Shelf::Backburner) => format!("tree {name} is on the Backburner"),
             None => format!("tree {name} is back from {}", shelf.name()),
         });
@@ -1462,7 +1469,7 @@ impl App {
         }
         let n = records.len();
         self.message = Some(match to {
-            Some(Shelf::Parked) => format!("parked {n} trees; {}", self.says_parked()),
+            Some(Shelf::Parked) => format!("parked {n} trees{}", self.says_parked()),
             Some(Shelf::Backburner) => format!("{n} trees are on the Backburner"),
             None => format!("{n} trees are back from {}", shelf.name()),
         });
@@ -1624,31 +1631,27 @@ impl App {
         let query = self.palette.as_ref().map_or("", |p| p.query.as_str());
         let mut all = Vec::new();
         if let Some(tree) = self.current() {
-            for (label, key) in TREE_COMMANDS {
+            for (label, action) in TREE_COMMANDS {
                 all.push(Command {
                     label: label.replace("{}", &tree.name),
-                    key: if key == ' ' {
-                        "Space".to_string()
-                    } else {
-                        key.to_string()
-                    },
-                    run: Run::Key(KeyEvent::from(KeyCode::Char(key))),
+                    key: self.keymap.label(action),
+                    run: Run::Action(action),
                 });
             }
         }
-        let pool: &[(&str, &str)] = if self.shows_panels() {
+        let pool: &[(&str, Hint)] = if self.shows_panels() {
             &PANELS_COMMANDS
         } else {
             &POOL_COMMANDS
         };
-        for (label, key) in pool {
+        for (label, hint) in pool {
             all.push(Command {
                 label: label.to_string(),
-                key: key.to_string(),
-                run: match (*label, *key) {
-                    ("Issues", "") => Run::Issues,
+                key: self.keymap.hint(*hint),
+                run: match (*label, *hint) {
+                    (_, Hint::Bound(action)) => Run::Action(action),
                     ("Planning chats", _) => Run::Plan,
-                    _ => Run::Key(key_event(key)),
+                    _ => Run::Issues,
                 },
             });
         }
@@ -1703,8 +1706,8 @@ impl App {
                     self.is_window_focused = false;
                     return match command.run {
                         // On the tree it names, from whichever panel.
-                        Run::Key(key) if self.shows_panels() => self.run_on_trees(key),
-                        Run::Key(key) => self.handle_key(key),
+                        Run::Action(action) if self.shows_panels() => self.run_on_trees(action),
+                        Run::Action(action) => self.run_action(action),
                         Run::Plan => Outcome::Plan,
                         Run::Issues => {
                             self.is_issues = true;
@@ -1957,55 +1960,67 @@ impl App {
         }
     }
 
-    /// What [3] Linear and the issue tab's keys share: `s` the status, `c`
-    /// a comment, `O` the browser. None for any other.
-    fn edit_issue_by(&mut self, code: KeyCode) -> Option<Outcome> {
-        match code {
-            KeyCode::Char('s') => self.open_statuses(),
-            KeyCode::Char('c') => self.open_comment(),
-            KeyCode::Char('O') => return Some(self.open_issue_url()),
+    /// What [3] Linear and the issue tab's keys share: `issue_status`,
+    /// `issue_comment` and `open_issue`. None for any other.
+    fn edit_issue_by(&mut self, key: &KeyEvent) -> Option<Outcome> {
+        match self.keymap.action(Context::Linear, key)? {
+            Action::IssueStatus => self.open_statuses(),
+            Action::IssueComment => self.open_comment(),
+            Action::OpenIssue => return Some(self.open_issue_url()),
             _ => return None,
         }
         Some(Outcome::Continue)
     }
 
     /// [3] Linear's keys in the panels layout: Enter shows the issue in the
-    /// window, `s`, `c` and `O` are of the issue, and a key that acts on a
-    /// tree does nothing. None for a key it leaves to the rest, `I` among
-    /// them.
+    /// window, its own actions are of the issue, and a key that acts on a
+    /// tree, or marks one, does nothing. None for a key it leaves to the
+    /// rest, the tree's `issue` among them.
     fn handle_linear_key(&mut self, key: KeyEvent) -> Option<Outcome> {
         if !self.shows_panels()
             || self.panel != Panel::Linear
             || self.is_window_focused
-            || !is_plain(key)
             || self.is_typing()
             // A start in a popup over it has the keys.
             || self.opening.as_ref().is_some_and(|o| o.key.is_none())
         {
             return None;
         }
-        if let Some(outcome) = self.edit_issue_by(key.code) {
+        // Read before the plain keys, so one moved onto Ctrl or Alt counts.
+        if let Some(outcome) = self.edit_issue_by(&key) {
             return Some(outcome);
+        }
+        match self.keymap.action(Context::Trees, &key) {
+            Some(Action::Issue) => return None,
+            Some(action) if acts_on_tree(action) || action == Action::Mark => {
+                return Some(Outcome::Continue);
+            }
+            _ => {}
+        }
+        if !is_plain(key) {
+            return None;
         }
         match key.code {
             KeyCode::Enter | KeyCode::Char('l') => self.open_issue_tab(false),
-            KeyCode::Char('I') => return None,
             KeyCode::Char('j' | 'k' | 'g' | 'G' | ' ') | KeyCode::Up | KeyCode::Down => {}
-            code if acts_on_tree(code) => {}
             _ => return None,
         }
         Some(Outcome::Continue)
     }
 
     /// The issue tab's own keys, with the window's: `h` and `l` go between
-    /// the issue and its project, j, k, d, u, g and G scroll, and `s`, `c`
-    /// and `O` are of the issue. None for what every tab takes.
+    /// the issue and its project, j, k, d, u, g and G scroll, and [3]
+    /// Linear's actions are of the issue. None for what every tab takes.
     fn handle_issue_key(&mut self, key: KeyEvent) -> Option<Outcome> {
-        if self.shown_tab() != WindowTab::Issue || !is_plain(key) {
+        if self.shown_tab() != WindowTab::Issue {
             return None;
         }
-        if let Some(outcome) = self.edit_issue_by(key.code) {
+        // Read before the plain keys, so one moved onto Ctrl or Alt counts.
+        if let Some(outcome) = self.edit_issue_by(&key) {
             return Some(outcome);
+        }
+        if !is_plain(key) {
+            return None;
         }
         let on = self.shown_issue()?;
         let mut view = self.issue_view(&on);
@@ -2039,9 +2054,19 @@ impl App {
         if !self.shows_panels()
             || self.panel != Panel::Keel
             || self.is_window_focused
-            || !is_plain(key)
             || self.is_typing()
         {
+            return None;
+        }
+        // Read before the plain keys, so one moved onto Ctrl or Alt counts.
+        match self.keymap.action(Context::Trees, &key) {
+            Some(Action::Issue) => return None,
+            Some(action) if acts_on_tree(action) || action == Action::Mark => {
+                return Some(Outcome::Continue);
+            }
+            _ => {}
+        }
+        if !is_plain(key) {
             return None;
         }
         // One that has ended shows no steps to move among.
@@ -2068,9 +2093,6 @@ impl App {
                 }
                 return Some(Outcome::Continue);
             }
-            KeyCode::Char('I') => return None,
-            KeyCode::Char(' ') => return Some(Outcome::Continue),
-            code if acts_on_tree(code) => return Some(Outcome::Continue),
             _ => return None,
         };
         self.keel_at = Some((tree, to));
@@ -2110,15 +2132,15 @@ impl App {
         }
     }
 
-    /// The palette's `key` on the tree at `path`, as it is on the table: the
-    /// cursor goes there, unfolded and unfiltered if need be, with the marks
-    /// set aside so `r` takes this tree alone.
-    fn act_on(&mut self, path: PathBuf, key: KeyEvent) -> Outcome {
+    /// The palette's `action` on the tree at `path`, as it is on the table:
+    /// the cursor goes there, unfolded and unfiltered if need be, with the
+    /// marks set aside so `return` takes this tree alone.
+    fn act_on(&mut self, path: PathBuf, action: Action) -> Outcome {
         self.reveal(path);
         let panel = self.panel;
         let marked = std::mem::take(&mut self.marked);
         self.panel = Panel::Trees;
-        let outcome = self.handle_key(key);
+        let outcome = self.run_action(action);
         self.panel = panel;
         if self.marked.is_empty() {
             self.marked = marked;
@@ -2126,19 +2148,19 @@ impl App {
         outcome
     }
 
-    /// A palette command's `key` as [2] Trees has it: on the tree under its
-    /// cursor alone, whatever is marked, then back to the panel it was run
-    /// from, unless it went somewhere.
-    fn run_on_trees(&mut self, key: KeyEvent) -> Outcome {
+    /// A palette command's `action` as [2] Trees has it: on the tree under
+    /// its cursor alone, whatever is marked, then back to the panel it was
+    /// run from, unless it went somewhere.
+    fn run_on_trees(&mut self, action: Action) -> Outcome {
         match self.current().map(|t| t.path.clone()) {
-            Some(path) if acts_on_tree(key.code) => self.act_on(path, key),
-            Some(path) if key.code == KeyCode::Char(' ') => {
+            Some(path) if acts_on_tree(action) => self.act_on(path, action),
+            Some(path) if action == Action::Mark => {
                 self.toggle_mark(path);
                 Outcome::Continue
             }
             _ => {
                 let panel = std::mem::replace(&mut self.panel, Panel::Trees);
-                let outcome = self.handle_key(key);
+                let outcome = self.run_action(action);
                 self.panel = panel;
                 outcome
             }
@@ -2306,21 +2328,32 @@ impl App {
     }
 
     /// The Plan screen's window in Normal, on its planning chat, as a
-    /// tree's chat tab has it: `i` or Enter types to it, j, k, d and u
-    /// scroll it, and Esc, `q` or Ctrl+Q gives the keys back to the panels.
-    /// None for what the screen's own keys take: the panels' numbers, `e`,
-    /// `w` and Tab.
+    /// tree's chat tab has it: `insert` or Enter types to it, j, k, d and u
+    /// scroll it, and Esc, `leave` or `to_window` gives the keys back to the
+    /// panels. None for what the screen's own keys take: the panels'
+    /// numbers, `e`, `workspaces` and Tab.
     fn handle_plan_window_key(&mut self, key: KeyEvent) -> Option<Outcome> {
         let half = isize::try_from(self.window_rows / 2).map_or(1, |h| h.max(1));
+        match self.keymap.action(Context::Window, &key) {
+            Some(Action::Leave | Action::ToWindow) => {
+                self.leave_plan_window();
+                return Some(Outcome::Continue);
+            }
+            Some(Action::Insert) => {
+                self.insert_in_window();
+                return Some(Outcome::Continue);
+            }
+            Some(Action::Workspaces) => return None,
+            _ => {}
+        }
         match key.code {
-            KeyCode::Esc | KeyCode::Char('q') => self.leave_plan_window(),
-            _ if crate::chat::is_exit(key) => self.leave_plan_window(),
-            KeyCode::Char('i') | KeyCode::Enter => self.insert_in_window(),
+            KeyCode::Esc => self.leave_plan_window(),
+            KeyCode::Enter => self.insert_in_window(),
             KeyCode::Char('j') | KeyCode::Down => return Some(Outcome::ScrollChat(1)),
             KeyCode::Char('k') | KeyCode::Up => return Some(Outcome::ScrollChat(-1)),
             KeyCode::Char('d') => return Some(Outcome::ScrollChat(half)),
             KeyCode::Char('u') => return Some(Outcome::ScrollChat(-half)),
-            KeyCode::Char('2'..='4' | 'e' | 'w') | KeyCode::Tab => return None,
+            KeyCode::Char('2'..='4' | 'e') | KeyCode::Tab => return None,
             _ => {}
         }
         Some(Outcome::Continue)
@@ -2592,13 +2625,13 @@ impl App {
             .count()
     }
 
-    /// The Plan screen's keys: j and k move among its planning chats, `n`
-    /// starts one for this workspace, Enter or `i` opens the one under the
-    /// cursor in the window, `D` asks it to draft its plan as issues and
-    /// `S` to create them in Linear, as `/spec` does, `e` lists what needs
-    /// you, `w` the workspaces, and Tab goes on to Issues. Every other key,
-    /// the Trees screen's and Ctrl's among them, does nothing here, so none
-    /// acts on a tree.
+    /// The Plan screen's keys: j and k move among its planning chats,
+    /// `plan_new` starts one for this workspace, Enter or `insert` opens the
+    /// one under the cursor in the window, `plan_draft` asks it to draft its
+    /// plan as issues and `plan_create` to create them in Linear, as `/spec`
+    /// does, `workspaces` lists the workspaces, and Tab goes on to Issues.
+    /// Every other key, the Trees screen's among them, does nothing here, so
+    /// none acts on a tree.
     fn handle_plan_key(&mut self, key: KeyEvent) -> Outcome {
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
             return self.quit();
@@ -2607,7 +2640,12 @@ impl App {
             self.is_help = false;
             return Outcome::Continue;
         }
-        if is_plain(key) && key.code == KeyCode::Char('?') {
+        // Plan is read before the global keys, which do nothing here.
+        let action = self
+            .keymap
+            .action(Context::Plan, &key)
+            .filter(|action| action.contexts().contains(&Context::Plan));
+        if action == Some(Action::Help) {
             self.is_help = true;
             return Outcome::Continue;
         }
@@ -2615,9 +2653,6 @@ impl App {
             && let Some(outcome) = self.handle_plan_window_key(key)
         {
             return outcome;
-        }
-        if !is_plain(key) {
-            return Outcome::Continue;
         }
         // A planning chat on its way holds the keys until it opens; Esc
         // leaves it starting, to open from the list.
@@ -2629,6 +2664,67 @@ impl App {
         }
         let last = self.plan_chats.len().saturating_sub(1);
         let chat = self.plan_chats.get(self.plan_at.min(last)).cloned();
+        // A Plan action is on no fixed key, so it is read first, Ctrl and
+        // Alt keys among them.
+        if let Some(action) = action {
+            match action {
+                Action::PickUp => return self.pick_planned(),
+                Action::PlanNew => return Outcome::NewPlan,
+                Action::Workspaces => {
+                    self.leave_plan_window();
+                    return Outcome::Workspaces;
+                }
+                Action::Insert => {
+                    if let Some(chat) = chat {
+                        return Self::typing_to(Outcome::Chat {
+                            command: chat.attach(),
+                            agent: chat.name,
+                            tree: SCRATCH.into(),
+                        });
+                    }
+                }
+                Action::PlanDraft | Action::PlanCreate => {
+                    let Some(chat) = chat else {
+                        self.message =
+                            Some(match self.keymap.says(Action::PlanNew, "starts one") {
+                                Some(says) => format!("no planning chat yet: {says}"),
+                                None => "no planning chat yet".to_string(),
+                            });
+                        return Outcome::Continue;
+                    };
+                    let is_draft = action == Action::PlanDraft;
+                    let at = self.checkout.display().to_string();
+                    let text = if is_draft {
+                        format!(
+                            "Draft what we planned as Linear issues with /spec, from keel's templates, for the repository at {at}; run keel from there. Show me the draft and create nothing yet."
+                        )
+                    } else {
+                        format!(
+                            "If you have shown me a draft, yes: create those issues in Linear as drafted, running keel from {at}. If you have not, show me the draft first and create nothing."
+                        )
+                    };
+                    let to = crate::dispatch::Recipient::of_job(
+                        &chat.name,
+                        SCRATCH.into(),
+                        &chat.job,
+                        true,
+                    );
+                    let asked = if is_draft {
+                        crate::scratch::PlanAsk::Draft
+                    } else {
+                        crate::scratch::PlanAsk::Create
+                    };
+                    self.plan_asks.push((chat.name, asked));
+                    return Outcome::Send { to: vec![to], text };
+                }
+                Action::Quit => return self.quit(),
+                _ => {}
+            }
+            return Outcome::Continue;
+        }
+        if !is_plain(key) {
+            return Outcome::Continue;
+        }
         match key.code {
             KeyCode::Tab => {
                 self.leave_plan_window();
@@ -2657,52 +2753,15 @@ impl App {
                     }
                 }
             }
-            KeyCode::Char('p') => return self.pick_planned(),
-            KeyCode::Char('n') => return Outcome::NewPlan,
-            KeyCode::Char('w') => {
-                self.leave_plan_window();
-                return Outcome::Workspaces;
-            }
-            KeyCode::Enter | KeyCode::Char('i' | 'l' | '1') => {
+            KeyCode::Enter | KeyCode::Char('l' | '1') => {
                 if let Some(chat) = chat {
-                    let opened = Outcome::Chat {
+                    return Outcome::Chat {
                         command: chat.attach(),
                         agent: chat.name,
                         tree: SCRATCH.into(),
                     };
-                    return if key.code == KeyCode::Char('i') {
-                        Self::typing_to(opened)
-                    } else {
-                        opened
-                    };
                 }
             }
-            KeyCode::Char(c @ ('D' | 'S')) => {
-                let Some(chat) = chat else {
-                    self.message = Some("no planning chat yet: n starts one".into());
-                    return Outcome::Continue;
-                };
-                let at = self.checkout.display().to_string();
-                let text = if c == 'D' {
-                    format!(
-                        "Draft what we planned as Linear issues with /spec, from keel's templates, for the repository at {at}; run keel from there. Show me the draft and create nothing yet."
-                    )
-                } else {
-                    format!(
-                        "If you have shown me a draft, yes: create those issues in Linear as drafted, running keel from {at}. If you have not, show me the draft first and create nothing."
-                    )
-                };
-                let to =
-                    crate::dispatch::Recipient::of_job(&chat.name, SCRATCH.into(), &chat.job, true);
-                let asked = if c == 'D' {
-                    crate::scratch::PlanAsk::Draft
-                } else {
-                    crate::scratch::PlanAsk::Create
-                };
-                self.plan_asks.push((chat.name, asked));
-                return Outcome::Send { to: vec![to], text };
-            }
-            KeyCode::Char('q') => return self.quit(),
             _ => {}
         }
         Outcome::Continue
@@ -2951,25 +3010,32 @@ impl App {
     }
 
     /// The keys the Usage column takes while it has them: j and k scroll it
-    /// a line, g and G to its top and foot, a, q or Esc give them back to
-    /// the table, s goes down to the window, and e, w and ? work as on the
-    /// table.
+    /// a line, g and G to its top and foot, `focus_left`, `leave` or Esc
+    /// give them back to the table, `focus_down` goes down to the window,
+    /// and `workspaces` and `help` work as on the table.
     fn handle_usage_key(&mut self, key: KeyEvent) -> Outcome {
+        if let Some(action) = self.keymap.action(Context::Usage, &key) {
+            match action {
+                Action::FocusLeft | Action::Leave => self.is_usage_focused = false,
+                Action::FocusDown => {
+                    self.is_usage_focused = false;
+                    self.move_keys('j');
+                }
+                Action::Workspaces => {
+                    self.is_usage_focused = false;
+                    return Outcome::Workspaces;
+                }
+                Action::Help => self.is_help = true,
+                _ => {}
+            }
+            return Outcome::Continue;
+        }
         match key.code {
             KeyCode::Char('j') => self.scroll_usage(1),
             KeyCode::Char('k') => self.scroll_usage(-1),
             KeyCode::Char('g') => self.scroll_usage(isize::MIN),
             KeyCode::Char('G') => self.scroll_usage(isize::MAX),
-            KeyCode::Char('a' | 'q') | KeyCode::Esc => self.is_usage_focused = false,
-            KeyCode::Char('s') => {
-                self.is_usage_focused = false;
-                self.move_keys('j');
-            }
-            KeyCode::Char('w') => {
-                self.is_usage_focused = false;
-                return Outcome::Workspaces;
-            }
-            KeyCode::Char('?') => self.is_help = true,
+            KeyCode::Esc => self.is_usage_focused = false,
             _ => {}
         }
         Outcome::Continue
@@ -3378,7 +3444,9 @@ impl App {
             self.jobs
                 .insert(path.clone(), JobState::Done(job.kind, Instant::now()));
             self.message = Some(if is_assistant {
-                "the assistant started on your message; A opens its chat".to_string()
+                let opens = self.keymap.says(Action::Assistant, "opens its chat");
+                let opens = opens.map(|says| format!("; {says}")).unwrap_or_default();
+                format!("the assistant started on your message{opens}")
             } else if job.tree.is_main {
                 "dispatched to the main checkout; Enter on it opens its chat".to_string()
             } else {
@@ -3408,7 +3476,9 @@ impl App {
             match (self.opening.as_mut().filter(|_| owns), job.attach.clone()) {
                 (None, _) => {
                     self.message = Some(if is_assistant {
-                        "the assistant started; A opens its chat".to_string()
+                        let opens = self.keymap.says(Action::Assistant, "opens its chat");
+                        let opens = opens.map(|says| format!("; {says}")).unwrap_or_default();
+                        format!("the assistant started{opens}")
                     } else {
                         format!(
                             "agent started in tree {}; Enter on it opens its chat",
@@ -3578,36 +3648,67 @@ impl App {
     }
 
     /// The keys a window takes in Normal, on a tab with no keys of its own:
-    /// Esc or q gives them back to the table, the arrows, [ and ] step its
-    /// tabs, on a chat or shell i or Enter starts Insert while j, k, d
-    /// and u scroll it, a and f go to the left or right window of two, and
-    /// w goes to the other workspaces.
+    /// Esc or `leave` gives them back to the table, the arrows, `prev_tab`
+    /// and `next_tab` step its tabs, on a chat or shell `insert` or Enter
+    /// starts Insert while j, k, d and u scroll it, `focus_left` and
+    /// `focus_right` go to the left or right window of two, and
+    /// `workspaces` goes to the other workspaces.
     fn handle_window_key(&mut self, key: KeyEvent) -> Outcome {
         let is_terminal = matches!(self.shown_tab(), WindowTab::Chat | WindowTab::Shell);
         let half = isize::try_from(self.window_rows / 2).map_or(1, |h| h.max(1));
+        if let Some(action) = self.keymap.action(Context::Window, &key) {
+            if let Some(outcome) = self.act_in_window(action) {
+                return outcome;
+            }
+            match action {
+                Action::Insert if is_terminal => {
+                    self.is_inserting = self.window_chat().is_some();
+                }
+                Action::Issue if self.shows_panels() => return self.show_origin(),
+                Action::Help if self.shows_panels() => self.is_help = true,
+                _ => {}
+            }
+            return Outcome::Continue;
+        }
         match key.code {
-            KeyCode::Esc | KeyCode::Char('q') => self.is_window_focused = false,
+            KeyCode::Esc => self.is_window_focused = false,
             KeyCode::Left | KeyCode::Right => self.step_tab(key.code == KeyCode::Right),
-            KeyCode::Char('[' | ']') => self.step_tab(key.code == KeyCode::Char(']')),
-            // a and f go to the left or right window, as from the table.
-            KeyCode::Char('a') => self.move_keys('h'),
-            KeyCode::Char('f') => self.move_keys('l'),
-            KeyCode::Char('i') | KeyCode::Enter if is_terminal => {
+            KeyCode::Enter if is_terminal => {
                 self.is_inserting = self.window_chat().is_some();
             }
             KeyCode::Char('j') | KeyCode::Down if is_terminal => return Outcome::ScrollChat(1),
             KeyCode::Char('k') | KeyCode::Up if is_terminal => return Outcome::ScrollChat(-1),
             KeyCode::Char('d') if is_terminal => return Outcome::ScrollChat(half),
             KeyCode::Char('u') if is_terminal => return Outcome::ScrollChat(-half),
-            KeyCode::Char('I') if self.shows_panels() => return self.show_origin(),
-            KeyCode::Char('?') if self.shows_panels() => self.is_help = true,
-            KeyCode::Char('w') => {
-                self.is_window_focused = false;
-                return Outcome::Workspaces;
-            }
             _ => {}
         }
         Outcome::Continue
+    }
+
+    /// What `action` does in a window with the keys in Normal, whatever its
+    /// tab; None for one a tab has its own way with. The diff and the PR
+    /// read their keys before the global ones are, so take those here too,
+    /// with no double.
+    fn act_in_window(&mut self, action: Action) -> Option<Outcome> {
+        match action {
+            Action::Leave => self.is_window_focused = false,
+            Action::NextTab => self.step_tab(true),
+            Action::PrevTab => self.step_tab(false),
+            // These go to the left or right window, as from the table.
+            Action::FocusLeft => self.move_keys('h'),
+            Action::FocusRight => self.move_keys('l'),
+            Action::Workspaces => {
+                self.is_window_focused = false;
+                return Some(Outcome::Workspaces);
+            }
+            Action::ToWindow => self.cycle_keys(),
+            Action::Zoom => self.toggle_zoom(Zoom::Windows),
+            Action::Palette => self.open_palette(),
+            Action::Double => {}
+            action if let Some(to) = window_move(action) => self.move_keys(to),
+            _ => return None,
+        }
+        Some(Outcome::Continue)
     }
 
     /// The wheel over the Usage column scrolls it, three lines at a time.
@@ -3781,43 +3882,33 @@ impl App {
         let Some(path) = self.pr_popup.as_ref().map(|p| p.path.clone()) else {
             return Outcome::Continue;
         };
-        if key.modifiers.contains(KeyModifiers::CONTROL) {
-            match key.code {
-                KeyCode::Char('c') => return Outcome::Quit,
-                KeyCode::Char('r') => self.read_pr(path),
-                KeyCode::Char('q' | 'Q') => self.cycle_keys(),
-                KeyCode::Char('f' | 'F') => self.toggle_zoom(Zoom::Windows),
-                KeyCode::Char('p' | 'P') => self.open_palette(),
-                _ => {}
+        let action = self.keymap.action(Context::Pr, &key);
+        match action {
+            Some(Action::Reload) => {
+                self.read_pr(path);
+                return Outcome::Continue;
             }
-            return Outcome::Continue;
+            Some(action) if let Some(outcome) = self.act_in_window(action) => return outcome,
+            _ => {}
         }
-        if let Some(to) = window_move(key) {
-            self.move_keys(to);
-            return Outcome::Continue;
+        if key.modifiers.contains(KeyModifiers::CONTROL) {
+            if key.code == KeyCode::Char('c') {
+                return Outcome::Quit;
+            }
+            // Any other Ctrl key does nothing, but for one of the PR's own.
+            if action.is_none() {
+                return Outcome::Continue;
+            }
         }
-        // The arrows, [ and ] step the window's tabs, as on every tab in Normal; h
+        // The arrows step the window's tabs, as on every tab in Normal; h
         // and l step the PR's own.
-        if matches!(
-            key.code,
-            KeyCode::Left | KeyCode::Right | KeyCode::Char('[' | ']')
-        ) {
-            self.step_tab(matches!(key.code, KeyCode::Right | KeyCode::Char(']')));
+        if matches!(key.code, KeyCode::Left | KeyCode::Right) {
+            self.step_tab(key.code == KeyCode::Right);
             return Outcome::Continue;
         }
         // Esc gives the keys back to the table; the PR stays in its tab.
-        if matches!(key.code, KeyCode::Esc | KeyCode::Char('q')) {
+        if key.code == KeyCode::Esc {
             self.is_window_focused = false;
-            return Outcome::Continue;
-        }
-        // w goes to the other workspaces, as on every tab in Normal.
-        if key.code == KeyCode::Char('w') {
-            self.is_window_focused = false;
-            return Outcome::Workspaces;
-        }
-        // a goes to the left window, as from the table; f sends here.
-        if key.code == KeyCode::Char('a') {
-            self.move_keys('h');
             return Outcome::Continue;
         }
         let pr = self.prs.get(&path).and_then(|r| r.pr.clone()?.ok()?);
@@ -3830,10 +3921,12 @@ impl App {
         let tabs = pr_view::tabs(&pr);
         let at = tabs.iter().position(|t| *t == popup.tab).unwrap_or(0);
         // Anything but a scroll moves off the item, so starts it at its top.
-        if !matches!(
-            key.code,
-            KeyCode::Char('d' | 'u' | 'f' | 'F' | 'O') | KeyCode::Enter
-        ) {
+        let is_on_item = matches!(key.code, KeyCode::Char('d' | 'u') | KeyCode::Enter)
+            || matches!(
+                action,
+                Some(Action::PrSend | Action::PrSendAll | Action::OpenPr)
+            );
+        if !is_on_item {
             popup.offset = 0;
         }
         let index = popup.tab.index();
@@ -3860,21 +3953,24 @@ impl App {
             KeyCode::Char('u') => popup.offset = popup.offset.saturating_sub(SCROLL.unsigned_abs()),
             KeyCode::Char('g') => popup.selected[index] = 0,
             KeyCode::Char('G') => step(popup, isize::MAX),
-            KeyCode::Char('z') if popup.tab == Tab::CodeRabbit => {
-                popup.nitpicks = !popup.nitpicks;
-                clamp(popup, &pr);
-            }
-            KeyCode::Char('O') => {
-                if let Some(url) = pr.url.clone() {
-                    return Outcome::OpenUrl(url);
-                }
-            }
             KeyCode::Enter if popup.tab == Tab::Checks => {
                 if let Some(url) = pr.checks.get(popup.selected()).and_then(|c| c.url.clone()) {
                     return Outcome::OpenUrl(url);
                 }
             }
-            KeyCode::Char('f') => {
+            _ => {}
+        }
+        match action {
+            Some(Action::Nitpicks) if popup.tab == Tab::CodeRabbit => {
+                popup.nitpicks = !popup.nitpicks;
+                clamp(popup, &pr);
+            }
+            Some(Action::OpenPr) => {
+                if let Some(url) = pr.url.clone() {
+                    return Outcome::OpenUrl(url);
+                }
+            }
+            Some(Action::PrSend) => {
                 let selected = popup.selected();
                 let (what, text) = match popup.tab {
                     Tab::Overview => return Outcome::Continue,
@@ -3908,7 +4004,7 @@ impl App {
                 };
                 return self.send_to_tree(&path, &what, text);
             }
-            KeyCode::Char('F') if popup.tab == Tab::CodeRabbit => {
+            Some(Action::PrSendAll) if popup.tab == Tab::CodeRabbit => {
                 let open = pr_view::actionable(&pr);
                 if open.is_empty() {
                     self.message = Some("CodeRabbit has nothing open to send".into());
@@ -3941,49 +4037,33 @@ impl App {
         let Some(path) = self.view.as_ref().map(|v| v.path.clone()) else {
             return Outcome::Continue;
         };
-        if key.modifiers.contains(KeyModifiers::CONTROL) {
-            match key.code {
-                KeyCode::Char('c') => return Outcome::Quit,
-                KeyCode::Char('r') => {
-                    self.diffs.remove(&path);
-                }
-                KeyCode::Char('q' | 'Q') => self.cycle_keys(),
-                KeyCode::Char('f' | 'F') => self.toggle_zoom(Zoom::Windows),
-                KeyCode::Char('p' | 'P') => self.open_palette(),
-                _ => {}
+        let action = self.keymap.action(Context::Diff, &key);
+        match action {
+            Some(Action::Reload) => {
+                self.diffs.remove(&path);
+                return Outcome::Continue;
             }
-            return Outcome::Continue;
+            Some(action) if let Some(outcome) = self.act_in_window(action) => return outcome,
+            _ => {}
         }
-        if let Some(to) = window_move(key) {
-            self.move_keys(to);
-            return Outcome::Continue;
+        if key.modifiers.contains(KeyModifiers::CONTROL) {
+            if key.code == KeyCode::Char('c') {
+                return Outcome::Quit;
+            }
+            // Any other Ctrl key does nothing, but for one of the diff's own.
+            if action.is_none() {
+                return Outcome::Continue;
+            }
         }
-        // The arrows, [ and ] step the window's tabs, as on every tab in Normal; h
+        // The arrows step the window's tabs, as on every tab in Normal; h
         // and l scroll the diff sideways.
-        if matches!(
-            key.code,
-            KeyCode::Left | KeyCode::Right | KeyCode::Char('[' | ']')
-        ) {
-            self.step_tab(matches!(key.code, KeyCode::Right | KeyCode::Char(']')));
+        if matches!(key.code, KeyCode::Left | KeyCode::Right) {
+            self.step_tab(key.code == KeyCode::Right);
             return Outcome::Continue;
         }
         // Esc gives the keys back to the table; the diff stays in its tab.
-        if matches!(key.code, KeyCode::Esc | KeyCode::Tab | KeyCode::Char('q')) {
+        if matches!(key.code, KeyCode::Esc | KeyCode::Tab) {
             self.is_window_focused = false;
-            return Outcome::Continue;
-        }
-        // w goes to the other workspaces, as on every tab in Normal.
-        if key.code == KeyCode::Char('w') {
-            self.is_window_focused = false;
-            return Outcome::Workspaces;
-        }
-        // a and f go to the left or right window, as from the table.
-        if key.code == KeyCode::Char('a') {
-            self.move_keys('h');
-            return Outcome::Continue;
-        }
-        if key.code == KeyCode::Char('f') {
-            self.move_keys('l');
             return Outcome::Continue;
         }
         let (len, starts) = match self.diffs.get(&path).map(|d| &d.layout) {
@@ -4007,12 +4087,12 @@ impl App {
             KeyCode::Char('u') => view.scroll = by(-page / 2),
             KeyCode::Home | KeyCode::Char('g') => view.scroll = 0,
             KeyCode::End | KeyCode::Char('G') => view.scroll = last,
-            KeyCode::Char('n') => {
+            _ if action == Some(Action::NextFile) => {
                 if let Some(&start) = starts.iter().find(|&&s| s > view.scroll) {
                     view.scroll = start;
                 }
             }
-            KeyCode::Char('p') => {
+            _ if action == Some(Action::PrevFile) => {
                 if let Some(&start) = starts.iter().rev().find(|&&s| s < view.scroll) {
                     view.scroll = start;
                 }
@@ -4614,7 +4694,10 @@ impl App {
             match agent {
                 None => format!("no agent in tree {name} to hand off from"),
                 Some(agent) if agent.pid.is_none() => {
-                    format!("{} is not running; R starts it again first", agent.name)
+                    match self.keymap.says(Action::Resume, "starts it again first") {
+                        Some(says) => format!("{} is not running; {says}", agent.name),
+                        None => format!("{} is not running", agent.name),
+                    }
                 }
                 Some(agent) => match Recipient::of(agent, &name) {
                     Some(from) if from.plugin.is_some() && from.job.is_some() => {
@@ -4623,8 +4706,10 @@ impl App {
                             .map_or(0, |since| since.as_secs());
                         let file = handoff::file(&path, now);
                         let text = handoff::request(&file);
+                        let stops = self.keymap.says(Action::HandOff, "again stops waiting");
+                        let stops = stops.map(|says| format!(", {says}")).unwrap_or_default();
                         self.message = Some(format!(
-                            "asking {} for a handoff; it opens here once written, H again stops waiting",
+                            "asking {} for a handoff; it opens here once written{stops}",
                             from.agent
                         ));
                         self.handing = Some(Handing {
@@ -5633,9 +5718,18 @@ impl App {
             // carries the address its code is drawn from.
             Reach::Code => {
                 let Some(share) = shared else {
-                    self.message = Some(format!(
-                        ":{port} is not shared; p shares it with your phone, P with the internet"
-                    ));
+                    let ways: Vec<String> = [
+                        self.keymap
+                            .says(Action::SharePort, "shares it with your phone"),
+                        self.keymap.says(Action::PublishPort, "with the internet"),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .collect();
+                    self.message = Some(match ways.as_slice() {
+                        [] => format!(":{port} is not shared"),
+                        ways => format!(":{port} is not shared; {}", ways.join(", ")),
+                    });
                     return Outcome::Continue;
                 };
                 let code = Code::new(&share.address).map(|code| (share.address, code));
@@ -5759,7 +5853,10 @@ impl App {
             0 => to,
             n => {
                 self.message = None;
-                self.message = Some(format!("{n} action(s) still running; U again once done"));
+                self.message = Some(match self.keymap.says(Action::Update, "again once done") {
+                    Some(says) => format!("{n} action(s) still running; {says}"),
+                    None => format!("{n} action(s) still running"),
+                });
                 Outcome::Continue
             }
         }
@@ -5877,7 +5974,8 @@ impl App {
             if is_ctrl && key.code == KeyCode::Char('c') {
                 return Outcome::Quit;
             }
-            let is_back = key.code == KeyCode::Esc || crate::chat::is_exit(key);
+            let is_back = key.code == KeyCode::Esc
+                || self.keymap.action(Context::Global, &key) == Some(Action::ToWindow);
             if is_back {
                 self.message = Some(format!(
                     "{} keeps starting; Enter on its tree opens its chat once it is up",
@@ -5889,69 +5987,68 @@ impl App {
             }
             return Outcome::Continue;
         }
-        if key.modifiers.contains(KeyModifiers::CONTROL) {
-            return match key.code {
-                KeyCode::Char('c') => Outcome::Quit,
-                // Ctrl+Q moves the keys on to the window under the table,
-                // or round the two of a double, once nothing else on screen
-                // waits on them.
-                KeyCode::Char('q' | 'Q') => {
-                    let is_free = self.reviews.is_empty()
-                        && self.pending.is_none()
-                        && self.shipping.is_none()
-                        && !self.is_help
-                        && !self.is_filtering;
-                    // Zoomed to the table there is no window to give the
-                    // keys to, as before treetop had windows.
-                    if is_free && self.zoom != Some(Zoom::Table) {
-                        self.cycle_keys();
-                    }
-                    Outcome::Continue
+        // Nothing else on screen waits on the keys, which the palette and
+        // the moves below need first. Unlike `is_free`, a window may hold
+        // them.
+        let is_unclaimed = self.reviews.is_empty()
+            && self.pending.is_none()
+            && self.shipping.is_none()
+            && !self.is_help
+            && !self.is_filtering;
+        match self.keymap.action(Context::Global, &key) {
+            // The command palette, once nothing else on screen waits on the
+            // keys, so no command lands in a dialog.
+            Some(Action::Palette) => {
+                if is_unclaimed {
+                    self.open_palette();
                 }
-                // Ctrl+P: the command palette, once nothing else on screen
-                // waits on the keys, so no command lands in a dialog.
-                KeyCode::Char('p' | 'P') => {
-                    let is_free = self.reviews.is_empty()
-                        && self.pending.is_none()
-                        && self.shipping.is_none()
-                        && !self.is_help
-                        && !self.is_filtering;
-                    if is_free {
-                        self.open_palette();
-                    }
-                    Outcome::Continue
-                }
-                // Ctrl+F: the table, or the window with the keys, zoomed.
-                KeyCode::Char('f' | 'F') => {
-                    let what = if self.is_window_focused {
-                        Zoom::Windows
-                    } else {
-                        Zoom::Table
-                    };
-                    self.toggle_zoom(what);
-                    Outcome::Continue
-                }
-                // Ctrl+\: two windows under the table, or one again.
-                // Without the terminal's extended keys it comes as Ctrl+4.
-                KeyCode::Char('\\' | '4') => {
-                    self.toggle_double();
-                    Outcome::Continue
-                }
-                _ => Outcome::Continue,
-            };
-        }
-        // Alt+H, J, K and L move the keys between the table and the
-        // windows, once nothing else on screen waits on them.
-        if let Some(to) = window_move(key) {
-            let is_free = self.reviews.is_empty()
-                && self.pending.is_none()
-                && self.shipping.is_none()
-                && !self.is_help
-                && !self.is_filtering;
-            if is_free {
-                self.move_keys(to);
+                return Outcome::Continue;
             }
-            return Outcome::Continue;
+            Some(action @ (Action::Zoom | Action::Double)) => return self.act(action),
+            // `to_window` moves the keys on to the window under the table,
+            // or round the two of a double, once nothing else on screen
+            // waits on them.
+            Some(Action::ToWindow) => {
+                // Zoomed to the table there is no window to give the keys
+                // to, as before treetop had windows.
+                if is_unclaimed && self.zoom != Some(Zoom::Table) {
+                    self.cycle_keys();
+                }
+                return Outcome::Continue;
+            }
+            // Alt+H, J, K and L move the keys between the table and the
+            // windows, once nothing else on screen waits on them.
+            Some(action) if let Some(to) = window_move(action) => {
+                if is_unclaimed {
+                    self.move_keys(to);
+                }
+                return Outcome::Continue;
+            }
+            _ => {}
+        }
+        if key.modifiers.contains(KeyModifiers::CONTROL) {
+            if key.code == KeyCode::Char('c') {
+                return Outcome::Quit;
+            }
+            // A key moved onto Ctrl goes on to what has the keys, as a
+            // plain one does; any other Ctrl key does nothing.
+            let contexts: &[Context] = if !self.is_window_focused {
+                if self.has_usage_keys() {
+                    &[Context::Usage]
+                } else {
+                    &[Context::Trees]
+                }
+            } else if self.shown_tab() == WindowTab::Issue {
+                &[Context::Linear, Context::Window]
+            } else {
+                &[Context::Window]
+            };
+            if !contexts
+                .iter()
+                .any(|context| self.keymap.action(*context, &key).is_some())
+            {
+                return Outcome::Continue;
+            }
         }
         if self.is_help {
             self.is_help = false;
@@ -6047,58 +6144,24 @@ impl App {
         if !self.is_quitting {
             self.message = None;
         }
-        if key.code == KeyCode::Char('w') {
-            return Outcome::Workspaces;
-        }
-        // The arrows do nothing on the table, so the hands stay on j and k;
-        // [ and ] step the window's tabs.
-        if matches!(key.code, KeyCode::Char('[' | ']')) {
-            self.step_tab(key.code == KeyCode::Char(']'));
-            return Outcome::Continue;
-        }
-        if key.code == KeyCode::Char('C') {
-            return Outcome::Scratches;
-        }
+        let action = self.keymap.action(Context::Trees, &key);
         // On a heading, Enter or `l` folds its group or opens it again; on
         // the main checkout's, it opens the chat of an agent working there
-        // instead, and `i` that chat ready to type to.
-        if matches!(key.code, KeyCode::Enter | KeyCode::Char('i' | 'l'))
+        // instead, and `insert` that chat ready to type to.
+        if matches!(key.code, KeyCode::Enter | KeyCode::Char('l'))
             && let Some(group) = self.current_heading()
         {
-            let chat = self.main_under_cursor().and_then(Self::chat_of);
-            match (key.code, chat) {
-                (KeyCode::Enter | KeyCode::Char('l'), Some(chat)) => return chat,
-                (_, Some(chat)) => return Self::typing_to(chat),
-                (KeyCode::Enter | KeyCode::Char('l'), None) => self.toggle_fold(&group),
-                _ => {}
+            match self.main_under_cursor().and_then(Self::chat_of) {
+                Some(chat) => return chat,
+                None => self.toggle_fold(&group),
             }
             return Outcome::Continue;
         }
         match key.code {
             KeyCode::Enter | KeyCode::Char('l') => return self.open_agent(),
-            // The tree itself, even where Enter would open its agent's chat.
-            KeyCode::Char('t') => {
-                if let Some(tree) = self.current() {
-                    return Outcome::Enter(tree.clone());
-                }
-            }
             // The panels layout has Plan between Trees and Issues.
             KeyCode::Tab if self.shows_panels() => return Outcome::Plan,
             KeyCode::Tab => self.is_issues = true,
-            KeyCode::Char(':') => {
-                let context = self.cursor_context();
-                self.open_ask(context);
-            }
-            // The chat Enter opens, ready to type to, as vim's i is.
-            KeyCode::Char('i') => {
-                let opened = self.open_agent();
-                return Self::typing_to(opened);
-            }
-            KeyCode::Char('I') => return self.show_origin(),
-            KeyCode::Char('m') => self.open_message(),
-            KeyCode::Char('q') => return self.quit(),
-            KeyCode::Char('U') => return self.restart(),
-            KeyCode::Char('?') => self.is_help = true,
             KeyCode::Esc if !self.filter.is_empty() => {
                 self.filter.clear();
                 self.selected = self.first_tree_row();
@@ -6106,17 +6169,85 @@ impl App {
             KeyCode::Esc => self.marked.clear(),
             KeyCode::Char('j') => self.move_by(1),
             KeyCode::Char('k') => self.move_by(-1),
-            // a, s, d and f move the keys as Alt+H, J, K and L do, on the
-            // left hand: the left window, down to the window, up to the
-            // table, the right window.
-            KeyCode::Char('a') => self.move_keys('h'),
-            KeyCode::Char('s') => self.move_keys('j'),
-            KeyCode::Char('d') => self.move_keys('k'),
-            KeyCode::Char('f') => self.move_keys('l'),
             KeyCode::Home | KeyCode::Char('g') => self.move_by(isize::MIN),
             KeyCode::End | KeyCode::Char('G') => self.move_by(isize::MAX),
-            KeyCode::Char('/') => self.is_filtering = true,
-            KeyCode::Char(' ') => {
+            _ => {
+                if let Some(action) = action {
+                    return self.act(action);
+                }
+            }
+        }
+        Outcome::Continue
+    }
+
+    /// A palette command's `action`, as its key on the table does, with
+    /// the cursors held as a key holds them.
+    fn run_action(&mut self, action: Action) -> Outcome {
+        self.hold_cursors();
+        if !self.is_quitting {
+            self.message = None;
+        }
+        let outcome = self.act(action);
+        self.hold_cursors();
+        outcome
+    }
+
+    /// Does `action` as the table does, on the tree under the cursor or
+    /// the marked ones; nothing for one read elsewhere.
+    fn act(&mut self, action: Action) -> Outcome {
+        match action {
+            // The table, or the window with the keys, zoomed.
+            Action::Zoom => {
+                let what = if self.is_window_focused {
+                    Zoom::Windows
+                } else {
+                    Zoom::Table
+                };
+                self.toggle_zoom(what);
+            }
+            // Two windows under the table, or one again.
+            Action::Double => self.toggle_double(),
+            Action::Workspaces => return Outcome::Workspaces,
+            // The arrows do nothing on the table, so the hands stay on j and
+            // k; these step the window's tabs.
+            Action::NextTab => self.step_tab(true),
+            Action::PrevTab => self.step_tab(false),
+            Action::Scratches => return Outcome::Scratches,
+            // The tree itself, even where Enter would open its agent's chat.
+            Action::GoToTree => {
+                if let Some(tree) = self.current() {
+                    return Outcome::Enter(tree.clone());
+                }
+            }
+            Action::Ask => {
+                let context = self.cursor_context();
+                self.open_ask(context);
+            }
+            // The chat Enter opens, ready to type to, as vim's i is; on the
+            // main checkout's heading, that of an agent working there.
+            Action::Insert if self.current_heading().is_some() => {
+                if let Some(chat) = self.main_under_cursor().and_then(Self::chat_of) {
+                    return Self::typing_to(chat);
+                }
+            }
+            Action::Insert => {
+                let opened = self.open_agent();
+                return Self::typing_to(opened);
+            }
+            Action::Issue => return self.show_origin(),
+            Action::Message => self.open_message(),
+            Action::Quit => return self.quit(),
+            Action::Update => return self.restart(),
+            Action::Help => self.is_help = true,
+            // These move the keys as Alt+H, J, K and L do, on the left hand:
+            // the left window, down to the window, up to the table, the
+            // right window.
+            Action::FocusLeft => self.move_keys('h'),
+            Action::FocusDown => self.move_keys('j'),
+            Action::FocusUp => self.move_keys('k'),
+            Action::FocusRight => self.move_keys('l'),
+            Action::Filter => self.is_filtering = true,
+            Action::Mark => {
                 if let Some(path) = self.current().map(|t| t.path.clone()) {
                     if !self.marked.remove(&path) {
                         self.marked.insert(path);
@@ -6124,42 +6255,42 @@ impl App {
                     self.move_by(1);
                 }
             }
-            KeyCode::Char('o') => return self.choose_port(Reach::Browser),
-            KeyCode::Char('p') => return self.choose_port(Reach::Phone),
-            KeyCode::Char('P') => return self.choose_port(Reach::Public),
-            KeyCode::Char('Q') => return self.choose_port(Reach::Code),
-            KeyCode::Char('O') => return self.open_pr(),
-            KeyCode::Char('F') => return self.read_failure(),
-            KeyCode::Char('M') if self.shows_panels() => return self.ask_to_merge(),
-            KeyCode::Char('R') => return self.resume(),
-            KeyCode::Char('H') => return self.hand_off(),
-            KeyCode::Char('S') => return self.ship(),
-            KeyCode::Char('z') => return self.toggle_shelf(Shelf::Parked),
-            KeyCode::Char('x') => return self.toggle_shelf(Shelf::Backburner),
-            KeyCode::Char('X') => {
+            Action::OpenPort => return self.choose_port(Reach::Browser),
+            Action::SharePort => return self.choose_port(Reach::Phone),
+            Action::PublishPort => return self.choose_port(Reach::Public),
+            Action::ShareCode => return self.choose_port(Reach::Code),
+            Action::OpenPr => return self.open_pr(),
+            Action::SendFailure => return self.read_failure(),
+            Action::Merge if self.shows_panels() => return self.ask_to_merge(),
+            Action::Resume => return self.resume(),
+            Action::HandOff => return self.hand_off(),
+            Action::Ship => return self.ship(),
+            Action::Park => return self.toggle_shelf(Shelf::Parked),
+            Action::Backburner => return self.toggle_shelf(Shelf::Backburner),
+            Action::FoldBackburner => {
                 self.toggle_fold(&Group::Backburner);
                 let last = self.rows().len().saturating_sub(1);
                 self.selected = self.selected.min(last);
             }
-            KeyCode::Char('Z') => {
+            Action::FoldParked => {
                 self.toggle_parked();
                 let last = self.rows().len().saturating_sub(1);
                 self.selected = self.selected.min(last);
             }
             // The assistant's chat, where it answers.
-            KeyCode::Char('A') => return self.converse(String::new()),
-            KeyCode::Char('n') => self.open_start(),
-            KeyCode::Char('N') => self.open_dispatch(),
-            KeyCode::Char('D') => {
+            Action::Assistant => return self.converse(String::new()),
+            Action::NewAgent => self.open_start(),
+            Action::NewTree => self.open_dispatch(),
+            Action::Diff => {
                 self.open_diff();
                 self.show_tab(WindowTab::Diff);
             }
-            KeyCode::Char('v') => {
+            Action::Pr => {
                 self.open_pr_view();
                 self.show_tab(WindowTab::Pr);
             }
-            KeyCode::Char('b') => self.open_rename(),
-            KeyCode::Char('r') => {
+            Action::Rename => self.open_rename(),
+            Action::Return => {
                 // Destroy is asked inside the return dialog, so it takes
                 // every tree a destroy could, available ones too.
                 let trees = self.targets(Kind::Destroy);
@@ -6199,6 +6330,7 @@ pub(crate) mod tests {
     use std::time::SystemTime;
 
     use super::*;
+    use crate::keys::tests::keymap_ok;
     use crate::pool::parse;
     use crate::ship::Ship;
     use ratatui::crossterm::event::KeyEvent;
@@ -6232,6 +6364,57 @@ pub(crate) mod tests {
             Some(name),
             "tree {name} is listed"
         );
+    }
+
+    #[test]
+    fn a_rebound_key_parks_the_tree_and_the_one_it_replaced_does_nothing() {
+        let mut app = app();
+        app.keymap = keymap_ok("park = \"Z\"");
+        assert_eq!(press(&mut app, KeyCode::Char('z')), Outcome::Continue);
+        let Outcome::Record { record, .. } = press(&mut app, KeyCode::Char('Z')) else {
+            panic!("Z records the park");
+        };
+        assert!(record.parked);
+        // Z was fold_parked's, so the message names no key for it.
+        assert_eq!(app.message.as_deref(), Some("parked tree 4"));
+    }
+
+    #[test]
+    fn the_palette_shows_a_rebound_key_and_runs_its_action() {
+        let mut app = app();
+        app.keymap = keymap_ok("park = \"Z\"");
+        ctrl(&mut app, 'p');
+        type_into_palette(&mut app, "park tree");
+        let first = app.commands().into_iter().next().unwrap();
+        assert_eq!(
+            (first.label.as_str(), first.key.as_str()),
+            ("Park tree 4", "Z")
+        );
+        let Outcome::Record { record, .. } = press(&mut app, KeyCode::Enter) else {
+            panic!("Enter parks it as Z does");
+        };
+        assert!(record.parked);
+        // An action on no key is still in the palette, with none shown.
+        ctrl(&mut app, 'p');
+        type_into_palette(&mut app, "fold parked");
+        let first = app.commands().into_iter().next().unwrap();
+        assert_eq!(
+            (first.label.as_str(), first.key.as_str()),
+            ("Fold Parked, or open it", "")
+        );
+    }
+
+    #[test]
+    fn a_rebound_tree_key_acts_on_no_tree_from_linear() {
+        let mut app = crate::marks::tests::in_panels();
+        app.keymap = keymap_ok("rename = \"y\"");
+        app.reselect(Some(app.trees[0].path.clone()));
+        app.panel = Panel::Linear;
+        assert_eq!(press(&mut app, KeyCode::Char('y')), Outcome::Continue);
+        assert!(app.prompt.is_none(), "no rename from [3]");
+        app.panel = Panel::Trees;
+        press(&mut app, KeyCode::Char('y'));
+        assert!(app.prompt.is_some(), "y renames from [2]");
     }
 
     /// Presses `code` as a terminal sends it: a capital comes with Shift.
@@ -6388,6 +6571,17 @@ pub(crate) mod tests {
             "{text}"
         );
         assert!(text.contains("create nothing yet"), "{text}");
+    }
+
+    #[test]
+    fn a_rebound_draft_key_asks_for_a_draft_and_the_one_it_replaced_does_not() {
+        let mut app = on_plan();
+        app.keymap = keymap_ok("plan_draft = \"d\"");
+        assert_eq!(press(&mut app, KeyCode::Char('D')), Outcome::Continue);
+        let Outcome::Send { text, .. } = press(&mut app, KeyCode::Char('d')) else {
+            panic!("d sends");
+        };
+        assert!(text.contains("/spec"), "{text}");
     }
 
     fn planned(
@@ -9641,6 +9835,19 @@ pub(crate) mod tests {
             press(&mut app, KeyCode::Char('['));
             assert_eq!(app.shown_tab(), before, "{panel:?}");
         }
+    }
+
+    #[test]
+    fn a_rebound_tab_key_steps_the_windows_tabs_from_the_window() {
+        let mut app = crate::marks::tests::in_panels();
+        app.keymap = keymap_ok("next_tab = \"L\"");
+        app.reselect(Some(app.trees[0].path.clone()));
+        app.is_window_focused = true;
+        let before = app.shown_tab();
+        press(&mut app, KeyCode::Char(']'));
+        assert_eq!(app.shown_tab(), before, "] is no longer next_tab's");
+        press(&mut app, KeyCode::Char('L'));
+        assert_ne!(app.shown_tab(), before);
     }
 
     #[test]

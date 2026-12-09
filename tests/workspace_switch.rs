@@ -1294,3 +1294,69 @@ fn the_palettes_rename_is_of_the_tree_it_names_from_any_panel() {
     drop(screen);
     let _ = fs::remove_dir_all(&root);
 }
+
+/// ANB-133: `to_window` rebound in `[keys]` is the key that leaves Insert,
+/// the bar says so, and the Ctrl+Q it took from treetop stays in the chat as
+/// any other key does, as does a window key such as a rebound `next_tab`.
+#[test]
+fn a_rebound_to_window_leaves_insert_and_ctrl_q_stays_in_the_chat() {
+    let Workspaces {
+        root, mut screen, ..
+    } = two_workspaces(
+        "rebound-insert",
+        "[keys]\nto_window = \"f18\"\nnext_tab = \"L\"\n",
+    );
+    let here = root.join("here").canonicalize().unwrap();
+    let records = root.join("state/treetop/scratch");
+    fs::create_dir_all(&records).unwrap();
+    fs::write(
+        records.join("1.json"),
+        serde_json::json!({"job": "j1", "name": "plan 1", "created": 9, "checkout": here})
+            .to_string(),
+    )
+    .unwrap();
+    write_script(
+        &root.join("bin/claude"),
+        "[ \"$1\" = attach ] || exit 1\necho \"chat $2 is open\"\n\
+         while read -r line; do echo \"$2 heard $line\"; done\n",
+    );
+    let bar_is =
+        |mode: &'static str| move |text: &str| text.lines().last().unwrap_or("").starts_with(mode);
+    screen.wait_for("the panels", |text| text.contains("[2] Trees"));
+    screen.press("\t");
+    screen.wait_for("the planning chats", |text| text.contains("plan 1"));
+    screen.press("\r");
+    screen.wait_for("the chat in [1]", |text| text.contains("chat j1 is open"));
+    screen.press("i");
+    screen.wait_for("Insert, naming F18", bar_is(" INSERT   F18 normal"));
+    // Ctrl+Q is the chat's now, as a key treetop does not take: it leaves
+    // the chat in Insert, and goes on to its terminal, which takes it as
+    // flow control rather than a character.
+    screen.press("aL\x11b\r");
+    screen.wait_for("still Insert, the line heard", |text| {
+        text.contains("j1 heard aLb") && bar_is(" INSERT ")(text)
+    });
+    // F18, as xterm sends it, Shift+F6, drops to Normal.
+    screen.press("\x1b[17;2~");
+    screen.wait_for("Normal", bar_is(" NORMAL "));
+    drop(screen);
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// ANB-134: the Issues screen follows `[keys]` as the rest of treetop does,
+/// so its bar names a rebound `pick_up`.
+#[test]
+fn the_issues_screen_follows_a_rebound_key() {
+    let Workspaces {
+        root, mut screen, ..
+    } = two_workspaces("rebound-issues", "[keys]\npick_up = \"P\"\n");
+    let bar_has =
+        |what: &'static str| move |text: &str| text.lines().last().unwrap_or("").contains(what);
+    screen.wait_for("the panels", |text| text.contains("[2] Trees"));
+    screen.press("\t");
+    screen.wait_for("Plan", bar_has("new chat"));
+    screen.press("\t");
+    screen.wait_for("Issues, naming P", bar_has("P pick up"));
+    drop(screen);
+    let _ = fs::remove_dir_all(&root);
+}
