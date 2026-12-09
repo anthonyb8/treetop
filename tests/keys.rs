@@ -22,6 +22,11 @@ fn treetop(config_home: &Path, arg: Option<&str>) -> Output {
         .args(arg)
         .current_dir(std::env::temp_dir())
         .env("XDG_CONFIG_HOME", config_home)
+        // Its own home and cache, so no workspace this machine used last
+        // is opened: as on CI, it runs in no repository.
+        .env("HOME", config_home)
+        .env("XDG_CACHE_HOME", config_home.join("cache"))
+        .env("XDG_STATE_HOME", config_home.join("state"))
         .env("GIT_CEILING_DIRECTORIES", std::env::temp_dir());
     command.output().unwrap()
 }

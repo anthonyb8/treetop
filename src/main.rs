@@ -1609,15 +1609,20 @@ fn main() -> Result<()> {
     }
     // `treetop issues` opens the screen on the Issues screen.
     let is_issues = args == ["issues"];
-    let checkout = checkout_for(&start, args.is_empty() || is_issues)?;
+    let is_screen = args.is_empty() || is_issues;
+    // A bad `[keys]` stops treetop here, where it can be read, rather than
+    // behind the screen, and before the workspace is looked for, so it is
+    // said wherever treetop is run.
+    let keymap = if is_screen {
+        keys::Keymap::load().map_err(anyhow::Error::msg)?
+    } else {
+        keys::Keymap::default()
+    };
+    let checkout = checkout_for(&start, is_screen)?;
     std::env::set_current_dir(&checkout)?;
-    if !args.is_empty() && !is_issues {
+    if !is_screen {
         return cli::run(&args, &checkout, &start);
     }
-
-    // A bad `[keys]` stops treetop here, where it can be read, rather than
-    // behind the screen.
-    let keymap = keys::Keymap::load().map_err(anyhow::Error::msg)?;
 
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
