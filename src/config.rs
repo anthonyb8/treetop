@@ -102,19 +102,24 @@
 //! ```
 //!
 //! `[keys]` moves actions onto keys of your own, each named as `treetop
-//! keys` lists them, on one key or a list of them; an action named here is
-//! on only the keys it gives, and the rest keep treetop's. A key is a
-//! character, `Z` being Shift+z, or `space`, `enter`, `tab`, `esc`, an
-//! arrow, `home`, `end`, `pageup`, `pagedown`, `backspace` or `f1` to
-//! `f24`, with `ctrl+`, `alt+` or `shift+` before it. treetop refuses to
-//! start on an action it has no such name for, a key it cannot read, a key
-//! another action has where both are read, or a fixed key: movement, the
-//! numbers, Ctrl+C, and Enter, Tab and Esc (see `keys`):
+//! keys` lists them, on one key or a list of them, or none with `[]`; an
+//! action named here is on only the keys it gives. A key is a character,
+//! `Z` being Shift+z, or `space`, `enter`, `tab`, `esc`, an arrow, `home`,
+//! `end`, `pageup`, `pagedown`, `backspace` or `f1` to `f24`, with
+//! `ctrl+`, `alt+` or `shift+` before it. A key given here is taken from
+//! treetop's own action on it where the two are read together, so
+//! `park = "Z"` leaves `fold_parked` on no key.
+//! treetop refuses to start on an action it has no such name for, a key it
+//! cannot read, one key in two entries where both are read, a typed key
+//! without Ctrl or Alt for an action read on every screen, a fixed key, or
+//! `to_window` on no key. The fixed keys are movement, the numbers,
+//! Ctrl+C, Enter, Tab and Esc, and a few each screen scrolls or goes back
+//! with (see `keys`):
 //!
 //! ```toml
 //! [keys]
 //! park = "Z"
-//! fold_parked = "z"
+//! issue_new = "N"
 //! next_tab = ["]", "ctrl+n"]
 //! ```
 

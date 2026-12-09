@@ -571,6 +571,18 @@ impl Keymap {
                 ));
             }
             for key in keys {
+                // A global key is read in a chat in Insert too, so one a
+                // person types, a letter or Shift and a letter, would never
+                // reach the agent again.
+                let is_typed = matches!(key.code, KeyCode::Char(_))
+                    && !key
+                        .modifiers
+                        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+                if action.contexts() == [Context::Global] && is_typed {
+                    return Err(entry(format!(
+                        "{key} is typed into a chat; a key on every screen needs ctrl or alt, or an f key"
+                    )));
+                }
                 for &context in action.contexts() {
                     // A global key is read on every screen, so it is
                     // fixed wherever any key is.
@@ -930,10 +942,8 @@ pub(crate) mod tests {
         assert_eq!(keymap.keys(Action::FocusDown), [], "s was the table's");
         assert_eq!(keymap.keys(Action::IssueStatus), [key("s")], "not on trees");
         // A global key is read everywhere, so it is taken on every screen.
-        let keymap = keymap_ok("zoom = \"z\"");
-        assert_eq!(keymap.keys(Action::Park), []);
-        assert_eq!(keymap.keys(Action::IssueFold), []);
-        assert_eq!(keymap.keys(Action::Nitpicks), []);
+        let keymap = keymap_ok("zoom = \"ctrl+r\"");
+        assert_eq!(keymap.keys(Action::Reload), []);
     }
 
     #[test]
@@ -1005,14 +1015,18 @@ pub(crate) mod tests {
                 "keys.park: ctrl+q is already to_window everywhere",
             ),
             (
-                "to_window = \"d\"",
-                "keys.to_window: d is a fixed half-page key on window",
+                "to_window = \"left\"",
+                "keys.to_window: left is a fixed movement key on window",
             ),
             (
                 "park = \"ctrl+c\"",
                 "keys.park: ctrl+c is a fixed quit key on trees",
             ),
             ("to_window = []", "keys.to_window: it needs a key"),
+            (
+                "zoom = \"Z\"",
+                "keys.zoom: Z is typed into a chat; a key on every screen needs ctrl or alt",
+            ),
         ] {
             let err = keymap(toml).unwrap_err();
             assert!(err.starts_with(why), "{toml}: {err}");
