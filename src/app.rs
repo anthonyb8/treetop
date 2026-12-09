@@ -2331,7 +2331,7 @@ impl App {
     /// tree's chat tab has it: `insert` or Enter types to it, j, k, d and u
     /// scroll it, and Esc, `leave` or `to_window` gives the keys back to the
     /// panels. None for what the screen's own keys take: the panels'
-    /// numbers, `e`, `w` and Tab.
+    /// numbers, `e`, `workspaces` and Tab.
     fn handle_plan_window_key(&mut self, key: KeyEvent) -> Option<Outcome> {
         let half = isize::try_from(self.window_rows / 2).map_or(1, |h| h.max(1));
         match self.keymap.action(Context::Window, &key) {
@@ -2343,6 +2343,7 @@ impl App {
                 self.insert_in_window();
                 return Some(Outcome::Continue);
             }
+            Some(Action::Workspaces) => return None,
             _ => {}
         }
         match key.code {
@@ -2352,7 +2353,7 @@ impl App {
             KeyCode::Char('k') | KeyCode::Up => return Some(Outcome::ScrollChat(-1)),
             KeyCode::Char('d') => return Some(Outcome::ScrollChat(half)),
             KeyCode::Char('u') => return Some(Outcome::ScrollChat(-half)),
-            KeyCode::Char('2'..='4' | 'e' | 'w') | KeyCode::Tab => return None,
+            KeyCode::Char('2'..='4' | 'e') | KeyCode::Tab => return None,
             _ => {}
         }
         Some(Outcome::Continue)
@@ -2624,13 +2625,13 @@ impl App {
             .count()
     }
 
-    /// The Plan screen's keys: j and k move among its planning chats, `n`
-    /// starts one for this workspace, Enter or `i` opens the one under the
-    /// cursor in the window, `D` asks it to draft its plan as issues and
-    /// `S` to create them in Linear, as `/spec` does, `e` lists what needs
-    /// you, `w` the workspaces, and Tab goes on to Issues. Every other key,
-    /// the Trees screen's and Ctrl's among them, does nothing here, so none
-    /// acts on a tree.
+    /// The Plan screen's keys: j and k move among its planning chats,
+    /// `plan_new` starts one for this workspace, Enter or `insert` opens the
+    /// one under the cursor in the window, `plan_draft` asks it to draft its
+    /// plan as issues and `plan_create` to create them in Linear, as `/spec`
+    /// does, `workspaces` lists the workspaces, and Tab goes on to Issues.
+    /// Every other key, the Trees screen's among them, does nothing here, so
+    /// none acts on a tree.
     fn handle_plan_key(&mut self, key: KeyEvent) -> Outcome {
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
             return self.quit();
@@ -2639,7 +2640,12 @@ impl App {
             self.is_help = false;
             return Outcome::Continue;
         }
-        if is_plain(key) && key.code == KeyCode::Char('?') {
+        // Plan is read before the global keys, which do nothing here.
+        let action = self
+            .keymap
+            .action(Context::Plan, &key)
+            .filter(|action| action.contexts().contains(&Context::Plan));
+        if action == Some(Action::Help) {
             self.is_help = true;
             return Outcome::Continue;
         }
@@ -2647,9 +2653,6 @@ impl App {
             && let Some(outcome) = self.handle_plan_window_key(key)
         {
             return outcome;
-        }
-        if !is_plain(key) {
-            return Outcome::Continue;
         }
         // A planning chat on its way holds the keys until it opens; Esc
         // leaves it starting, to open from the list.
@@ -2661,6 +2664,67 @@ impl App {
         }
         let last = self.plan_chats.len().saturating_sub(1);
         let chat = self.plan_chats.get(self.plan_at.min(last)).cloned();
+        // A Plan action is on no fixed key, so it is read first, Ctrl and
+        // Alt keys among them.
+        if let Some(action) = action {
+            match action {
+                Action::PickUp => return self.pick_planned(),
+                Action::PlanNew => return Outcome::NewPlan,
+                Action::Workspaces => {
+                    self.leave_plan_window();
+                    return Outcome::Workspaces;
+                }
+                Action::Insert => {
+                    if let Some(chat) = chat {
+                        return Self::typing_to(Outcome::Chat {
+                            command: chat.attach(),
+                            agent: chat.name,
+                            tree: SCRATCH.into(),
+                        });
+                    }
+                }
+                Action::PlanDraft | Action::PlanCreate => {
+                    let Some(chat) = chat else {
+                        self.message =
+                            Some(match self.keymap.says(Action::PlanNew, "starts one") {
+                                Some(says) => format!("no planning chat yet: {says}"),
+                                None => "no planning chat yet".to_string(),
+                            });
+                        return Outcome::Continue;
+                    };
+                    let is_draft = action == Action::PlanDraft;
+                    let at = self.checkout.display().to_string();
+                    let text = if is_draft {
+                        format!(
+                            "Draft what we planned as Linear issues with /spec, from keel's templates, for the repository at {at}; run keel from there. Show me the draft and create nothing yet."
+                        )
+                    } else {
+                        format!(
+                            "If you have shown me a draft, yes: create those issues in Linear as drafted, running keel from {at}. If you have not, show me the draft first and create nothing."
+                        )
+                    };
+                    let to = crate::dispatch::Recipient::of_job(
+                        &chat.name,
+                        SCRATCH.into(),
+                        &chat.job,
+                        true,
+                    );
+                    let asked = if is_draft {
+                        crate::scratch::PlanAsk::Draft
+                    } else {
+                        crate::scratch::PlanAsk::Create
+                    };
+                    self.plan_asks.push((chat.name, asked));
+                    return Outcome::Send { to: vec![to], text };
+                }
+                Action::Quit => return self.quit(),
+                _ => {}
+            }
+            return Outcome::Continue;
+        }
+        if !is_plain(key) {
+            return Outcome::Continue;
+        }
         match key.code {
             KeyCode::Tab => {
                 self.leave_plan_window();
@@ -2689,52 +2753,15 @@ impl App {
                     }
                 }
             }
-            KeyCode::Char('p') => return self.pick_planned(),
-            KeyCode::Char('n') => return Outcome::NewPlan,
-            KeyCode::Char('w') => {
-                self.leave_plan_window();
-                return Outcome::Workspaces;
-            }
-            KeyCode::Enter | KeyCode::Char('i' | 'l' | '1') => {
+            KeyCode::Enter | KeyCode::Char('l' | '1') => {
                 if let Some(chat) = chat {
-                    let opened = Outcome::Chat {
+                    return Outcome::Chat {
                         command: chat.attach(),
                         agent: chat.name,
                         tree: SCRATCH.into(),
                     };
-                    return if key.code == KeyCode::Char('i') {
-                        Self::typing_to(opened)
-                    } else {
-                        opened
-                    };
                 }
             }
-            KeyCode::Char(c @ ('D' | 'S')) => {
-                let Some(chat) = chat else {
-                    self.message = Some("no planning chat yet: n starts one".into());
-                    return Outcome::Continue;
-                };
-                let at = self.checkout.display().to_string();
-                let text = if c == 'D' {
-                    format!(
-                        "Draft what we planned as Linear issues with /spec, from keel's templates, for the repository at {at}; run keel from there. Show me the draft and create nothing yet."
-                    )
-                } else {
-                    format!(
-                        "If you have shown me a draft, yes: create those issues in Linear as drafted, running keel from {at}. If you have not, show me the draft first and create nothing."
-                    )
-                };
-                let to =
-                    crate::dispatch::Recipient::of_job(&chat.name, SCRATCH.into(), &chat.job, true);
-                let asked = if c == 'D' {
-                    crate::scratch::PlanAsk::Draft
-                } else {
-                    crate::scratch::PlanAsk::Create
-                };
-                self.plan_asks.push((chat.name, asked));
-                return Outcome::Send { to: vec![to], text };
-            }
-            KeyCode::Char('q') => return self.quit(),
             _ => {}
         }
         Outcome::Continue
@@ -6544,6 +6571,17 @@ pub(crate) mod tests {
             "{text}"
         );
         assert!(text.contains("create nothing yet"), "{text}");
+    }
+
+    #[test]
+    fn a_rebound_draft_key_asks_for_a_draft_and_the_one_it_replaced_does_not() {
+        let mut app = on_plan();
+        app.keymap = keymap_ok("plan_draft = \"d\"");
+        assert_eq!(press(&mut app, KeyCode::Char('D')), Outcome::Continue);
+        let Outcome::Send { text, .. } = press(&mut app, KeyCode::Char('d')) else {
+            panic!("d sends");
+        };
+        assert!(text.contains("/spec"), "{text}");
     }
 
     fn planned(

@@ -20,6 +20,8 @@ use crate::Palette;
 use crate::compose::Compose;
 use crate::form::{FIELDS, Field, Form};
 use crate::host::{Host, Work};
+use crate::keys::Hint::{self, Bound, Fixed};
+use crate::keys::{Command, Keys};
 use crate::markdown::{self, Piece};
 use crate::panel::{self, ROWS};
 use crate::picker::{Kind, Picker};
@@ -29,87 +31,87 @@ use crate::targets::Target;
 use crate::views::Group;
 
 /// The bar's keys, most used first; `?` lists them all.
-const KEYS: [(&str, &str); 6] = [
-    ("Enter", "read"),
-    ("p", "pick up"),
-    ("z", "fold"),
-    ("/", "search"),
-    ("Tab", "trees"),
-    ("?", "help"),
+const KEYS: [(Hint, &str); 6] = [
+    (Fixed("Enter"), "read"),
+    (Bound(Command::PickUp), "pick up"),
+    (Bound(Command::Fold), "fold"),
+    (Bound(Command::Filter), "search"),
+    (Fixed("Tab"), "trees"),
+    (Bound(Command::Help), "help"),
 ];
 
 /// The bar's keys on the list while issues are marked.
-const MARKED_KEYS: [(&str, &str); 6] = [
-    ("s", "status"),
-    ("a", "assignee"),
-    ("P", "project"),
-    ("Esc", "unmark"),
-    ("x", "mark"),
-    ("X", "all"),
+const MARKED_KEYS: [(Hint, &str); 6] = [
+    (Bound(Command::Status), "status"),
+    (Bound(Command::Assignee), "assignee"),
+    (Bound(Command::Project), "project"),
+    (Fixed("Esc"), "unmark"),
+    (Bound(Command::Mark), "mark"),
+    (Bound(Command::MarkAll), "all"),
 ];
 
 /// The bar's keys on the panels, with [2] the list's.
-const PANEL_LIST_KEYS: [(&str, &str); 11] = [
-    ("j/k", "move"),
-    ("Enter", "read it"),
-    ("p", "pick up"),
-    ("f", "filters"),
-    ("/", "search"),
-    ("s", "status"),
-    ("x", "mark"),
-    ("1", "issue"),
-    ("3", "project"),
-    ("Tab", "Trees"),
-    ("?", "help"),
+const PANEL_LIST_KEYS: [(Hint, &str); 11] = [
+    (Fixed("j/k"), "move"),
+    (Fixed("Enter"), "read it"),
+    (Bound(Command::PickUp), "pick up"),
+    (Bound(Command::Filters), "filters"),
+    (Bound(Command::Filter), "search"),
+    (Bound(Command::Status), "status"),
+    (Bound(Command::Mark), "mark"),
+    (Fixed("1"), "issue"),
+    (Fixed("3"), "project"),
+    (Fixed("Tab"), "Trees"),
+    (Bound(Command::Help), "help"),
 ];
 
 /// The bar's keys on the panels, with [3] the project's.
-const PANEL_PROJECT_KEYS: [(&str, &str); 8] = [
-    ("j/k", "move"),
-    ("Enter", "show it"),
-    ("p", "pick up"),
-    ("1", "issue"),
-    ("2", "list"),
-    ("Esc", "back"),
-    ("Tab", "Trees"),
-    ("?", "help"),
+const PANEL_PROJECT_KEYS: [(Hint, &str); 8] = [
+    (Fixed("j/k"), "move"),
+    (Fixed("Enter"), "show it"),
+    (Bound(Command::PickUp), "pick up"),
+    (Fixed("1"), "issue"),
+    (Fixed("2"), "list"),
+    (Fixed("Esc"), "back"),
+    (Fixed("Tab"), "Trees"),
+    (Bound(Command::Help), "help"),
 ];
 
 /// The bar's keys on the panels, with [1] the issue's.
-const PANEL_ISSUE_KEYS: [(&str, &str); 10] = [
-    ("j/k", "scroll"),
-    ("Tab", "links"),
-    ("p", "pick up"),
-    ("c", "comment"),
-    ("e", "edit"),
-    ("o", "browser"),
-    ("Esc", "back"),
-    ("2", "list"),
-    ("3", "project"),
-    ("?", "help"),
+const PANEL_ISSUE_KEYS: [(Hint, &str); 10] = [
+    (Fixed("j/k"), "scroll"),
+    (Fixed("Tab"), "links"),
+    (Bound(Command::PickUp), "pick up"),
+    (Bound(Command::Comment), "comment"),
+    (Bound(Command::Edit), "edit"),
+    (Bound(Command::Browser), "browser"),
+    (Fixed("Esc"), "back"),
+    (Fixed("2"), "list"),
+    (Fixed("3"), "project"),
+    (Bound(Command::Help), "help"),
 ];
 
 /// The bar's keys inside an open issue.
-const ISSUE_KEYS: [(&str, &str); 5] = [
-    ("Esc", "back"),
-    ("Tab", "links"),
-    ("p", "pick up"),
-    ("o", "open"),
-    ("?", "help"),
+const ISSUE_KEYS: [(Hint, &str); 5] = [
+    (Fixed("Esc"), "back"),
+    (Fixed("Tab"), "links"),
+    (Bound(Command::PickUp), "pick up"),
+    (Bound(Command::Browser), "open"),
+    (Bound(Command::Help), "help"),
 ];
 
 /// The bar's keys over an image on the whole screen.
-const VIEWER_KEYS: [(&str, &str); 3] = [
-    ("Esc", "back"),
-    ("← →", "other images"),
-    ("o", "open it in the browser"),
+const VIEWER_KEYS: [(Hint, &str); 3] = [
+    (Fixed("Esc"), "back"),
+    (Fixed("← →"), "other images"),
+    (Bound(Command::Browser), "open it in the browser"),
 ];
 
 /// The bar's keys in the comment box.
-const COMPOSE_KEYS: [(&str, &str); 3] = [
-    ("Enter", "send"),
-    ("Alt+Enter", "new line"),
-    ("Esc", "cancel"),
+const COMPOSE_KEYS: [(Hint, &str); 3] = [
+    (Fixed("Enter"), "send"),
+    (Fixed("Alt+Enter"), "new line"),
+    (Fixed("Esc"), "cancel"),
 ];
 
 /// The bar's keys in the form, by the field the cursor is in.
@@ -133,87 +135,109 @@ fn form_keys(field: Field) -> &'static [(&'static str, &'static str)] {
 }
 
 /// Every key, for the `?` overlay.
-const HELP: [(&str, &str); 28] = [
+const HELP: [(&[Hint], &str); 28] = [
     (
-        "Enter →",
+        &[Fixed("Enter →")],
         "read it: the whole issue, its description and comments",
     ),
-    ("← h Esc", "back to the list"),
+    (&[Fixed("← h Esc")], "back to the list"),
     (
-        "J K PgDn PgUp",
+        &[Fixed("J K PgDn PgUp")],
         "scroll the preview below the list, a line or a page",
     ),
-    ("p", "pick it up: an agent on it in a new tree"),
     (
-        "s",
+        &[Bound(Command::PickUp)],
+        "pick it up: an agent on it in a new tree",
+    ),
+    (
+        &[Bound(Command::Status)],
         "status: pick one, typing narrows the list; marked, every one's",
     ),
-    ("l", "labels: Tab marks or unmarks each, Enter applies them"),
     (
-        "a",
+        &[Bound(Command::Labels)],
+        "labels: Tab marks or unmarks each, Enter applies them",
+    ),
+    (
+        &[Bound(Command::Assignee)],
         "assignee: you, nobody, or a teammate; marked, every one's",
     ),
     (
-        "P",
+        &[Bound(Command::Project)],
         "project: one of the team's, or none; marked, every one's",
     ),
     (
-        "x X",
+        &[Bound(Command::Mark), Bound(Command::MarkAll)],
         "mark the issue and move down, or every one shown; Esc unmarks",
     ),
     (
-        "c",
+        &[Bound(Command::Comment)],
         "comment: Markdown, Alt+Enter for a new line, Enter sends",
     ),
     (
-        "e",
+        &[Bound(Command::Edit)],
         "edit: title, fields and description in one form, Ctrl+S saves",
     ),
-    ("n", "new issue: the same form, every field in one go"),
     (
-        "/",
+        &[Bound(Command::New)],
+        "new issue: the same form, every field in one go",
+    ),
+    (
+        &[Bound(Command::Filter)],
         "search: narrows the list as you type, ids and titles; Esc clears it",
     ),
     (
-        "f",
+        &[Bound(Command::Filters)],
         "filters: assignee, creator, status, priority, label, project, cycle, grouping",
     ),
     (
-        "z Z",
+        &[Bound(Command::Fold), Bound(Command::FoldAll)],
         "fold the status or project group under the cursor, or every group",
     ),
     (
-        "1 to 5",
+        &[Fixed("1 to 5")],
         "views: mine, all, by project, by status, this cycle",
     ),
-    ("6 to 9", "your own views, from [views] in the config"),
-    ("m", "only yours, or everyone's"),
     (
-        "[ ] w",
-        "the issue source before or after, work and personal; w the next",
+        &[Fixed("6 to 9")],
+        "your own views, from [views] in the config",
     ),
-    ("o", "open it in the browser"),
-    ("r", "read the list and the team again"),
+    (&[Bound(Command::Mine)], "only yours, or everyone's"),
     (
-        "Tab Enter",
+        &[
+            Bound(Command::PrevTab),
+            Bound(Command::NextTab),
+            Bound(Command::Source),
+        ],
+        "the issue source before or after, work and personal, or the next",
+    ),
+    (&[Bound(Command::Browser)], "open it in the browser"),
+    (
+        &[Bound(Command::Reload)],
+        "read the list and the team again",
+    ),
+    (
+        &[Fixed("Tab Enter")],
         "in an issue: move to a link or image, and open it; Esc back",
     ),
-    ("j k ↑ ↓", "move, or scroll the issue you are reading"),
-    ("Space PgUp", "a page down or up in the issue"),
-    ("g G", "top, bottom"),
     (
-        ":",
+        &[Fixed("j k ↑ ↓")],
+        "move, or scroll the issue you are reading",
+    ),
+    (&[Fixed("Space PgUp")], "a page down or up in the issue"),
+    (&[Fixed("g G")], "top, bottom"),
+    (
+        &[Bound(Command::Ask)],
         "ask the assistant about this issue; it answers in its chat",
     ),
-    ("Tab", "back to the trees"),
-    ("q", "quit"),
+    (&[Fixed("Tab")], "back to the trees"),
+    (&[Bound(Command::Quit)], "quit"),
 ];
 
 /// What the bar says on the left: the keys for what is on screen, or a
 /// message or error in their place.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Bar<'a> {
-    Keys(&'static [(&'static str, &'static str)]),
+    Keys(Vec<(&'a str, &'static str)>),
     Message(&'a str),
     Error(&'a str),
 }
@@ -300,10 +324,15 @@ pub fn work_span(work: &Work, p: &Palette) -> Span<'static> {
 }
 
 /// The work on an issue in words, for [1] on the panels: its tree and
-/// agent, whether it is ready, or that nobody has it yet.
-fn work_said(host: &dyn Host, id: &str, p: &Palette) -> Span<'static> {
+/// agent, whether it is ready, or that nobody has it yet, and the key of
+/// `keys` that picks it up.
+fn work_said(host: &dyn Host, id: &str, keys: &Keys, p: &Palette) -> Span<'static> {
     let Some(work) = host.work_on(id) else {
-        return Span::styled("nobody yet: p picks it up", fg(p.muted));
+        let said = match keys.says(Command::PickUp, "picks it up") {
+            Some(says) => format!("nobody yet: {says}"),
+            None => "nobody yet".to_string(),
+        };
+        return Span::styled(said, fg(p.muted));
     };
     let text = if work.is_ready {
         "ready to pick up: nothing blocks it".to_string()
@@ -392,7 +421,7 @@ impl Screen {
     /// in the middle of `window`, [1] on the panels.
     pub fn draw_over(&self, frame: &mut Frame, area: Rect, window: Rect, p: &Palette) {
         if self.is_help {
-            draw_help(frame, area, p);
+            draw_help(frame, area, p, &self.keys);
         } else if let (Some(at), None) = (self.panel, &self.picker) {
             self.draw_panel(frame, area, at, p);
         } else if let Some(picker) = &self.picker {
@@ -486,23 +515,27 @@ impl Screen {
     /// error there is in their place.
     pub fn bar(&self) -> Bar<'_> {
         if self.search.is_some() {
-            return Bar::Keys(&[("Enter", "keep it"), ("Esc", "clear it"), ("↑ ↓", "move")]);
+            return Bar::Keys(vec![
+                ("Enter", "keep it"),
+                ("Esc", "clear it"),
+                ("↑ ↓", "move"),
+            ]);
         }
         // A picker on the panels takes every key, so the bar says its own;
         // the screen of its own keeps them on the picker's border alone.
         if let Some(picker) = self.picker.as_ref().filter(|_| self.is_panels) {
             return Bar::Keys(match picker.kind {
-                crate::picker::Kind::Labels => &[
+                crate::picker::Kind::Labels => vec![
                     ("type", "narrow"),
                     ("Tab", "mark"),
                     ("Enter", "apply"),
                     ("Esc", "cancel"),
                 ],
-                _ => &[("type", "narrow"), ("Enter", "pick"), ("Esc", "cancel")],
+                _ => vec![("type", "narrow"), ("Enter", "pick"), ("Esc", "cancel")],
             });
         }
         if self.panel.is_some() && self.picker.is_none() {
-            return Bar::Keys(&[
+            return Bar::Keys(vec![
                 ("Enter", "change"),
                 ("x", "clear"),
                 ("c", "clear all"),
@@ -510,13 +543,13 @@ impl Screen {
             ]);
         }
         if self.choosing.is_some() && self.message.is_none() {
-            return Bar::Keys(&[
-                ("Enter", "choose"),
-                ("/", "search"),
-                ("f", "filters"),
-                ("→", "read"),
-                ("Esc", "cancel"),
-            ]);
+            return Bar::Keys(self.bar_keys(&[
+                (Fixed("Enter"), "choose"),
+                (Bound(Command::Filter), "search"),
+                (Bound(Command::Filters), "filters"),
+                (Fixed("→"), "read"),
+                (Fixed("Esc"), "cancel"),
+            ]));
         }
         if let Some(message) = &self.message {
             return Bar::Message(message);
@@ -525,17 +558,29 @@ impl Screen {
             return Bar::Error(err);
         }
         Bar::Keys(match &self.form {
-            Some(form) => form_keys(form.field),
+            Some(form) => form_keys(form.field).to_vec(),
             // Off the panels the comment popup lists its keys on its own border.
-            None if self.compose.is_some() && self.is_panels => &COMPOSE_KEYS,
-            None if self.focus == Focus::Issue && self.viewer.is_some() => &VIEWER_KEYS,
-            None if self.focus == Focus::Issue && self.is_panels => &PANEL_ISSUE_KEYS,
-            None if self.focus == Focus::Issue => &ISSUE_KEYS,
-            None if self.focus == Focus::Project => &PANEL_PROJECT_KEYS,
-            None if !self.marked.is_empty() => &MARKED_KEYS,
-            None if self.is_panels => &PANEL_LIST_KEYS,
-            None => &KEYS,
+            None if self.compose.is_some() && self.is_panels => self.bar_keys(&COMPOSE_KEYS),
+            None if self.focus == Focus::Issue && self.viewer.is_some() => {
+                self.bar_keys(&VIEWER_KEYS)
+            }
+            None if self.focus == Focus::Issue && self.is_panels => {
+                self.bar_keys(&PANEL_ISSUE_KEYS)
+            }
+            None if self.focus == Focus::Issue => self.bar_keys(&ISSUE_KEYS),
+            None if self.focus == Focus::Project => self.bar_keys(&PANEL_PROJECT_KEYS),
+            None if !self.marked.is_empty() => self.bar_keys(&MARKED_KEYS),
+            None if self.is_panels => self.bar_keys(&PANEL_LIST_KEYS),
+            None => self.bar_keys(&KEYS),
         })
+    }
+
+    /// `keys` as the bar writes them, a command on no key left out.
+    fn bar_keys(&self, keys: &[(Hint, &'static str)]) -> Vec<(&str, &'static str)> {
+        keys.iter()
+            .map(|(hint, does)| (self.keys.hint(*hint), *does))
+            .filter(|(key, _)| !key.is_empty())
+            .collect()
     }
 
     /// The list, the filter line above it: every column on the screen of
@@ -551,13 +596,36 @@ impl Screen {
         let [bar, area] =
             Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(area);
         self.draw_bar(frame, bar, p);
+        // Without a source of the repository's own, the error says the key
+        // that shows one anyway.
+        let anyway = (self.is_without_source && self.source_count() > 0)
+            .then(|| {
+                let does = format!("shows {} anyway", self.source_name());
+                self.keys.says(Command::Source, &does)
+            })
+            .flatten();
         let note = match (&self.error, self.issues.is_empty(), self.is_loading) {
-            (Some(err), true, _) => Some((format!(" {err}"), fg(p.danger))),
+            (Some(err), true, _) => Some(match anyway {
+                Some(says) => (format!(" {err}; {says}"), fg(p.danger)),
+                None => (format!(" {err}"), fg(p.danger)),
+            }),
             (None, true, true) => Some((" reading issues...".to_string(), fg(p.muted))),
-            (None, true, false) => Some((
-                " no issues match; f changes the filters, / the search".to_string(),
-                fg(p.muted),
-            )),
+            (None, true, false) => {
+                let changes = [
+                    self.keys.says(Command::Filters, "changes the filters"),
+                    self.keys.says(Command::Filter, "the search"),
+                ]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<String>>()
+                .join(", ");
+                let said = if changes.is_empty() {
+                    " no issues match".to_string()
+                } else {
+                    format!(" no issues match; {changes}")
+                };
+                Some((said, fg(p.muted)))
+            }
             _ => None,
         };
         if let Some((text, style)) = note {
@@ -741,12 +809,17 @@ impl Screen {
             );
             return;
         }
-        let hint = Line::from(vec![
-            Span::styled("f", fg(p.accent)),
-            Span::styled(" filters  ", fg(p.muted)),
-            Span::styled("/", fg(p.accent)),
-            Span::styled(" search ", fg(p.muted)),
-        ]);
+        let mut hint = Line::default();
+        for (command, does) in [
+            (Command::Filters, " filters  "),
+            (Command::Filter, " search "),
+        ] {
+            let key = self.keys.label(command);
+            if !key.is_empty() {
+                hint.push_span(Span::styled(key.to_string(), fg(p.accent)));
+                hint.push_span(Span::styled(does, fg(p.muted)));
+            }
+        }
         let hint_width = u16::try_from(hint.width()).unwrap_or(0);
         let pieces: Vec<(String, Style)> = panel::describe(&self.filters, self.group)
             .into_iter()
@@ -951,9 +1024,11 @@ impl Screen {
         let count = (0..self.issues.len())
             .filter(|at| self.group_of(*at).as_ref() == Some(&group))
             .count();
-        Some(format!(
-            "{group}: {count} issue(s), folded; z or Enter opens it"
-        ))
+        let opens = match self.keys.label(Command::Fold) {
+            "" => "Enter opens it".to_string(),
+            key => format!("{key} or Enter opens it"),
+        };
+        Some(format!("{group}: {count} issue(s), folded; {opens}"))
     }
 
     /// The issues read to get to the one shown: where it was opened from,
@@ -1092,7 +1167,7 @@ impl Screen {
                 Line::default(),
             ])],
             Some(host) => vec![
-                Part::Text(field_rows(issue, host, p)),
+                Part::Text(field_rows(issue, host, &self.keys, p)),
                 Part::Rule,
                 Part::Text(vec![Line::default()]),
             ],
@@ -1407,7 +1482,7 @@ impl Screen {
         let [left_area, right_area] =
             Layout::horizontal([Constraint::Fill(1), Constraint::Length(right_width)]).areas(area);
         let left = match self.bar() {
-            Bar::Keys(keys) => Line::from(key_bar(keys, left_area.width, p)),
+            Bar::Keys(keys) => Line::from(key_bar(&keys, left_area.width, p)),
             Bar::Message(message) => Line::styled(format!(" {message}"), fg(p.warning)),
             Bar::Error(err) => Line::styled(format!(" {err}"), fg(p.danger)),
         };
@@ -1630,8 +1705,8 @@ fn draw_form(frame: &mut Frame, inner: Rect, form: &Form, p: &Palette, has_curso
 
 /// The issue's fields a row each, for [1] on the panels, each said even
 /// when it is not set: status, priority and assignee, labels, project and
-/// cycle, and who works on it.
-fn field_rows(issue: &Issue, host: &dyn Host, p: &Palette) -> Vec<Line<'static>> {
+/// cycle, and who works on it, or the key of `keys` that picks it up.
+fn field_rows(issue: &Issue, host: &dyn Host, keys: &Keys, p: &Palette) -> Vec<Line<'static>> {
     let label = |text: &str| Span::styled(format!("{text:<10}"), fg(p.muted));
     let dot = || Span::styled("  ·  ", fg(p.border));
     let or_none = |value: String, style: Style, none: &str| {
@@ -1679,7 +1754,7 @@ fn field_rows(issue: &Issue, host: &dyn Host, p: &Palette) -> Vec<Line<'static>>
                 "no cycle",
             ),
         ]),
-        Line::from(vec![label("work"), work_said(host, &issue.id, p)]),
+        Line::from(vec![label("work"), work_said(host, &issue.id, keys, p)]),
     ]
 }
 
@@ -1875,14 +1950,27 @@ fn draw_compose_box(frame: &mut Frame, area: Rect, compose: &Compose, p: &Palett
 
 /// The keys, over the middle of `area`, on a screen of its own: on the
 /// panels the program lists them with its own.
-fn draw_help(frame: &mut Frame, area: Rect, p: &Palette) {
-    let width = HELP
+/// A row whose commands are on no key is left out.
+fn draw_help(frame: &mut Frame, area: Rect, p: &Palette, keys: &Keys) {
+    let rows: Vec<(String, &str)> = HELP
+        .iter()
+        .map(|(hints, does)| {
+            let keys: Vec<&str> = hints
+                .iter()
+                .map(|hint| keys.hint(*hint))
+                .filter(|key| !key.is_empty())
+                .collect();
+            (keys.join(" "), *does)
+        })
+        .filter(|(key, _)| !key.is_empty())
+        .collect();
+    let width = rows
         .iter()
         .map(|(_, does)| does.chars().count())
         .max()
         .unwrap_or(0)
         + 14;
-    let lines: Vec<Line> = HELP
+    let lines: Vec<Line> = rows
         .iter()
         .map(|(key, does)| {
             Line::from(vec![

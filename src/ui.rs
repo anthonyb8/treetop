@@ -185,9 +185,12 @@ const PANELS_HELP: [(&str, &[HelpRow]); 9] = [
     (
         "Plan",
         &[
-            (&[Fixed("n")], "new planning chat"),
-            (&[Fixed("D S")], "draft, create issues"),
-            (&[Fixed("p")], "pick an issue up"),
+            (&[Bound(Action::PlanNew)], "new planning chat"),
+            (
+                &[Bound(Action::PlanDraft), Bound(Action::PlanCreate)],
+                "draft, create issues",
+            ),
+            (&[Bound(Action::PickUp)], "pick an issue up"),
             (&[Fixed("1")], "its chat"),
             (&[Fixed("2-4")], "its panels"),
         ],
@@ -266,17 +269,45 @@ const PANELS_HELP: [(&str, &[HelpRow]); 9] = [
             (&[Fixed("1 2 3")], "the issue, list, project"),
             (&[Fixed("Tab")], "[1]'s links"),
             (&[Fixed("J K")], "scroll [1] from [2]"),
-            (&[Fixed("f")], "filters, in place of views"),
-            (&[Fixed("/")], "search"),
-            (&[Fixed("m")], "mine, everyone's"),
-            (&[Fixed("[ ] w")], "issue sources"),
-            (&[Fixed("z Z")], "fold, fold all"),
-            (&[Fixed("x X")], "mark, mark all"),
-            (&[Fixed("s l a P")], "status, labels, who, project"),
-            (&[Fixed("n e c")], "new, edit, comment"),
-            (&[Fixed("p")], "pick it up"),
-            (&[Fixed("o")], "open in browser"),
-            (&[Fixed("r")], "read again"),
+            (&[Bound(Action::IssueFilters)], "filters, in place of views"),
+            (&[Bound(Action::Filter)], "search"),
+            (&[Bound(Action::IssueMine)], "mine, everyone's"),
+            (
+                &[
+                    Bound(Action::PrevTab),
+                    Bound(Action::NextTab),
+                    Bound(Action::IssueSource),
+                ],
+                "issue sources",
+            ),
+            (
+                &[Bound(Action::IssueFold), Bound(Action::IssueFoldAll)],
+                "fold, fold all",
+            ),
+            (
+                &[Bound(Action::IssueMark), Bound(Action::IssueMarkAll)],
+                "mark, mark all",
+            ),
+            (
+                &[
+                    Bound(Action::IssueStatus),
+                    Bound(Action::IssueLabels),
+                    Bound(Action::IssueAssignee),
+                    Bound(Action::IssueProject),
+                ],
+                "status, labels, who, project",
+            ),
+            (
+                &[
+                    Bound(Action::IssueNew),
+                    Bound(Action::IssueEdit),
+                    Bound(Action::IssueComment),
+                ],
+                "new, edit, comment",
+            ),
+            (&[Bound(Action::PickUp)], "pick it up"),
+            (&[Bound(Action::IssueBrowser)], "open in browser"),
+            (&[Bound(Action::IssueReload)], "read again"),
         ],
     ),
     (
@@ -2487,11 +2518,6 @@ fn answer_keys(app: &App) -> Vec<(String, &'static str)> {
 /// The keys of what has them in the panels layout, for the bar: the
 /// window's or a panel's.
 fn panel_keys(app: &App) -> Vec<(String, &'static str)> {
-    let written = |keys: &[(&str, &'static str)]| -> Vec<(String, &'static str)> {
-        keys.iter()
-            .map(|(key, does)| (key.to_string(), *does))
-            .collect()
-    };
     // Every other key goes to what is typed into, so the way out is spelled
     // out, where `^Q` could be read as typing.
     if app.is_inserting() {
@@ -2500,26 +2526,24 @@ fn panel_keys(app: &App) -> Vec<(String, &'static str)> {
     if app.is_window_focused && app.dialog.is_some() {
         return answer_keys(app);
     }
-    if app.is_plan && app.plan_focus >= 3 && !app.is_window_focused {
-        return written(&[
-            ("j/k", "move"),
-            ("p", "pick it up"),
-            ("2-4", "panels"),
-            ("Tab", "Issues"),
-        ]);
-    }
-    if app.is_plan && !app.is_window_focused {
-        return written(&[
-            ("j/k", "move"),
-            ("n", "new chat"),
-            ("Enter", "open"),
-            ("D", "draft issues"),
-            ("S", "create in Linear"),
-            ("2-4", "panels"),
-            ("Tab", "Issues"),
-        ]);
-    }
-    let keys: &[HelpRow] = if app.is_plan {
+    let keys: &[HelpRow] = if app.is_plan && app.plan_focus >= 3 && !app.is_window_focused {
+        &[
+            (&[Fixed("j/k")], "move"),
+            (&[Bound(Action::PickUp)], "pick it up"),
+            (&[Fixed("2-4")], "panels"),
+            (&[Fixed("Tab")], "Issues"),
+        ]
+    } else if app.is_plan && !app.is_window_focused {
+        &[
+            (&[Fixed("j/k")], "move"),
+            (&[Bound(Action::PlanNew)], "new chat"),
+            (&[Fixed("Enter")], "open"),
+            (&[Bound(Action::PlanDraft)], "draft issues"),
+            (&[Bound(Action::PlanCreate)], "create in Linear"),
+            (&[Fixed("2-4")], "panels"),
+            (&[Fixed("Tab")], "Issues"),
+        ]
+    } else if app.is_plan {
         &[
             (&[Bound(Action::Insert)], "insert"),
             (&[Fixed("j/k")], "scroll"),
@@ -2940,18 +2964,34 @@ fn plan_window(window: Rect) -> [Rect; 2] {
     Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(inner)
 }
 
-/// Plan's steps: what each is called, whole and in short, and the key that
-/// goes on to the next.
-const PLAN_STEPS: [(&str, &str, &str); 4] = [
-    ("Talk it through", "Talk", "D drafts them"),
-    ("Draft the issues", "Draft", "S creates them"),
-    ("Create them in Linear", "Create", ""),
-    ("Pick one up", "Pick up", "p picks one up"),
+/// The action that goes on from a Plan step, and what it does.
+type NextStep = Option<(Action, &'static str)>;
+
+/// Plan's steps: what each is called, whole and in short, and the action
+/// that goes on to the next.
+const PLAN_STEPS: [(&str, &str, NextStep); 4] = [
+    (
+        "Talk it through",
+        "Talk",
+        Some((Action::PlanDraft, "drafts them")),
+    ),
+    (
+        "Draft the issues",
+        "Draft",
+        Some((Action::PlanCreate, "creates them")),
+    ),
+    ("Create them in Linear", "Create", None),
+    (
+        "Pick one up",
+        "Pick up",
+        Some((Action::PickUp, "picks one up")),
+    ),
 ];
 
 /// Plan's steps on one row of `width`, those before `at` ticked and it picked
-/// out, then the key for what comes next where there is room.
-fn plan_steps(at: usize, width: usize) -> Line<'static> {
+/// out, then the key for what comes next, where `keymap` has it, where there
+/// is room.
+fn plan_steps(at: usize, width: usize, keymap: &Keymap) -> Line<'static> {
     let t = theme();
     let row = |is_short: bool| {
         let mut spans = vec![Span::raw(" ")];
@@ -2978,9 +3018,11 @@ fn plan_steps(at: usize, width: usize) -> Line<'static> {
     let next = at
         .checked_sub(1)
         .and_then(|n| PLAN_STEPS.get(n))
-        .map_or("", |(_, _, next)| next);
-    if let Some((key, does)) = next.split_once(' ')
-        && line.width() + 3 + next.len() <= width
+        .and_then(|(_, _, next)| *next)
+        .map(|(action, does)| (keymap.label(action), does))
+        .filter(|(key, _)| !key.is_empty());
+    if let Some((key, does)) = next
+        && line.width() + 4 + Line::raw(key.as_str()).width() + does.len() <= width
     {
         line.push_span(Span::styled(
             format!("   {key}"),
@@ -2991,13 +3033,17 @@ fn plan_steps(at: usize, width: usize) -> Line<'static> {
     line
 }
 
-/// How Plan works, a line a step, for a workspace with no planning chats.
-fn plan_explained(workspace: &str) -> Vec<Line<'static>> {
-    const DOES: [(&str, &str); 4] = [
-        ("n", "starts a chat; say what you want built"),
-        ("D", "asks it for a draft, and creates nothing"),
-        ("S", "creates them as drafted"),
-        ("p", "gives one a fresh tree and an agent"),
+/// How Plan works, a line a step, for a workspace with no planning chats,
+/// each with its key where `keymap` has it.
+fn plan_explained(workspace: &str, keymap: &Keymap) -> Vec<Line<'static>> {
+    const DOES: [(Action, &str); 4] = [
+        (Action::PlanNew, "starts a chat; say what you want built"),
+        (
+            Action::PlanDraft,
+            "asks it for a draft, and creates nothing",
+        ),
+        (Action::PlanCreate, "creates them as drafted"),
+        (Action::PickUp, "gives one a fresh tree and an agent"),
     ];
     let t = theme();
     let mut lines = vec![
@@ -3007,16 +3053,23 @@ fn plan_explained(workspace: &str) -> Vec<Line<'static>> {
         ),
         Line::raw(""),
     ];
-    for (n, ((name, ..), (key, does))) in PLAN_STEPS.iter().zip(DOES).enumerate() {
-        lines.push(Line::from(vec![
+    for (n, ((name, ..), (action, does))) in PLAN_STEPS.iter().zip(DOES).enumerate() {
+        let key = keymap.label(action);
+        let mut spans = vec![
             Span::styled(format!("{} ", n + 1), fg(t.muted)),
             Span::styled(
                 format!("{name:<23}"),
                 Style::new().add_modifier(Modifier::BOLD),
             ),
-            Span::styled(format!("{key} "), fg(t.info).add_modifier(Modifier::BOLD)),
-            Span::styled(does, fg(t.muted)),
-        ]));
+        ];
+        if !key.is_empty() {
+            spans.push(Span::styled(
+                format!("{key} "),
+                fg(t.info).add_modifier(Modifier::BOLD),
+            ));
+            spans.push(Span::styled(does, fg(t.muted)));
+        }
+        lines.push(Line::from(spans));
     }
     lines
 }
@@ -3052,10 +3105,21 @@ fn draw_made(frame: &mut Frame, app: &App, area: Rect, keys: Option<Mode>) {
         .or(app.plan_error.as_ref());
     if made.is_empty() {
         let (said, color) = match (recorded, unread) {
-            (0, _) => (
-                " nothing yet: D drafts issues, S creates them".to_string(),
-                t.muted,
-            ),
+            (0, _) => {
+                let ways: Vec<String> = [
+                    app.keymap.says(Action::PlanDraft, "drafts issues"),
+                    app.keymap.says(Action::PlanCreate, "creates them"),
+                ]
+                .into_iter()
+                .flatten()
+                .collect();
+                let said = if ways.is_empty() {
+                    " nothing yet".to_string()
+                } else {
+                    format!(" nothing yet: {}", ways.join(", "))
+                };
+                (said, t.muted)
+            }
             (n, Some(why)) => (
                 format!(" {}, not read: {why}", plural(n, "issue")),
                 t.danger,
@@ -3221,7 +3285,13 @@ fn draw_plan(frame: &mut Frame, app: &App, main: Rect, chat: Option<&Chat>) {
     frame.render_widget(block, chats);
     if app.plan_chats.is_empty() {
         frame.render_widget(
-            Paragraph::new(Line::styled(" none yet: n starts one", fg(t.muted))),
+            Paragraph::new(Line::styled(
+                match app.keymap.says(Action::PlanNew, "starts one") {
+                    Some(says) => format!(" none yet: {says}"),
+                    None => " none yet".to_string(),
+                },
+                fg(t.muted),
+            )),
             body,
         );
     } else {
@@ -3272,7 +3342,7 @@ fn draw_plan(frame: &mut Frame, app: &App, main: Rect, chat: Option<&Chat>) {
     frame.render_widget(block, window);
     if let Some(chat) = shown {
         let width = usize::from(steps.width);
-        let row = plan_steps(app.plan_step(chat), width);
+        let row = plan_steps(app.plan_step(chat), width, &app.keymap);
         frame.render_widget(Paragraph::new(row), steps);
     }
     // The chat itself once open; until then what it last said.
@@ -3302,11 +3372,21 @@ fn draw_plan(frame: &mut Frame, app: &App, main: Rect, chat: Option<&Chat>) {
             ),
             Line::raw(""),
             Line::styled(
-                "Enter opens it  ·  D drafts its plan as issues  ·  S creates them in Linear",
+                [
+                    Some("Enter opens it".to_string()),
+                    app.keymap
+                        .says(Action::PlanDraft, "drafts its plan as issues"),
+                    app.keymap
+                        .says(Action::PlanCreate, "creates them in Linear"),
+                ]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<String>>()
+                .join("  ·  "),
                 fg(t.muted),
             ),
         ],
-        None => plan_explained(&workspace),
+        None => plan_explained(&workspace, &app.keymap),
     };
     frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), body);
 }
@@ -3378,7 +3458,7 @@ fn draw_issues(frame: &mut Frame, app: &App, main: Rect, footer: Rect, screen: &
         let t = theme();
         let mut spans = vec![Span::styled(badge, t.badge.bg(color))];
         match screen.bar() {
-            issues::Bar::Keys(keys) => push_keys(&mut spans, keys, room),
+            issues::Bar::Keys(keys) => push_keys(&mut spans, &keys, room),
             issues::Bar::Message(message) => {
                 let room = room.saturating_sub(mode + 1);
                 spans.push(Span::styled(
@@ -5930,13 +6010,13 @@ fn draw_pr_view(frame: &mut Frame, app: &App, popup: &PrPopup, area: Rect) {
                 content,
             );
         }
-        Tab::Checks => draw_pr_checks(frame, pr, popup.selected(), content),
+        Tab::Checks => draw_pr_checks(frame, &app.keymap, pr, popup.selected(), content),
         Tab::Comments => {
             let (lines, at) = pr_threads(pr, popup.selected(), width);
             draw_scrolled(frame, lines, at, popup.offset, content);
         }
         Tab::CodeRabbit => {
-            let (lines, at) = pr_findings(pr, popup, width);
+            let (lines, at) = pr_findings(&app.keymap, pr, popup, width);
             draw_scrolled(frame, lines, at, popup.offset, content);
         }
     }
@@ -6192,7 +6272,7 @@ fn pr_overview(pr: &PrView, width: usize) -> Vec<Line<'static>> {
 }
 
 /// The checks, one a row, and below them the selected one's log's end.
-fn draw_pr_checks(frame: &mut Frame, pr: &PrView, selected: usize, area: Rect) {
+fn draw_pr_checks(frame: &mut Frame, keymap: &Keymap, pr: &PrView, selected: usize, area: Rect) {
     let t = theme();
     let muted = fg(t.muted);
     if pr.checks.is_empty() {
@@ -6287,8 +6367,12 @@ fn draw_pr_checks(frame: &mut Frame, pr: &PrView, selected: usize, area: Rect) {
                 };
                 lines.push(Line::styled(format!(" {text}"), style));
             }
+            let sends = keymap.says(Action::PrSend, "sends this to the tree's agent · ");
             lines.push(Line::styled(
-                " f sends this to the tree's agent · Enter opens the run on GitHub",
+                format!(
+                    " {}Enter opens the run on GitHub",
+                    sends.unwrap_or_default()
+                ),
                 muted,
             ));
         }
@@ -6778,7 +6862,12 @@ fn pr_threads(pr: &PrView, selected: usize, width: usize) -> (Vec<Line<'static>>
 }
 
 /// The CodeRabbit tab's lines, and the rows the selected finding takes.
-fn pr_findings(pr: &PrView, popup: &PrPopup, width: usize) -> (Vec<Line<'static>>, (usize, usize)) {
+fn pr_findings(
+    keymap: &Keymap,
+    pr: &PrView,
+    popup: &PrPopup,
+    width: usize,
+) -> (Vec<Line<'static>>, (usize, usize)) {
     let t = theme();
     let muted = fg(t.muted);
     let mut lines = Vec::new();
@@ -6878,11 +6967,11 @@ fn pr_findings(pr: &PrView, popup: &PrPopup, width: usize) -> (Vec<Line<'static>
                     width,
                 ));
             }
-            if finding.prompt.is_some() {
-                lines.push(Line::styled(
-                    "   f sends CodeRabbit's own prompt for agents",
-                    muted,
-                ));
+            if finding.prompt.is_some()
+                && let Some(sends) =
+                    keymap.says(Action::PrSend, "sends CodeRabbit's own prompt for agents")
+            {
+                lines.push(Line::styled(format!("   {sends}"), muted));
             }
             at = (start, lines.len());
             lines.push(Line::raw(""));
@@ -6891,8 +6980,10 @@ fn pr_findings(pr: &PrView, popup: &PrPopup, width: usize) -> (Vec<Line<'static>
     let nitpicks = pr_view::nitpick_count(pr);
     if !popup.nitpicks && nitpicks > 0 {
         lines.push(Line::raw(""));
+        let shows = keymap.says(Action::Nitpicks, "shows them");
+        let shows = shows.map(|says| format!("   {says}")).unwrap_or_default();
         lines.push(Line::styled(
-            format!(" ▸ {}   z shows them", plural(nitpicks, "nitpick")),
+            format!(" ▸ {}{shows}", plural(nitpicks, "nitpick")),
             muted,
         ));
     }
@@ -8309,6 +8400,34 @@ mod pr_view_tests {
         press(&mut app, KeyCode::Esc);
         assert!(!app.is_window_focused);
         assert!(screen(&app, 200, 40).contains("gh is not signed in"));
+    }
+
+    #[test]
+    fn the_pr_views_hints_name_a_rebound_send_and_nitpicks_key() {
+        let mut app = app();
+        app.keymap = crate::keys::tests::keymap_ok("pr_send = \"y\"\nnitpicks = \"N\"");
+        let path = std::path::PathBuf::from("/pool/4/app");
+        while app.current().is_none_or(|t| t.path != path) {
+            press(&mut app, KeyCode::Char('j'));
+        }
+        press(&mut app, KeyCode::Char('v'));
+        let mut pr = pr();
+        pr.bot.as_mut().unwrap().findings[0].prompt = Some("Cap the highlighting.".into());
+        app.pr_loaded(path, Ok(Some(pr)));
+        press(&mut app, KeyCode::Char('2'));
+        let shown = screen(&app, 200, 40);
+        assert!(
+            shown.contains("y sends this to the tree's agent · Enter opens the run"),
+            "{shown}"
+        );
+        press(&mut app, KeyCode::Char('4'));
+        let shown = screen(&app, 200, 40);
+        for seen in [
+            "y sends CodeRabbit's own prompt for agents",
+            "1 nitpick   N shows them",
+        ] {
+            assert!(shown.contains(seen), "{seen} on CodeRabbit:\n{shown}");
+        }
     }
 
     #[test]
@@ -10025,6 +10144,35 @@ mod panels_tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         screen
+    }
+
+    #[test]
+    fn a_rebound_pick_up_picks_the_issue_and_its_bar_says_so() {
+        let mut app = panels();
+        app.keymap = crate::keys::tests::keymap_ok("pick_up = \"P\"");
+        app.is_issues = true;
+        let mut issues = issues_screen(&app, 160, 45).with_keys(app.keymap.issues());
+        let shown = drawn_issues(&app, &issues, 160, 45);
+        assert!(shown.contains("P pick up"), "{shown}");
+        let key = |c: char| {
+            let shift = if c.is_uppercase() {
+                ratatui::crossterm::event::KeyModifiers::SHIFT
+            } else {
+                ratatui::crossterm::event::KeyModifiers::NONE
+            };
+            ratatui::crossterm::event::KeyEvent::new(
+                ratatui::crossterm::event::KeyCode::Char(c),
+                shift,
+            )
+        };
+        assert!(!matches!(
+            issues.handle_key(key('p')),
+            issues::Action::Pick(_)
+        ));
+        assert!(matches!(
+            issues.handle_key(key('P')),
+            issues::Action::Pick(issue) if issue.id == "END-1"
+        ));
     }
 
     fn drawn_buffer(app: &App, screen: &issues::Screen, width: u16, height: u16) -> Buffer {

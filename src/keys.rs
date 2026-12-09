@@ -697,6 +697,52 @@ impl Keymap {
     }
 }
 
+impl Keymap {
+    /// The Issues screen's keys, where this keymap has its actions.
+    pub fn issues(&self) -> issues::Keys {
+        let keymap = self.clone();
+        issues::Keys::new(
+            move |key| {
+                let action = keymap.action(Context::Issues, key)?;
+                issues::Command::ALL
+                    .into_iter()
+                    .find(|command| of_issues(*command) == action)
+            },
+            |command| self.label(of_issues(command)),
+        )
+    }
+}
+
+/// The action an Issues screen's command is.
+fn of_issues(command: issues::Command) -> Action {
+    use issues::Command;
+    match command {
+        Command::Ask => Action::Ask,
+        Command::Filter => Action::Filter,
+        Command::NextTab => Action::NextTab,
+        Command::PrevTab => Action::PrevTab,
+        Command::Help => Action::Help,
+        Command::Quit => Action::Quit,
+        Command::Status => Action::IssueStatus,
+        Command::Comment => Action::IssueComment,
+        Command::Labels => Action::IssueLabels,
+        Command::Assignee => Action::IssueAssignee,
+        Command::Project => Action::IssueProject,
+        Command::Edit => Action::IssueEdit,
+        Command::New => Action::IssueNew,
+        Command::Browser => Action::IssueBrowser,
+        Command::Mark => Action::IssueMark,
+        Command::MarkAll => Action::IssueMarkAll,
+        Command::Fold => Action::IssueFold,
+        Command::FoldAll => Action::IssueFoldAll,
+        Command::Filters => Action::IssueFilters,
+        Command::Mine => Action::IssueMine,
+        Command::Reload => Action::IssueReload,
+        Command::Source => Action::IssueSource,
+        Command::PickUp => Action::PickUp,
+    }
+}
+
 /// Treetop's own keys, which its tests and a screen opened without a
 /// config read.
 impl Default for Keymap {
@@ -984,5 +1030,38 @@ pub(crate) mod tests {
             err.starts_with("keys.leave: u is a fixed half-page key on window"),
             "{err}"
         );
+    }
+
+    /// The issues crate's tests press its own keys, so they describe
+    /// treetop only while treetop's own put every Issues command there too.
+    #[test]
+    fn treetops_own_issues_keys_are_the_issues_screens_own() {
+        let help = |keys: Option<issues::Keys>| {
+            let mut screen = issues::Screen::without_source(Vec::new(), "none".into(), Vec::new());
+            if let Some(keys) = keys {
+                screen = screen.with_keys(keys);
+            }
+            screen.handle_key(event(KeyCode::Char('?'), KeyModifiers::NONE));
+            let mut terminal =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 40)).unwrap();
+            terminal
+                .draw(|frame| {
+                    let area = frame.area();
+                    screen.draw_over(frame, area, area, &issues::Palette::default());
+                })
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            (0..40)
+                .map(|y| {
+                    (0..120)
+                        .map(|x| buffer[(x, y)].symbol())
+                        .collect::<String>()
+                })
+                .collect::<Vec<String>>()
+                .join("\n")
+        };
+        let own = help(None);
+        assert!(own.contains("z Z"), "the ? overlay is open:\n{own}");
+        assert_eq!(help(Some(Keymap::default().issues())), own);
     }
 }

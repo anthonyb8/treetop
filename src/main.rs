@@ -596,14 +596,16 @@ fn run(
             match issues.as_mut() {
                 None => match tickets::backends(checkout) {
                     Ok((backends, Ok(at))) => {
-                        issues = Some(issues::Screen::new(backends, at, tickets::views()));
+                        issues = Some(
+                            issues::Screen::new(backends, at, tickets::views())
+                                .with_keys(app.keymap.issues()),
+                        );
                     }
                     Ok((backends, Err(why))) => {
-                        issues = Some(issues::Screen::without_source(
-                            backends,
-                            why,
-                            tickets::views(),
-                        ));
+                        issues = Some(
+                            issues::Screen::without_source(backends, why, tickets::views())
+                                .with_keys(app.keymap.issues()),
+                        );
                     }
                     Err(err) => {
                         app.is_issues = false;

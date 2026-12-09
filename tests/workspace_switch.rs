@@ -1342,3 +1342,21 @@ fn a_rebound_to_window_leaves_insert_and_ctrl_q_stays_in_the_chat() {
     drop(screen);
     let _ = fs::remove_dir_all(&root);
 }
+
+/// ANB-134: the Issues screen follows `[keys]` as the rest of treetop does,
+/// so its bar names a rebound `pick_up`.
+#[test]
+fn the_issues_screen_follows_a_rebound_key() {
+    let Workspaces {
+        root, mut screen, ..
+    } = two_workspaces("rebound-issues", "[keys]\npick_up = \"P\"\n");
+    let bar_has =
+        |what: &'static str| move |text: &str| text.lines().last().unwrap_or("").contains(what);
+    screen.wait_for("the panels", |text| text.contains("[2] Trees"));
+    screen.press("\t");
+    screen.wait_for("Plan", bar_has("new chat"));
+    screen.press("\t");
+    screen.wait_for("Issues, naming P", bar_has("P pick up"));
+    drop(screen);
+    let _ = fs::remove_dir_all(&root);
+}
