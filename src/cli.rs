@@ -58,6 +58,8 @@ const USAGE: &str = "usage:
   treetop pick <ID>                pick a ticket up: an agent on it in a fresh tree
   treetop keys                     every action, where it is read, its keys,
                                    with the config's [keys], and what it does
+  treetop keys --init              add every action to the config's [keys],
+                                   commented out, to uncomment and change
   treetop plugins                  every plugin, built in or found, and what each is
   treetop plugin <name>            answer one request on stdin as a built-in plugin";
 

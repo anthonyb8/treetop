@@ -771,6 +771,69 @@ pub enum Hint {
     Bound(Action),
 }
 
+/// Every action as a line of `[keys]` on treetop's own keys, commented
+/// out, with where it is read and what it does: what `treetop keys --init`
+/// adds to the config, so a key is changed by uncommenting its line. Until
+/// one is, the table is empty and every key is treetop's.
+pub fn starter() -> String {
+    let keymap = Keymap::default();
+    let mut text = String::from(
+        "\n# Keys of your own, by action: uncomment an action's line and change its key.\n\
+         # An action left out keeps treetop's key; `treetop keys` lists them as they are.\n\
+         [keys]\n",
+    );
+    for action in Action::ALL {
+        // Quoted as JSON quotes, which is TOML's own basic string for
+        // these: `ctrl+\` comes out `"ctrl+\\"`.
+        let keys: Vec<String> = keymap
+            .keys(*action)
+            .iter()
+            .map(|key| serde_json::Value::String(key.to_string()).to_string())
+            .collect();
+        let keys = match keys.as_slice() {
+            [key] => key.clone(),
+            _ => format!("[{}]", keys.join(", ")),
+        };
+        let contexts: Vec<&str> = action.contexts().iter().map(|c| c.name()).collect();
+        text.push_str(&format!(
+            "\n# {} ({})\n# {} = {keys}\n",
+            action.about(),
+            contexts.join(", "),
+            action.name()
+        ));
+    }
+    text
+}
+
+/// Adds `starter` to the end of the config, making the file where there is
+/// none, and says where. A config that already has `[keys]` is left alone,
+/// so nothing of the person's own is written over.
+pub fn init() -> Result<std::path::PathBuf, String> {
+    let path = config::path().ok_or("no config directory: set HOME or XDG_CONFIG_HOME")?;
+    let shown = path.display();
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(err) => return Err(format!("{shown}: {err}")),
+    };
+    let table: toml::Table = text.parse().map_err(|err| format!("{shown}: {err}"))?;
+    if table.contains_key("keys") {
+        return Err(format!(
+            "{shown} already has a [keys] table; treetop keys lists what it gives"
+        ));
+    }
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|err| format!("{}: {err}", dir.display()))?;
+    }
+    let mut written = text;
+    if !written.is_empty() && !written.ends_with('\n') {
+        written.push('\n');
+    }
+    written.push_str(&starter());
+    std::fs::write(&path, written).map_err(|err| format!("{shown}: {err}"))?;
+    Ok(path)
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -944,6 +1007,34 @@ pub(crate) mod tests {
         // A global key is read everywhere, so it is taken on every screen.
         let keymap = keymap_ok("zoom = \"ctrl+r\"");
         assert_eq!(keymap.keys(Action::Reload), []);
+    }
+
+    #[test]
+    fn every_line_of_the_starter_uncommented_is_treetops_own_keys() {
+        let starter = starter();
+        let uncommented: String = starter
+            .lines()
+            .map(|line| match line.strip_prefix("# ") {
+                Some(entry) if entry.contains(" = ") => entry,
+                _ => line,
+            })
+            .collect::<Vec<&str>>()
+            .join("\n");
+        let config: config::Config = toml::from_str(&uncommented).unwrap();
+        assert_eq!(config.keys.len(), Action::ALL.len(), "a line per action");
+        let keymap = Keymap::new(&config.keys).unwrap();
+        let shipped = Keymap::default();
+        for action in Action::ALL {
+            assert_eq!(
+                keymap.keys(*action),
+                shipped.keys(*action),
+                "{}",
+                action.name()
+            );
+        }
+        // As written, every line commented out, it changes no key.
+        let config: config::Config = toml::from_str(&starter).unwrap();
+        assert!(config.keys.is_empty());
     }
 
     #[test]

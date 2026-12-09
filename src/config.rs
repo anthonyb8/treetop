@@ -108,7 +108,8 @@
 //! `end`, `pageup`, `pagedown`, `backspace` or `f1` to `f24`, with
 //! `ctrl+`, `alt+` or `shift+` before it. A key given here is taken from
 //! treetop's own action on it where the two are read together, so
-//! `park = "Z"` leaves `fold_parked` on no key.
+//! `park = "Z"` leaves `fold_parked` on no key. `treetop keys --init` adds every
+//! action to the end of this file under `[keys]`, commented out.
 //! treetop refuses to start on an action it has no such name for, a key it
 //! cannot read, one key in two entries where both are read, a typed key
 //! without Ctrl or Alt for an action read on every screen, a fixed key, or
