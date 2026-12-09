@@ -1955,10 +1955,15 @@ fn draw_help(frame: &mut Frame, area: Rect, p: &Palette, keys: &Keys) {
     let rows: Vec<(String, &str)> = HELP
         .iter()
         .map(|(hints, does)| {
-            let keys: Vec<&str> = hints
+            let keys: Vec<&str> = hints.iter().map(|hint| keys.hint(*hint)).collect();
+            if keys.iter().all(|key| key.is_empty()) {
+                return (String::new(), *does);
+            }
+            // One of a pair on no key keeps its place as `-`, so the
+            // other's key stays beside what it does.
+            let keys: Vec<&str> = keys
                 .iter()
-                .map(|hint| keys.hint(*hint))
-                .filter(|key| !key.is_empty())
+                .map(|key| if key.is_empty() { "-" } else { key })
                 .collect();
             (keys.join(" "), *does)
         })

@@ -5357,13 +5357,18 @@ fn help_lines(groups: &[(&str, &[HelpRow])], keymap: &Keymap) -> Vec<Line<'stati
 }
 
 /// `hints` as one key of a bar or the overlay, each where the keymap has
-/// it, `between` each, an action on no key left out.
+/// it, `between` each: empty when none is on a key, else `-` for one that
+/// is not.
 fn joined(keymap: &Keymap, hints: &[Hint], between: &str) -> String {
-    hints
-        .iter()
-        .map(|hint| keymap.hint(*hint))
-        .filter(|key| !key.is_empty())
-        .collect::<Vec<String>>()
+    let keys: Vec<String> = hints.iter().map(|hint| keymap.hint(*hint)).collect();
+    if keys.iter().all(String::is_empty) {
+        return String::new();
+    }
+    // One of a pair on no key keeps its place as `-`, so the other's key
+    // stays beside what it does.
+    keys.iter()
+        .map(|key| if key.is_empty() { "-" } else { key.as_str() })
+        .collect::<Vec<&str>>()
         .join(between)
 }
 
@@ -11882,6 +11887,13 @@ mod panels_tests {
         app.is_help = true;
         let shown = screen(&app, 220, 60).join("\n");
         assert!(shown.contains(" Y Z     park, fold Parked"), "{shown}");
+        // A row of two actions, one of them on no key, keeps its place.
+        app.keymap = crate::keys::tests::keymap_ok("park = \"Z\"");
+        let shown = screen(&app, 220, 60).join("\n");
+        assert!(shown.contains(" Z -     park, fold Parked"), "{shown}");
+        app.keymap = crate::keys::tests::keymap_ok("park = []");
+        let shown = screen(&app, 220, 60).join("\n");
+        assert!(shown.contains(" - Z     park, fold Parked"), "{shown}");
         // A row with none of its actions on a key is left out.
         app.keymap = crate::keys::tests::keymap_ok("park = []\nfold_parked = []");
         let shown = screen(&app, 220, 60).join("\n");

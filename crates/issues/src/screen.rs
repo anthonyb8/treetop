@@ -3541,6 +3541,25 @@ mod tests {
         assert!(!drawn.contains("fold the status"), "{drawn}");
     }
 
+    #[test]
+    fn one_of_a_pair_on_no_key_keeps_its_place_in_the_overlay() {
+        let keys = Keys::new(
+            move |key| Keys::default().command(key).filter(|c| *c != Command::Fold),
+            move |command| {
+                if command == Command::Fold {
+                    String::new()
+                } else {
+                    Keys::default().label(command).to_string()
+                }
+            },
+        );
+        let (screen, _) = screen();
+        let mut screen = screen.with_keys(keys);
+        screen.handle_key(key(KeyCode::Char('?')));
+        let drawn = drawn_with(&screen, &crate::NoTrees, 100).join("\n");
+        assert!(drawn.contains(" - Z "), "{drawn}");
+    }
+
     fn reading(fake: Fake) -> Screen {
         let mut screen = Screen::new(vec![Arc::new(fake)], 0, Vec::new());
         // As a terminal that answers in no graphics of its own would.
