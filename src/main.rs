@@ -28,6 +28,7 @@ mod hook;
 mod jobs;
 mod keel;
 mod keeper;
+mod keys;
 mod live;
 mod marks;
 mod naming;
@@ -1577,6 +1578,12 @@ fn main() -> Result<()> {
     {
         return update::run(rest.first().map(String::as_str));
     }
+    // `treetop keys` reads only the config, so it works anywhere.
+    if args == ["keys"] {
+        let keymap = keys::Keymap::load().map_err(anyhow::Error::msg)?;
+        println!("{}", keymap.table());
+        return Ok(());
+    }
     // `treetop serve` serves the pool treetop would open here, as the
     // screen does from outside any repository.
     if let [command, rest @ ..] = args.as_slice()
@@ -1596,6 +1603,10 @@ fn main() -> Result<()> {
     if !args.is_empty() && !is_issues {
         return cli::run(&args, &checkout, &start);
     }
+
+    // A bad `[keys]` stops treetop here, where it can be read, rather than
+    // behind the screen.
+    keys::Keymap::load().map_err(anyhow::Error::msg)?;
 
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
