@@ -323,7 +323,10 @@ impl Pr {
     /// review: Mergify's checks, CodeRabbit's review, how it stands against
     /// its base, and GitHub's auto-merge.
     fn services(&self) -> Vec<String> {
+        // Mergify's queue check ends `neutral` while the PR waits for the
+        // queue's conditions, which is not a pass.
         let word = |check: &Check| match check.outcome() {
+            Outcome::Passed if check.conclusion.as_deref() == Some("NEUTRAL") => "waiting",
             Outcome::Passed => "passed",
             Outcome::Failed => "failed",
             Outcome::Pending => "running",
@@ -1170,6 +1173,7 @@ mod tests {
       {"number":42,"headRefName":"s/conflicts","state":"OPEN","reviewDecision":"REVIEW_REQUIRED","baseRefName":"main","mergeStateStatus":"DIRTY","autoMergeRequest":{"mergeMethod":"SQUASH"},"statusCheckRollup":[]},
       {"number":43,"headRefName":"s/reviewing","state":"OPEN","reviewDecision":"","statusCheckRollup":[
         {"__typename":"CheckRun","name":"test","status":"COMPLETED","conclusion":"SUCCESS"},
+        {"__typename":"CheckRun","name":"Mergify Merge Queue","status":"COMPLETED","conclusion":"NEUTRAL"},
         {"__typename":"StatusContext","context":"CodeRabbit","state":"PENDING"}]}
     ]"#;
 
@@ -1213,7 +1217,11 @@ mod tests {
         );
         assert_eq!(
             detail("s/reviewing"),
-            ["checks 1 passed", "coderabbit reviewing"],
+            [
+                "checks 1 passed",
+                "mergify Mergify Merge Queue: waiting",
+                "coderabbit reviewing"
+            ],
             "CodeRabbit reviewing is not CI still running"
         );
     }
