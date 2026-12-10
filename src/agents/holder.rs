@@ -46,6 +46,8 @@ fn parse(text: &str) -> Option<Agent> {
         context: None,
         spend: None,
         label: None,
+        dir: None,
+        issue: None,
     })
 }
 

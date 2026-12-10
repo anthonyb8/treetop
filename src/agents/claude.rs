@@ -105,7 +105,7 @@ struct Session {
 pub fn config_dir() -> Option<PathBuf> {
     std::env::var_os("CLAUDE_CONFIG_DIR")
         .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| Path::new(&home).join(".claude")))
+        .or_else(|| std::env::home_dir().map(|home| Path::new(&home).join(".claude")))
 }
 
 /// Every config dir sessions are found in, the first where new agents
@@ -1271,9 +1271,151 @@ fn stop(args: &Value) -> Result<Value, Error> {
 fn remove(args: &Value) -> Result<Value, Error> {
     let id = required(args, "id")?;
     let home = home_for(id)?;
-    set_pinned(&home, &[id], false)?;
+    let tree = read_job(&home, id).and_then(|job| job.worktree_path);
+    // `claude rm` deletes the job's worktree too and refuses where that
+    // loses work, saying only how to force it; this says why it is kept.
+    if let Some(tree) = &tree
+        && let Some(why) = unsaved(tree)
+    {
+        return Err(Error::new(
+            Code::Conflict,
+            format!(
+                "kept: its worktree {} has {why}; commit and push them, then delete it again",
+                tree.display()
+            ),
+        ));
+    }
+    // Stopped first, so it writes down the commands it leaves running, and
+    // those ended, so none holds its worktree's files while it is deleted.
+    stop(args)?;
+    end_leftovers(&home.join("jobs").join(id), tree.as_deref());
     claude(&home, &["rm", id], None)?;
     Ok(json!({}))
+}
+
+/// Ends what a stopped job left running: the background shells its
+/// `adopt.json` names, each only while the same process holds its pid, and
+/// what was started from its own worktree, `tree`, such as a dev server
+/// those shells launched, which outlives them.
+fn end_leftovers(job_dir: &Path, tree: Option<&Path>) {
+    let mut pids = adopted(&fs::read_to_string(job_dir.join("adopt.json")).unwrap_or_default())
+        .into_iter()
+        .filter(|(pid, start)| crate::live::stat(*pid).is_some_and(|s| s.start == *start))
+        .map(|(pid, _)| pid)
+        .collect::<Vec<_>>();
+    pids.extend(tree.map(started_in).unwrap_or_default());
+    pids.retain(|pid| *pid != std::process::id());
+    for pid in pids {
+        end(pid);
+    }
+}
+
+/// The pid and start time of each background shell an `adopt.json` names.
+fn adopted(text: &str) -> Vec<(u32, u64)> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Shell {
+        pid: u32,
+        #[serde(default)]
+        proc_start: Value,
+    }
+    #[derive(Deserialize)]
+    struct Adopt {
+        #[serde(default)]
+        shells: Vec<Shell>,
+    }
+    serde_json::from_str::<Adopt>(text)
+        .map(|adopt| adopt.shells)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|shell| {
+            let start = match shell.proc_start {
+                Value::String(text) => text.parse().ok(),
+                Value::Number(number) => number.as_u64(),
+                _ => None,
+            }?;
+            Some((shell.pid, start))
+        })
+        .collect()
+}
+
+/// The processes started from `tree`: on Windows, which keeps no readable
+/// cwd, those whose command line names it; elsewhere those working in it.
+#[cfg(windows)]
+fn started_in(tree: &Path) -> Vec<u32> {
+    const LIST: &str = "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and \
+        $_.CommandLine.Contains($env:TREETOP_TREE) } | ForEach-Object { $_.ProcessId }";
+    let Ok(out) = Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", LIST])
+        .env("TREETOP_TREE", tree)
+        .output()
+    else {
+        return Vec::new();
+    };
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|line| line.trim().parse().ok())
+        .collect()
+}
+
+#[cfg(unix)]
+fn started_in(tree: &Path) -> Vec<u32> {
+    let Ok(entries) = fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| {
+            let pid = entry.file_name().to_str()?.parse().ok()?;
+            fs::read_link(entry.path().join("cwd"))
+                .ok()?
+                .starts_with(tree)
+                .then_some(pid)
+        })
+        .collect()
+}
+
+/// Ends `pid` and, on Windows, every process it started.
+fn end(pid: u32) {
+    let pid = pid.to_string();
+    let mut command = if cfg!(windows) {
+        let mut command = Command::new("taskkill");
+        command.args(["/T", "/F", "/PID", &pid]);
+        command
+    } else {
+        let mut command = Command::new("kill");
+        command.args(["-TERM", &pid]);
+        command
+    };
+    let _ = command
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+}
+
+/// What deleting `tree` would lose: changes not committed, or commits on
+/// no remote. None for a tree that is gone or not a repository.
+fn unsaved(tree: &Path) -> Option<&'static str> {
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(tree)
+            .args(args)
+            .output()
+            .ok()?;
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+    };
+    if !tree.is_dir() {
+        return None;
+    }
+    if git(&["status", "--porcelain"]).is_some_and(|s| !s.is_empty()) {
+        return Some("uncommitted changes");
+    }
+    git(&["log", "-1", "--format=%h", "HEAD", "--not", "--remotes"])
+        .is_some_and(|s| !s.is_empty())
+        .then_some("commits not pushed")
 }
 
 /// Every background job that worked in `dir` or under it, in any state:
@@ -1366,7 +1508,7 @@ const USAGE_LIMIT: Duration = Duration::from_secs(10);
 fn account_path(name: &str, inside: &str) -> Option<PathBuf> {
     match std::env::var_os("CLAUDE_CONFIG_DIR") {
         Some(dir) => Some(Path::new(&dir).join(name)),
-        None => std::env::var_os("HOME").map(|home| Path::new(&home).join(inside).join(name)),
+        None => std::env::home_dir().map(|home| Path::new(&home).join(inside).join(name)),
     }
 }
 
@@ -1552,6 +1694,51 @@ pub fn op(op: &str, args: &Value) -> Result<Value, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_shells_a_job_left_are_read_from_its_adopt_file() {
+        let adopt = r#"{"origin":"exit","shells":[
+            {"pid":11272,"procStart":"134412221698976007","command":"npm run dev"},
+            {"pid":7,"procStart":42},
+            {"pid":8}],"cron":[]}"#;
+        assert_eq!(adopted(adopt), [(11272, 134_412_221_698_976_007), (7, 42)]);
+        assert!(adopted("not json").is_empty());
+    }
+
+    #[test]
+    fn a_worktree_with_work_on_no_remote_is_unsaved() {
+        let tree = std::env::temp_dir().join(format!("treetop-unsaved-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tree);
+        fs::create_dir_all(&tree).unwrap();
+        let git = |args: &[&str]| {
+            assert!(
+                Command::new("git")
+                    .arg("-C")
+                    .arg(&tree)
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        };
+        git(&["init", "-q"]);
+        assert_eq!(unsaved(&tree), None, "nothing yet");
+        fs::write(tree.join("a.txt"), "a").unwrap();
+        assert_eq!(unsaved(&tree), Some("uncommitted changes"));
+        git(&["add", "."]);
+        git(&[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qm",
+            "a",
+        ]);
+        assert_eq!(unsaved(&tree), Some("commits not pushed"));
+        assert_eq!(unsaved(&tree.join("gone")), None);
+        fs::remove_dir_all(tree).unwrap();
+    }
 
     #[test]
     fn a_reply_behind_a_large_snapshot_still_counts_as_the_last_turn() {

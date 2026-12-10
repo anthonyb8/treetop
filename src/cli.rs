@@ -614,7 +614,8 @@ fn give_back(checkout: &Path, name: &str, start: &Path) -> Result<()> {
     Ok(())
 }
 
-#[cfg(test)]
+// shortcut: these tests use the jobs tests' sh-script fakes; port in phase 2.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::agents::{Agent, Source, Status};

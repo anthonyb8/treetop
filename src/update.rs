@@ -5,6 +5,7 @@
 //! place (see `is_replaced`).
 
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -180,6 +181,7 @@ fn replace(target: &Path, binary: &[u8]) -> Result<()> {
     let partial = target.with_extension("new");
     let write = || -> std::io::Result<()> {
         fs::write(&partial, binary)?;
+        #[cfg(unix)]
         fs::set_permissions(&partial, fs::Permissions::from_mode(0o755))?;
         fs::rename(&partial, target)
     };
@@ -209,8 +211,62 @@ fn without_deleted(exe: &Path) -> (PathBuf, bool) {
     }
 }
 
+/// On Windows a running binary cannot be replaced, so the `treetop` command
+/// runs a copy and names the build it copied in `TREETOP_BUILD`: a build
+/// newer than the copy running is one to restart on; then its path.
+#[cfg(windows)]
+pub fn is_replaced() -> Option<PathBuf> {
+    let build = PathBuf::from(std::env::var_os("TREETOP_BUILD")?);
+    let running = std::env::current_exe().ok()?;
+    is_built_after(&build, &running).then_some(build)
+}
+
+/// `build` was written after `running`; false where either cannot be read.
+#[cfg(windows)]
+fn is_built_after(build: &Path, running: &Path) -> bool {
+    let time = |path: &Path| fs::metadata(path).and_then(|m| m.modified()).ok();
+    time(build)
+        .zip(time(running))
+        .is_some_and(|(built, ran)| built > ran)
+}
+
+/// Copies `build` beside the running binary, so the build is not locked,
+/// and keeps the build's time so it does not read as replaced again.
+#[cfg(windows)]
+pub fn stage(build: &Path) -> Result<PathBuf> {
+    let exe = std::env::current_exe().context("finding the running binary")?;
+    let dir = exe
+        .parent()
+        .context("finding the running binary's folder")?;
+    stage_in(build, dir, std::process::id())
+}
+
+/// Each restart's copy takes a name of its own, by the process staging it:
+/// every treetop before it in this console still runs, waiting on the one
+/// it started, so its file is locked and cannot be copied over. Copies left
+/// by treetops that have ended are removed; locked ones stay.
+#[cfg(windows)]
+fn stage_in(build: &Path, dir: &Path, pid: u32) -> Result<PathBuf> {
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().to_lowercase();
+        if name.starts_with("treetop-next") && name.ends_with(".exe") {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+    let to = dir.join(format!("treetop-next-{pid}.exe"));
+    fs::copy(build, &to)
+        .with_context(|| format!("copying {} to {}", build.display(), to.display()))?;
+    let built = fs::metadata(build).and_then(|m| m.modified())?;
+    fs::File::options()
+        .write(true)
+        .open(&to)?
+        .set_modified(built)?;
+    Ok(to)
+}
+
 /// Whether the running binary has been replaced on disk since it started,
 /// as an update or a release install does; then the path to start instead.
+#[cfg(unix)]
 pub fn is_replaced() -> Option<PathBuf> {
     let exe = fs::read_link("/proc/self/exe").ok()?;
     let (path, is_deleted) = without_deleted(&exe);
@@ -220,6 +276,59 @@ pub fn is_replaced() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn a_build_newer_than_the_running_copy_is_staged_with_its_time() {
+        let dir = std::env::temp_dir().join(format!("treetop-stage-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let (build, running) = (dir.join("build.exe"), dir.join("running.exe"));
+        fs::write(&running, b"old").unwrap();
+        fs::write(&build, b"new").unwrap();
+        let later = std::time::SystemTime::now() + Duration::from_secs(60);
+        fs::File::options()
+            .write(true)
+            .open(&build)
+            .unwrap()
+            .set_modified(later)
+            .unwrap();
+        assert!(is_built_after(&build, &running));
+        assert!(!is_built_after(&running, &build));
+        assert!(
+            !is_built_after(&dir.join("gone.exe"), &running),
+            "no build, no restart"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_second_restart_stages_beside_a_copy_still_running() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        let dir = std::env::temp_dir().join(format!("treetop-restage-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let build = dir.join("build.exe");
+        fs::write(&build, b"new").unwrap();
+        fs::write(dir.join("treetop-next-1.exe"), b"ended").unwrap();
+        // A running copy is locked: a handle shared with nobody stands in.
+        let running = dir.join("treetop-next-2.exe");
+        fs::write(&running, b"running").unwrap();
+        let lock = fs::File::options()
+            .read(true)
+            .share_mode(0)
+            .open(&running)
+            .unwrap();
+        let staged = stage_in(&build, &dir, 3).unwrap();
+        assert_eq!(staged, dir.join("treetop-next-3.exe"));
+        assert_eq!(fs::read(&staged).unwrap(), b"new");
+        assert!(
+            !dir.join("treetop-next-1.exe").exists(),
+            "an ended copy goes"
+        );
+        assert!(running.exists(), "a running copy stays");
+        drop(lock);
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn the_latest_release_is_the_tag_its_page_lands_on() {

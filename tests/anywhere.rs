@@ -1,5 +1,8 @@
 //! `--help` and `--version` answer from any directory, the way a user checks
 //! what is installed, inside a repository or not.
+// shortcut: these tests drive fake programs written as sh scripts; port them
+// to Windows (e.g. .cmd fakes) in phase 2.
+#![cfg(unix)]
 
 use std::process::Command;
 

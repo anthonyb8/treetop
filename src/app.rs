@@ -2,7 +2,7 @@
 //! the rules about what may be returned or destroyed are testable.
 
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -59,10 +59,21 @@ pub fn report_state(report: &Report, trees: &[Tree]) -> State {
     else {
         return report.state;
     };
+    // When it said so: the time of its last step in that state, since Claude
+    // Code rewrites the job's state file as it works, keeping it ever new.
     let wrote = report
-        .updated
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |since| since.as_secs());
+        .steps
+        .iter()
+        .rev()
+        .find(|step| step.state == Some(report.state))
+        .and_then(|step| step.at)
+        .and_then(|at| u64::try_from(at).ok())
+        .unwrap_or_else(|| {
+            report
+                .updated
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |since| since.as_secs())
+        });
     // Past it: a prompt typed to it since, or a reply well after it.
     let is_past = agent.answered_at.is_some_and(|at| at > wrote)
         || agent.active_at.is_some_and(|at| at > wrote + REPORT_SLACK);
@@ -73,6 +84,8 @@ pub fn report_state(report: &Report, trees: &[Tree]) -> State {
         }
         (State::Blocked, Some(Status::Idle)) if is_past => State::Done,
         (State::Blocked, Some(Status::Busy)) if is_past => State::Working,
+        // Prompted again since it finished: working on that.
+        (State::Done, Some(Status::Busy)) if is_past => State::Working,
         (State::Working, Some(Status::Idle)) if agent.active_at.is_some() => State::Done,
         (state, _) => state,
     }
@@ -133,6 +146,8 @@ pub struct Picker {
     pub selected: usize,
     /// What narrows it, by name, while `/` has the keys.
     pub query: Option<String>,
+    /// It lists repositories to add, not the workspaces.
+    pub is_adding: bool,
 }
 
 impl Picker {
@@ -176,6 +191,9 @@ pub struct Command {
 enum Run {
     Key(KeyEvent),
     Open(String),
+    /// Starts typing a filter for the trees, which `/` did before it opened
+    /// the palette.
+    Filter,
     Issues,
     Plan,
 }
@@ -214,7 +232,7 @@ const POOL_COMMANDS: [(&str, &str); 11] = [
     ("Issues", "Tab"),
     ("Switch workspace", "w"),
     ("Scratch chats", "C"),
-    ("Filter the trees", "/"),
+    ("Filter the trees", ""),
     ("Two windows, or one", "^\\"),
     ("Zoom the table or the windows", "^F"),
     ("Every key", "?"),
@@ -231,7 +249,7 @@ const PANELS_COMMANDS: [(&str, &str); 10] = [
     ("Issues", ""),
     ("Switch workspace", "w"),
     ("Scratch chats", "C"),
-    ("Filter the trees", "/"),
+    ("Filter the trees", ""),
     ("Every key", "?"),
     ("Quit", "q"),
 ];
@@ -329,6 +347,9 @@ pub enum Group {
     Free,
     /// The trees set aside, not worked on at all.
     Parked,
+    /// The trees held with no agent session in them, folded away until
+    /// opened, so the list shows only trees with work going on.
+    NoAgent,
 }
 
 /// A row of the list: a group's heading, or a tree.
@@ -343,6 +364,11 @@ pub enum ListRow<'a> {
         is_folded: bool,
     },
     Tree(&'a Tree),
+    /// One of a tree's agents after its first, on a row under the tree.
+    Agent {
+        tree: &'a Tree,
+        agent: &'a Agent,
+    },
 }
 
 /// The scratch chats `C` lists, under a first line that starts a new one.
@@ -509,6 +535,8 @@ pub enum Outcome {
     Queue(Vec<Job>),
     /// Read the workspaces and open the picker on them.
     Workspaces,
+    /// Look for repositories to add as workspaces and list them.
+    FindRepos,
     /// Read the scratch chats and open their list.
     Scratches,
     /// Start a scratch chat and open it once it runs.
@@ -517,6 +545,9 @@ pub enum Outcome {
     RemoveScratch(Scratch),
     /// Show the pool of the repository checked out here instead.
     Switch(PathBuf),
+    /// Take the repository checked out here off the workspaces `w` lists;
+    /// its files stay where they are.
+    Forget(PathBuf),
     /// Start the newer treetop installed over this one, on this workspace.
     Restart,
     /// Make this change to an issue, or comment on it.
@@ -810,6 +841,8 @@ pub struct App {
     landings: Vec<Job>,
     /// The Parked group is open, showing the trees set aside.
     pub is_parked_open: bool,
+    /// The No agent group is open, showing the held trees with no session.
+    pub is_no_agent_open: bool,
     /// When an ask's chat last opened by itself.
     pub ask_opened: Option<Instant>,
     /// The same in the panels, where it starts open.
@@ -821,6 +854,12 @@ pub struct App {
     is_cursor_placed: bool,
     /// An agent writing the handoff for the one that takes over from it.
     handing: Option<Handing>,
+    /// `E` was pressed once on the agent with this job id, and again
+    /// deletes it.
+    deleting: Option<String>,
+    /// The agent each tree's delete under way is deleting, by its job id,
+    /// so its own row says so rather than its tree's.
+    pub removing: HashMap<PathBuf, String>,
     /// The tab the window under the table shows.
     pub tab: WindowTab,
     /// The window under the table has the keys, in Normal: treetop's keys
@@ -860,6 +899,9 @@ pub struct App {
     /// one has its keys and treetop can read it: one question, one choice.
     /// main reads it off the chat's screen each pass.
     pub dialog: Option<Vec<String>>,
+    /// Each tree's agents by name, in the order they were first seen, for
+    /// `agents_in_order`.
+    agent_order: HashMap<PathBuf, Vec<String>>,
     /// What each panel's cursor was on.
     held: HeldCursors,
     /// The window's chat shows a draft in its input box, as last drawn.
@@ -1035,6 +1077,27 @@ struct Held {
     on: Option<String>,
 }
 
+/// What a workspace had on screen when `w` left it: the screen, panel,
+/// window tab, folds, filter and cursors. Reads in flight are left out, as
+/// their answers went to the workspace's run that ended.
+#[derive(Debug, Clone, Default)]
+pub struct View {
+    tree: Option<PathBuf>,
+    is_issues: bool,
+    is_plan: bool,
+    panel: Panel,
+    is_window_focused: bool,
+    tab: WindowTab,
+    zoom: Option<Zoom>,
+    folded: BTreeSet<Group>,
+    is_parked_shut: bool,
+    filter: String,
+    held: HeldCursors,
+    issue_view: Option<(Key, IssueView)>,
+    keel_at: Option<(PathBuf, usize)>,
+    plan_at: usize,
+}
+
 /// Every panel's cursor, as last held.
 #[derive(Debug, Clone, Default)]
 struct HeldCursors {
@@ -1192,8 +1255,30 @@ impl App {
             Some(Shelf::Parked) => Group::Parked,
             Some(Shelf::Backburner) => Group::Backburner,
             None if !tree.is_held() => Group::Free,
+            None if self.is_idle(tree) => Group::NoAgent,
             None => Group::Base(self.base_of(tree).unwrap_or_default()),
         })
+    }
+
+    /// `tree`, one treetop leased, is held with no agent session in it, once
+    /// agents have been read: none running nor stopped, nothing starting there, and its lease
+    /// not just taken, so a tree whose agent is on its way stays in place.
+    fn is_idle(&self, tree: &Tree) -> bool {
+        const STARTING: u64 = 120;
+        let now = std::time::SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs());
+        // Only a tree treetop leased: one another tool holds is its own.
+        let Some(record) = tree.sidecar.as_ref() else {
+            return false;
+        };
+        let is_new = record.leased_at + STARTING > now;
+        let is_starting = self.jobs.get(&tree.path).is_some_and(|s| s.is_active())
+            || self.opening.as_ref().is_some_and(|o| o.tree == tree.name);
+        self.is_agents_read
+            && !is_new
+            && !is_starting
+            && tree.agents.iter().all(|a| assistant::is_assistant(&a.name))
     }
 
     /// What `Z` does to Parked as it stands.
@@ -1221,6 +1306,7 @@ impl App {
             // Open in the panels, as another workspace's are, until folded.
             Group::Parked if self.shows_panels() => self.is_parked_shut,
             Group::Parked => !self.is_parked_open,
+            Group::NoAgent => !self.is_no_agent_open,
             // One row of numbers in the panels layout, never opened.
             Group::Free if self.shows_panels() => true,
             _ => self.folded.contains(group),
@@ -1241,6 +1327,7 @@ impl App {
     fn toggle_fold(&mut self, group: &Group) {
         match group {
             Group::Parked => self.toggle_parked(),
+            Group::NoAgent => self.is_no_agent_open = !self.is_no_agent_open,
             _ => {
                 if !self.folded.remove(group) {
                     self.folded.insert(group.clone());
@@ -1278,9 +1365,19 @@ impl App {
         // The panels layout puts the free trees last, after those shelved.
         let is_panels = self.shows_panels();
         let shelved = if is_panels {
-            [Group::Backburner, Group::Parked, Group::Free]
+            [
+                Group::NoAgent,
+                Group::Backburner,
+                Group::Parked,
+                Group::Free,
+            ]
         } else {
-            [Group::Backburner, Group::Free, Group::Parked]
+            [
+                Group::NoAgent,
+                Group::Backburner,
+                Group::Free,
+                Group::Parked,
+            ]
         };
         let rank = |group: &Group| match group {
             Group::Base(base) => bases.iter().position(|b| b == base).unwrap_or(0),
@@ -1321,19 +1418,136 @@ impl App {
                 group,
             });
             if !is_folded {
-                rows.extend(members.into_iter().map(ListRow::Tree));
+                // The heading stands for the main checkout alone; each of its
+                // agents gets a row under it, and so does each of its
+                // sessions stopped in the last day, newest first, so a
+                // finished one can be opened again.
+                if let Some(tree) = self.trees.iter().find(|t| t.is_main).filter(|_| is_mains) {
+                    let more = self.agents_in_order(tree).into_iter();
+                    rows.extend(more.map(|agent| ListRow::Agent { tree, agent }));
+                    let mut stopped = Self::recently_stopped(tree);
+                    stopped.sort_by_key(|a| std::cmp::Reverse(a.active_at));
+                    rows.extend(
+                        stopped
+                            .into_iter()
+                            .map(|agent| ListRow::Agent { tree, agent }),
+                    );
+                }
+                for tree in members {
+                    rows.push(ListRow::Tree(tree));
+                    // Its other agents each get a row of their own under it,
+                    // the newest last, so each one's chat can be opened.
+                    let more = self.agents_in_order(tree).into_iter().skip(1);
+                    rows.extend(more.map(|agent| ListRow::Agent { tree, agent }));
+                }
             }
         }
         rows
     }
 
-    /// Where a tree goes within its group: waiting on you first, then the
-    /// most recently active, the rest keeping pool order.
-    pub fn order_in_group(&self, tree: &Tree) -> (bool, std::cmp::Reverse<Option<u64>>) {
-        (
-            !self.needs_you(tree),
-            std::cmp::Reverse(self.active_at(tree)),
-        )
+    /// The tree's agents as its rows list them: in the order they were first
+    /// seen, so the one a tree started with keeps its row and a new one goes
+    /// under it, whatever each is doing. Agents not seen yet keep
+    /// `agents_of`'s order, after the rest.
+    pub fn agents_in_order<'t>(&self, tree: &'t Tree) -> Vec<&'t Agent> {
+        let mut agents = Self::agents_of(tree);
+        if let Some(seen) = self.agent_order.get(&tree.path) {
+            let at = |a: &Agent| seen.iter().position(|n| *n == a.name).unwrap_or(usize::MAX);
+            agents.sort_by_key(|a| at(a));
+        }
+        agents
+    }
+
+    /// Notes each tree's agents not seen before, after those that were, in
+    /// `agents_of`'s order, so `agents_in_order` keeps them where they are.
+    fn note_agents(&mut self) {
+        for tree in &self.trees {
+            let seen = self.agent_order.entry(tree.path.clone()).or_default();
+            for agent in Self::agents_of(tree) {
+                if !seen.contains(&agent.name) {
+                    seen.push(agent.name.clone());
+                }
+            }
+        }
+    }
+
+    /// The agent under the cursor: the one an agent row is of, else the
+    /// first of the tree's that has a chat.
+    pub fn current_agent(&self) -> Option<&Agent> {
+        match self.rows().get(self.selected) {
+            Some(ListRow::Agent { agent, .. }) => Some(agent),
+            Some(ListRow::Tree(tree)) => self.lead_agent(tree),
+            _ => None,
+        }
+    }
+
+    /// The first of the tree's agents, in row order, that has a chat.
+    fn lead_agent<'t>(&self, tree: &'t Tree) -> Option<&'t Agent> {
+        self.agents_in_order(tree)
+            .into_iter()
+            .find(|agent| agent.attach.is_some())
+    }
+
+    /// The cursor's tree and, on an agent row, its agent's name.
+    fn cursor_place(&self) -> Option<(PathBuf, Option<String>)> {
+        match self.rows().get(self.selected)? {
+            ListRow::Tree(tree) => Some((tree.path.clone(), None)),
+            ListRow::Agent { tree, agent } => {
+                Some((tree.path.clone(), Some(Self::agent_key(agent).to_string())))
+            }
+            ListRow::Heading { .. } => None,
+        }
+    }
+
+    /// What an agent row is known by while the cursor is away: its job,
+    /// which stays when Claude Code retitles the agent, else its name.
+    fn agent_key(agent: &Agent) -> &str {
+        agent.job.as_deref().unwrap_or(&agent.name)
+    }
+
+    /// Puts the cursor back where `cursor_place` found it: on the tree's
+    /// row, or on its agent's row while that is still listed.
+    fn put_cursor(&mut self, place: Option<(PathBuf, Option<String>)>) {
+        let Some((path, agent)) = place else {
+            return;
+        };
+        self.reselect(Some(path.clone()));
+        if let Some(agent) = agent {
+            self.reselect_agent(&path, &agent);
+        }
+    }
+
+    /// Puts the cursor back on the agent row of `name` in the tree at
+    /// `path`, if it is still listed; the tree's own row is left to
+    /// `reselect`.
+    fn reselect_agent(&mut self, path: &Path, name: &str) {
+        let at = self.rows().iter().position(
+            |row| matches!(row, ListRow::Agent { tree, agent } if tree.path == path && (Self::agent_key(agent) == name || agent.name == name)),
+        );
+        if let Some(at) = at {
+            self.selected = at;
+        }
+    }
+
+    /// Puts the cursor on agent `agent` of tree `tree`, by name: on its own
+    /// row when it has one, else on the tree.
+    pub fn select_agent(&mut self, tree: &str, agent: &str) {
+        let Some(path) = self
+            .trees
+            .iter()
+            .find(|t| t.name == tree)
+            .map(|t| t.path.clone())
+        else {
+            return;
+        };
+        self.reselect(Some(path.clone()));
+        self.reselect_agent(&path, agent);
+    }
+
+    /// Where a tree goes within its group: by its number, so rows stay put
+    /// as their agents work, ask and finish; their status says which.
+    pub fn order_in_group(&self, tree: &Tree) -> (Option<u32>, String) {
+        (tree.name.parse().ok(), tree.name.clone())
     }
 
     /// The trees the list shows, in its order: those in open groups.
@@ -1342,7 +1556,7 @@ impl App {
             .into_iter()
             .filter_map(|row| match row {
                 ListRow::Tree(tree) => Some(tree),
-                ListRow::Heading { .. } => None,
+                ListRow::Heading { .. } | ListRow::Agent { .. } => None,
             })
             .collect()
     }
@@ -1485,12 +1699,27 @@ impl App {
             .max()
     }
 
+    /// The main checkout's stopped sessions that worked in the last day,
+    /// which `agents_of` leaves out but its rows list.
+    fn recently_stopped(tree: &Tree) -> Vec<&Agent> {
+        const DAY: u64 = 24 * 60 * 60;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs());
+        tree.agents
+            .iter()
+            .filter(|a| a.status == Some(Status::Cold) && !assistant::is_assistant(&a.name))
+            .filter(|a| a.active_at.is_some_and(|at| at + DAY >= now))
+            .collect()
+    }
+
     /// The tree's agents in the order a row and Enter go by: never an
     /// assistant, which is not the tree's; live ones first, waiting on you,
-    /// then busy, then idle, the most recently active first; stopped ones
-    /// after, since they work nowhere until opened again. The main checkout
-    /// keeps none of its stopped ones: they are sessions once run in place,
-    /// not its agent.
+    /// then busy, then idle; stopped ones after, since they work nowhere
+    /// until opened again; each status in a fixed order, by job, not by
+    /// last activity, which would move rows on every turn. The main
+    /// checkout keeps none of its stopped ones: they are sessions once run
+    /// in place, not its agent.
     pub fn agents_of(tree: &Tree) -> Vec<&Agent> {
         let rank = |agent: &Agent| match agent.status {
             Some(Status::Waiting) => 0,
@@ -1508,7 +1737,8 @@ impl App {
         agents.sort_by(|a, b| {
             rank(a)
                 .cmp(&rank(b))
-                .then(b.active_at.cmp(&a.active_at))
+                .then(a.job.cmp(&b.job))
+                .then(a.pid.cmp(&b.pid))
                 .then(a.name.cmp(&b.name))
         });
         agents
@@ -1524,10 +1754,14 @@ impl App {
         self.current().or(self.main_under_cursor())
     }
 
-    /// The agent the window shows the chat of: the tree's leading agent
-    /// that offers one, as Enter opens it.
+    /// The agent the window shows the chat of, as Enter opens it: the one
+    /// an agent row is of, else the tree's first that offers one.
     pub fn window_agent(&self) -> Option<&Agent> {
-        Self::chat_agent(self.window_tree()?)
+        if self.is_plan {
+            return None;
+        }
+        // A heading has none: the main checkout's agents are on rows.
+        self.current_agent()
     }
 
     /// The agent a window on `tree` shows the chat of.
@@ -1563,7 +1797,7 @@ impl App {
         if tree.is_held() && !tree.is_main {
             tabs.extend([WindowTab::Diff, WindowTab::Pr]);
         }
-        if self.shows_panels() && self.issue_on(tree).is_some() {
+        if self.shows_panels() && self.issue_in(tree).is_some() {
             tabs.push(WindowTab::Issue);
         }
         if self.holding_run(tree).is_some() {
@@ -1648,6 +1882,7 @@ impl App {
                 run: match (*label, *key) {
                     ("Issues", "") => Run::Issues,
                     ("Planning chats", _) => Run::Plan,
+                    ("Filter the trees", _) => Run::Filter,
                     _ => Run::Key(key_event(key)),
                 },
             });
@@ -1706,6 +1941,11 @@ impl App {
                         Run::Key(key) if self.shows_panels() => self.run_on_trees(key),
                         Run::Key(key) => self.handle_key(key),
                         Run::Plan => Outcome::Plan,
+                        Run::Filter => {
+                            self.panel = Panel::Trees;
+                            self.is_filtering = true;
+                            Outcome::Continue
+                        }
                         Run::Issues => {
                             self.is_issues = true;
                             Outcome::Continue
@@ -1720,7 +1960,10 @@ impl App {
                                 self.reveal(path);
                             }
                             self.panel = Panel::Trees;
-                            self.handle_key(KeyEvent::from(KeyCode::Enter))
+                            // Its chat where it has one; else the cursor on it.
+                            self.current()
+                                .and_then(Self::chat_of)
+                                .unwrap_or(Outcome::Continue)
                         }
                     };
                 }
@@ -1761,7 +2004,57 @@ impl App {
 
     /// The issue of the tree under the cursor.
     pub fn shown_issue(&self) -> Option<Key> {
-        self.issue_on(self.window_tree()?)
+        self.issue_in(self.window_tree()?)
+    }
+
+    /// The issue a window on `tree` shows, by its agent, the one under the
+    /// cursor on its tree, else the tree's first: the issue the agent noted
+    /// it works on, else the tree's own, else the one the agent's own
+    /// worktree names, as on the main checkout, where agents work in
+    /// worktrees of their own.
+    pub fn issue_in(&self, tree: &Tree) -> Option<Key> {
+        let is_window = self.window_tree().is_some_and(|t| t.path == tree.path);
+        let agent = if is_window {
+            self.window_agent()
+        } else {
+            Self::chat_agent(tree)
+        };
+        agent
+            .and_then(Self::noted_issue)
+            .or_else(|| self.issue_on(tree))
+            .or_else(|| self.agent_issue(agent?))
+    }
+
+    /// What [2] Trees calls `agent` in `tree`: the ticket it works on, by
+    /// the issue it noted, its own worktree's name, its title, or, for the
+    /// tree's lead alone, the tree's issue; else its title. Another session
+    /// in the tree is not taken to work on the tree's ticket.
+    pub fn agent_title(&self, tree: &Tree, agent: &Agent) -> String {
+        let is_lead = self
+            .agents_in_order(tree)
+            .first()
+            .is_some_and(|lead| std::ptr::eq(*lead, agent));
+        Self::noted_issue(agent)
+            .or_else(|| self.agent_issue(agent))
+            .or_else(|| self.tree_issues.on(None, None, None, Some(&agent.name)))
+            .or_else(|| is_lead.then(|| self.issue_on(tree)).flatten())
+            .map_or_else(|| agent.name.clone(), |key| key.id)
+    }
+
+    /// The issue `agent` noted it works on.
+    fn noted_issue(agent: &Agent) -> Option<Key> {
+        let issue = agent.issue.as_ref()?;
+        Some(Key {
+            source: None,
+            id: issue.id.clone(),
+        })
+    }
+
+    /// The issue `agent`'s own worktree is named for, such as
+    /// `end-1741-masked-query-rpc`.
+    fn agent_issue(&self, agent: &Agent) -> Option<Key> {
+        let name = agent.dir.as_deref()?.file_name()?.to_str()?;
+        self.tree_issues.on(None, None, None, Some(name))
     }
 
     /// The read of the trees' issues that is due, by source.
@@ -1772,7 +2065,13 @@ impl App {
         let keys = self
             .trees
             .iter()
-            .filter_map(|tree| self.issue_on(tree))
+            .flat_map(|tree| {
+                let agents = Self::agents_of(tree).into_iter();
+                let on = self.issue_on(tree);
+                on.into_iter().chain(agents.filter_map(|agent| {
+                    Self::noted_issue(agent).or_else(|| self.agent_issue(agent))
+                }))
+            })
             .collect();
         self.tree_issues.wanted(&keys)
     }
@@ -2021,8 +2320,8 @@ impl App {
             }
             KeyCode::Char('j') | KeyCode::Down => view.scroll = (at + 1).min(last),
             KeyCode::Char('k') | KeyCode::Up => view.scroll = at.saturating_sub(1),
-            KeyCode::Char('d') => view.scroll = (at + half).min(last),
-            KeyCode::Char('u') => view.scroll = at.saturating_sub(half),
+            KeyCode::Char('d') | KeyCode::PageDown => view.scroll = (at + half).min(last),
+            KeyCode::Char('u') | KeyCode::PageUp => view.scroll = at.saturating_sub(half),
             KeyCode::Char('g') | KeyCode::Home => view.scroll = 0,
             KeyCode::Char('G') | KeyCode::End => view.scroll = last,
             _ => return None,
@@ -2318,8 +2617,8 @@ impl App {
             KeyCode::Char('i') | KeyCode::Enter => self.insert_in_window(),
             KeyCode::Char('j') | KeyCode::Down => return Some(Outcome::ScrollChat(1)),
             KeyCode::Char('k') | KeyCode::Up => return Some(Outcome::ScrollChat(-1)),
-            KeyCode::Char('d') => return Some(Outcome::ScrollChat(half)),
-            KeyCode::Char('u') => return Some(Outcome::ScrollChat(-half)),
+            KeyCode::Char('d') | KeyCode::PageDown => return Some(Outcome::ScrollChat(half)),
+            KeyCode::Char('u') | KeyCode::PageUp => return Some(Outcome::ScrollChat(-half)),
             KeyCode::Char('2'..='4' | 'e' | 'w') | KeyCode::Tab => return None,
             _ => {}
         }
@@ -2607,7 +2906,7 @@ impl App {
             self.is_help = false;
             return Outcome::Continue;
         }
-        if is_plain(key) && key.code == KeyCode::Char('?') {
+        if (is_plain(key) && key.code == KeyCode::Char('?')) || key.code == KeyCode::F(1) {
             self.is_help = true;
             return Outcome::Continue;
         }
@@ -2756,12 +3055,25 @@ impl App {
     /// any other key, for the table layout, and while something takes typed
     /// text or a key of its own.
     fn focus_by_number(&mut self, key: KeyEvent) -> bool {
-        let KeyCode::Char(c @ '1'..='4') = key.code else {
-            return false;
-        };
         if !self.shows_panels() || !is_plain(key) || self.is_typing() {
             return false;
         }
+        // → from [2] Trees to [1], the window right of it, and ← back.
+        match key.code {
+            KeyCode::Right if !self.is_window_focused && self.panel == Panel::Trees => {
+                self.focus_window();
+                return true;
+            }
+            KeyCode::Left if self.is_window_focused => {
+                self.is_window_focused = false;
+                self.panel = Panel::Trees;
+                return true;
+            }
+            _ => {}
+        }
+        let KeyCode::Char(c @ '1'..='4') = key.code else {
+            return false;
+        };
         match Panel::ALL
             .into_iter()
             .find(|p| p.number() == c as u8 - b'0')
@@ -2921,11 +3233,10 @@ impl App {
         // The list's groups stand in another order there, the cursor on the
         // same tree.
         let cursor = self
-            .current()
-            .filter(|_| is_shown != self.is_panels_shown)
-            .map(|t| t.path.clone());
+            .cursor_place()
+            .filter(|_| is_shown != self.is_panels_shown);
         self.is_panels_shown = is_shown;
-        self.reselect(cursor);
+        self.put_cursor(cursor);
         if !is_shown && self.is_plan {
             self.leave_plan_window();
             self.is_plan = false;
@@ -2956,8 +3267,8 @@ impl App {
     /// table.
     fn handle_usage_key(&mut self, key: KeyEvent) -> Outcome {
         match key.code {
-            KeyCode::Char('j') => self.scroll_usage(1),
-            KeyCode::Char('k') => self.scroll_usage(-1),
+            KeyCode::Char('j') | KeyCode::Down => self.scroll_usage(1),
+            KeyCode::Char('k') | KeyCode::Up => self.scroll_usage(-1),
             KeyCode::Char('g') => self.scroll_usage(isize::MIN),
             KeyCode::Char('G') => self.scroll_usage(isize::MAX),
             KeyCode::Char('a' | 'q') | KeyCode::Esc => self.is_usage_focused = false,
@@ -2969,7 +3280,7 @@ impl App {
                 self.is_usage_focused = false;
                 return Outcome::Workspaces;
             }
-            KeyCode::Char('?') => self.is_help = true,
+            KeyCode::Char('?') | KeyCode::F(1) => self.is_help = true,
             _ => {}
         }
         Outcome::Continue
@@ -3080,20 +3391,45 @@ impl App {
     /// runs, or a shell in the tree. A cold agent is left closed, since
     /// attaching to it would start it again; Enter does that on purpose.
     pub fn window_chat(&self) -> Option<(Vec<String>, String, String)> {
-        Self::terminal_of(self.window_tree()?, self.shown_tab())
+        let tree = self.window_tree()?;
+        match self.shown_tab() {
+            WindowTab::Chat => Self::chat_terminal(tree, self.window_agent()?),
+            tab => Self::terminal_of(tree, tab),
+        }
+    }
+
+    /// The chat of `agent` in `tree`, as `window_chat` has it: none for a
+    /// cold one.
+    fn chat_terminal(tree: &Tree, agent: &Agent) -> Option<(Vec<String>, String, String)> {
+        if agent.status == Some(Status::Cold) {
+            return None;
+        }
+        Some((agent.attach.clone()?, agent.name.clone(), tree.name.clone()))
     }
 
     /// The terminal a window on `tree` shows on `tab`, as `window_chat`
     /// has it.
     fn terminal_of(tree: &Tree, tab: WindowTab) -> Option<(Vec<String>, String, String)> {
         match tab {
-            WindowTab::Chat => {
-                let agent = Self::chat_agent(tree)?;
-                if agent.status == Some(Status::Cold) {
-                    return None;
-                }
-                Some((agent.attach.clone()?, agent.name.clone(), tree.name.clone()))
+            WindowTab::Chat => Self::chat_terminal(tree, Self::chat_agent(tree)?),
+            #[cfg(windows)]
+            WindowTab::Shell => {
+                // PowerShell in the tree; a quote in the path is doubled, as
+                // a single-quoted PowerShell string takes it.
+                let dir = tree.path.display().to_string().replace('\'', "''");
+                Some((
+                    vec![
+                        "powershell.exe".into(),
+                        "-NoLogo".into(),
+                        "-NoExit".into(),
+                        "-Command".into(),
+                        format!("Set-Location -LiteralPath '{dir}'"),
+                    ],
+                    SHELL.into(),
+                    tree.name.clone(),
+                ))
             }
+            #[cfg(unix)]
             WindowTab::Shell => {
                 let dir = tree.path.display().to_string().replace('\'', "'\\''");
                 let command = format!("cd '{dir}' && exec \"${{SHELL:-sh}}\"");
@@ -3155,7 +3491,7 @@ impl App {
     /// The tree under the cursor; None on a heading.
     pub fn current(&self) -> Option<&Tree> {
         match self.rows().get(self.selected) {
-            Some(ListRow::Tree(tree)) => Some(tree),
+            Some(ListRow::Tree(tree) | ListRow::Agent { tree, .. }) => Some(tree),
             _ => None,
         }
     }
@@ -3214,14 +3550,11 @@ impl App {
     /// Takes the sidecars read on the git clock. A tree absent from the map
     /// has none.
     pub fn apply_sidecars(&mut self, mut sidecars: HashMap<PathBuf, Sidecar>) {
-        let cursor = self
-            .current()
-            .filter(|_| self.is_cursor_held)
-            .map(|t| t.path.clone());
+        let cursor = self.cursor_place().filter(|_| self.is_cursor_held);
         for tree in &mut self.trees {
             tree.sidecar = sidecars.remove(&tree.path).map(Box::new);
         }
-        self.reselect(cursor);
+        self.put_cursor(cursor);
     }
 
     /// Takes the agents read on the git clock. A tree absent from the map has
@@ -3229,15 +3562,18 @@ impl App {
     pub fn apply_agents(&mut self, agents: &HashMap<PathBuf, Vec<Agent>>) {
         // Until agents are first read the list is unsorted, and the cursor
         // stays at the top rather than following a row down.
-        let cursor = self
-            .current()
-            .filter(|_| self.is_agents_read || self.is_cursor_held)
-            .map(|t| t.path.clone());
+        let place = self
+            .cursor_place()
+            .filter(|_| self.is_agents_read || self.is_cursor_held);
         for tree in &mut self.trees {
             tree.agents = agents.get(&tree.path).cloned().unwrap_or_default();
+            for issue in tree.agents.iter().filter_map(|a| a.issue.as_deref()) {
+                self.tree_issues.note(issue);
+            }
         }
+        self.note_agents();
         self.is_agents_read = true;
-        self.reselect(cursor);
+        self.put_cursor(place);
         self.return_cursor();
     }
 
@@ -3245,7 +3581,9 @@ impl App {
     /// processes, agents and git state until the next probe replaces them, and drops
     /// marks and settled job states on trees that have left the pool.
     fn replace_trees(&mut self, mut trees: Vec<Tree>) {
-        let cursor = self.current().map(|t| t.path.clone());
+        let place = self.cursor_place();
+        let cursor = place.as_ref().map(|(path, _)| path.clone());
+        let on_agent = place.and_then(|(_, agent)| agent);
         for tree in &mut trees {
             if let Some(old) = self.trees.iter().find(|old| old.path == tree.path) {
                 tree.processes = old.processes.clone();
@@ -3262,10 +3600,17 @@ impl App {
         self.marked.retain(|p| paths.contains(p));
         self.jobs
             .retain(|path, state| state.is_active() || paths.contains(path));
+        self.note_agents();
         let rows = self.rows();
         let at = cursor.and_then(|c| {
-            rows.iter()
-                .position(|row| matches!(row, ListRow::Tree(t) if t.path == c))
+            let on_agent_row = |row: &ListRow| {
+                matches!(row, ListRow::Agent { tree, agent }
+                    if tree.path == c && on_agent.as_deref() == Some(Self::agent_key(agent)))
+            };
+            rows.iter().position(on_agent_row).or_else(|| {
+                rows.iter()
+                    .position(|row| matches!(row, ListRow::Tree(t) if t.path == c))
+            })
         });
         let last = rows.len().saturating_sub(1);
         let has_tree = rows.iter().any(|row| matches!(row, ListRow::Tree(_)));
@@ -3307,6 +3652,9 @@ impl App {
     /// Records a finished job. A successful preview becomes a review; a failure
     /// stays on its row and its last line goes to the status line.
     pub fn job_finished(&mut self, job: Job, is_ok: bool, output: String) {
+        if job.kind == Kind::Delete {
+            self.removing.remove(&job.key);
+        }
         // A merge's follow-up only says what it found: a failure shows in
         // the detail pane, since the work itself is done. Its stand-in goes,
         // or it would count as running forever and hold up a switch.
@@ -3463,6 +3811,16 @@ impl App {
                 job.tree.name,
                 last_line(&output)
             ));
+        } else if let (Kind::Delete, Some(gone)) = (job.kind, &job.replaces) {
+            // Gone from the list at once, not when the next listing lands.
+            self.jobs.remove(&path);
+            for tree in &mut self.trees {
+                tree.agents
+                    .retain(|a| a.job.as_deref() != Some(gone.id.as_str()));
+            }
+            self.message = Some(format!("deleted {}", gone.agent));
+            let last = self.rows().len().saturating_sub(1);
+            self.selected = self.selected.min(last);
         } else if job.kind == Kind::Preview {
             self.jobs.remove(&path);
             self.reviews.push_back(Review {
@@ -3597,10 +3955,14 @@ impl App {
             }
             KeyCode::Char('j') | KeyCode::Down if is_terminal => return Outcome::ScrollChat(1),
             KeyCode::Char('k') | KeyCode::Up if is_terminal => return Outcome::ScrollChat(-1),
-            KeyCode::Char('d') if is_terminal => return Outcome::ScrollChat(half),
-            KeyCode::Char('u') if is_terminal => return Outcome::ScrollChat(-half),
+            KeyCode::Char('d') | KeyCode::PageDown if is_terminal => {
+                return Outcome::ScrollChat(half);
+            }
+            KeyCode::Char('u') | KeyCode::PageUp if is_terminal => {
+                return Outcome::ScrollChat(-half);
+            }
             KeyCode::Char('I') if self.shows_panels() => return self.show_origin(),
-            KeyCode::Char('?') if self.shows_panels() => self.is_help = true,
+            KeyCode::Char('?') | KeyCode::F(1) if self.shows_panels() => self.is_help = true,
             KeyCode::Char('w') => {
                 self.is_window_focused = false;
                 return Outcome::Workspaces;
@@ -3832,7 +4194,10 @@ impl App {
         // Anything but a scroll moves off the item, so starts it at its top.
         if !matches!(
             key.code,
-            KeyCode::Char('d' | 'u' | 'f' | 'F' | 'O') | KeyCode::Enter
+            KeyCode::Char('d' | 'u' | 'f' | 'F' | 'O')
+                | KeyCode::PageDown
+                | KeyCode::PageUp
+                | KeyCode::Enter
         ) {
             popup.offset = 0;
         }
@@ -3854,12 +4219,18 @@ impl App {
             }
             KeyCode::Down | KeyCode::Char('j') => step(popup, 1),
             KeyCode::Up | KeyCode::Char('k') => step(popup, -1),
-            KeyCode::Char('d') if popup.tab == Tab::Overview => step(popup, SCROLL),
-            KeyCode::Char('u') if popup.tab == Tab::Overview => step(popup, -SCROLL),
-            KeyCode::Char('d') => popup.offset += SCROLL.unsigned_abs(),
-            KeyCode::Char('u') => popup.offset = popup.offset.saturating_sub(SCROLL.unsigned_abs()),
-            KeyCode::Char('g') => popup.selected[index] = 0,
-            KeyCode::Char('G') => step(popup, isize::MAX),
+            KeyCode::Char('d') | KeyCode::PageDown if popup.tab == Tab::Overview => {
+                step(popup, SCROLL)
+            }
+            KeyCode::Char('u') | KeyCode::PageUp if popup.tab == Tab::Overview => {
+                step(popup, -SCROLL)
+            }
+            KeyCode::Char('d') | KeyCode::PageDown => popup.offset += SCROLL.unsigned_abs(),
+            KeyCode::Char('u') | KeyCode::PageUp => {
+                popup.offset = popup.offset.saturating_sub(SCROLL.unsigned_abs())
+            }
+            KeyCode::Char('g') | KeyCode::Home => popup.selected[index] = 0,
+            KeyCode::Char('G') | KeyCode::End => step(popup, isize::MAX),
             KeyCode::Char('z') if popup.tab == Tab::CodeRabbit => {
                 popup.nitpicks = !popup.nitpicks;
                 clamp(popup, &pr);
@@ -4079,11 +4450,27 @@ impl App {
     /// that offers one, in a popup, which starts a cold one again; else the
     /// tree itself, which inside tmux is the pane its agent runs in, or a
     /// window, and outside tmux a shell.
-    fn open_agent(&mut self) -> Outcome {
+    pub fn open_agent(&mut self) -> Outcome {
         let Some(tree) = self.current() else {
             return Outcome::Continue;
         };
-        Self::chat_of(tree).unwrap_or_else(|| Outcome::Enter(tree.clone()))
+        // An agent row opens its own agent; a tree's row its first.
+        if let Some(agent) = self.current_agent()
+            && let Some(command) = agent.attach.clone()
+        {
+            return Outcome::Chat {
+                command,
+                agent: agent.name.clone(),
+                tree: tree.name.clone(),
+            };
+        }
+        // A tree with no agent at all opens the box for a new one, as Claude
+        // Code opens on a prompt; `t` still goes to the tree itself.
+        if tree.agents.is_empty() && !tree.is_main {
+            self.open_start();
+            return Outcome::Continue;
+        }
+        Outcome::Enter(tree.clone())
     }
 
     /// `opened`, what Enter opens, with a chat opened ready to type to, as
@@ -4365,9 +4752,12 @@ impl App {
         self.shares.get(&port).map(|share| share.is_public)
     }
 
-    /// Takes the latest release's tag, kept only when it is newer.
+    /// Takes the latest release's tag, kept only when it is newer. Releases
+    /// ship Linux builds alone, so on Windows none is offered: U there
+    /// restarts on the local build, which the `treetop` command names.
     pub fn apply_release(&mut self, tag: String) {
-        self.newer = crate::update::is_newer(&tag).then_some(tag);
+        let is_installable = !cfg!(windows) && crate::update::is_newer(&tag);
+        self.newer = is_installable.then_some(tag);
     }
 
     /// Agents and reports have both been read, so the pool is known in full.
@@ -4434,12 +4824,9 @@ impl App {
 
     /// Takes the latest reports.
     pub fn apply_reports(&mut self, reports: Vec<Report>) {
-        let cursor = self
-            .current()
-            .filter(|_| self.is_reports_read)
-            .map(|t| t.path.clone());
+        let cursor = self.cursor_place().filter(|_| self.is_reports_read);
         self.reports = reports;
-        self.reselect(cursor);
+        self.put_cursor(cursor);
         self.is_reports_read = true;
     }
 
@@ -4489,13 +4876,12 @@ impl App {
             }
         };
         let cursor = self
-            .current()
-            .filter(|_| self.is_ships_read || self.is_cursor_held)
-            .map(|t| t.path.clone());
+            .cursor_place()
+            .filter(|_| self.is_ships_read || self.is_cursor_held);
         for tree in &mut self.trees {
             tree.ship = ships.remove(&tree.path).map(Box::new);
         }
-        self.reselect(cursor);
+        self.put_cursor(cursor);
         self.is_ships_read = true;
         self.follow_merges();
     }
@@ -4557,11 +4943,24 @@ impl App {
         Outcome::Continue
     }
 
+    /// An agent that is not running reported from the main checkout under
+    /// the cursor, which a resume there starts again.
+    fn main_has_stopped_agent(&self) -> bool {
+        let Some(main) = self.main_under_cursor() else {
+            return false;
+        };
+        main.agents.iter().all(|a| a.pid.is_none())
+            && self
+                .reports
+                .iter()
+                .any(|r| r.dir.as_deref() == Some(main.path.as_path()))
+    }
+
     /// Starts the tree's stopped or failed agent again, in its tree, with its
     /// conversation and the flags it was started with, rather than a fresh
     /// dispatch that would lose them.
     fn resume(&mut self) -> Outcome {
-        let Some(tree) = self.current() else {
+        let Some(tree) = self.current().or(self.main_under_cursor()) else {
             return Outcome::Continue;
         };
         let (name, path) = (tree.name.clone(), tree.path.clone());
@@ -4579,6 +4978,52 @@ impl App {
             return Outcome::Queue(vec![job]);
         };
         Outcome::Continue
+    }
+
+    /// `E`: deletes the agent under the cursor, running or cold, with its
+    /// plugin's `remove` (Claude Code's is `claude rm`), so its session and
+    /// conversation are gone for good. The first press asks; a second on the
+    /// same agent, `confirmed` its job id, deletes it.
+    fn delete_agent(&mut self, confirmed: Option<String>) -> Outcome {
+        let Some(tree) = self.current().or(self.main_under_cursor()).cloned() else {
+            return Outcome::Continue;
+        };
+        let Some(agent) = self.current_agent().cloned() else {
+            self.message = Some(format!("no agent in tree {} to delete", tree.name));
+            return Outcome::Continue;
+        };
+        let (Some(plugin), Some(id)) = (agent.plugin.clone(), agent.job.clone()) else {
+            self.message = Some(format!(
+                "{} is not a background session treetop can delete",
+                agent.name
+            ));
+            return Outcome::Continue;
+        };
+        if self.jobs.get(&tree.path).is_some_and(|s| s.is_active()) {
+            self.message = Some(format!("tree {} already has an action queued", tree.name));
+            return Outcome::Continue;
+        }
+        if confirmed.as_deref() != Some(id.as_str()) {
+            self.message = Some(format!(
+                "E again deletes {} and its conversation for good; any other key keeps it",
+                agent.name
+            ));
+            self.deleting = Some(id);
+            return Outcome::Continue;
+        }
+        self.message = Some(format!("deleting {}...", agent.name));
+        self.removing.insert(tree.path.clone(), id.clone());
+        let job = Job {
+            replaces: Some(Replaced {
+                agent: agent.name,
+                plugin,
+                id,
+            }),
+            ..Job::new(Kind::Delete, tree)
+        };
+        self.jobs
+            .insert(job.key.clone(), JobState::Queued(Kind::Delete));
+        Outcome::Queue(vec![job])
     }
 
     /// `H`: asks the agent in the tree under the cursor to write a handoff,
@@ -4891,6 +5336,49 @@ impl App {
         }
     }
 
+    /// What is on screen, for putting back when `w` comes back to this
+    /// workspace.
+    pub fn view(&self) -> View {
+        View {
+            tree: self.current().map(|t| t.path.clone()),
+            is_issues: self.is_issues,
+            is_plan: self.is_plan,
+            panel: self.panel,
+            is_window_focused: self.is_window_focused,
+            tab: self.tab,
+            zoom: self.zoom,
+            folded: self.folded.clone(),
+            is_parked_shut: self.is_parked_shut,
+            filter: self.filter.clone(),
+            held: self.held.clone(),
+            issue_view: self.issue_view.clone(),
+            keel_at: self.keel_at.clone(),
+            plan_at: self.plan_at,
+        }
+    }
+
+    /// Puts back what `view` had on screen, the cursor on the same tree,
+    /// so the next listing keeps it there.
+    pub fn restore(&mut self, view: View) {
+        self.is_issues = view.is_issues;
+        self.is_plan = view.is_plan;
+        self.panel = view.panel;
+        self.is_window_focused = view.is_window_focused;
+        self.tab = view.tab;
+        self.zoom = view.zoom;
+        self.folded = view.folded;
+        self.is_parked_shut = view.is_parked_shut;
+        self.filter = view.filter;
+        self.held = view.held;
+        self.issue_view = view.issue_view;
+        self.keel_at = view.keel_at;
+        self.plan_at = view.plan_at;
+        if let Some(path) = view.tree {
+            self.reselect(Some(path.clone()));
+            self.is_cursor_placed |= self.current().is_some_and(|t| t.path == path);
+        }
+    }
+
     /// What the assistant is doing, for its badge: None while there is
     /// none to show.
     pub fn assistant_state(&self) -> Option<&'static str> {
@@ -4963,7 +5451,9 @@ impl App {
 
     /// Opens the compose box for a new agent in the tree under the cursor:
     /// a free one is leased for it, a held one keeps its branch. On the main
-    /// checkout's heading it starts there, on whatever it has checked out.
+    /// checkout's heading it starts in a fresh tree, as `N` does, so every
+    /// agent has a row and a branch of its own and none works on top of the
+    /// checkout's own changes.
     fn open_start(&mut self) {
         // On the panels layout's row of free trees, the lowest numbered.
         let free = (self.shows_panels() && self.current_heading() == Some(Group::Free))
@@ -4977,6 +5467,10 @@ impl App {
         else {
             return;
         };
+        if tree.is_main {
+            self.open_dispatch();
+            return;
+        }
         if self.jobs.get(&tree.path).is_some_and(|s| s.is_active()) {
             self.message = Some(format!("tree {} already has an action queued", tree.name));
             return;
@@ -5411,27 +5905,42 @@ impl App {
 
     /// Opens the picker on `choices`, the cursor on the most recent workspace
     /// other than this one, so `w` then Enter goes back and forth between two.
+    /// Opens the workspaces, with a row under them to add a repository,
+    /// so it opens with only this one too.
     pub fn open_picker(&mut self, choices: Vec<Choice>) {
-        if choices.iter().all(|c| c.checkout == self.checkout) {
-            self.message = Some(
-                "no other workspace yet: run treetop once in another pooled repository".into(),
-            );
-            return;
-        }
         let mut picker = Picker {
             choices,
             selected: 0,
             query: None,
+            is_adding: false,
         };
         picker.select_other(&self.checkout);
         self.picker = Some(picker);
+    }
+
+    /// Lists `repos` to add as workspaces, in place of the workspaces.
+    pub fn open_adder(&mut self, repos: Vec<Choice>) {
+        if repos.is_empty() {
+            self.picker = None;
+            self.message =
+                Some("no other git repository found in your home folder or one level down".into());
+            return;
+        }
+        self.picker = Some(Picker {
+            choices: repos,
+            selected: 0,
+            query: None,
+            is_adding: true,
+        });
     }
 
     fn handle_picker_key(&mut self, key: KeyEvent) -> Outcome {
         let Some(picker) = self.picker.as_mut() else {
             return Outcome::Continue;
         };
-        let last = picker.shown().len().saturating_sub(1);
+        // The workspaces end on the row that adds a repository.
+        let has_add_row = !picker.is_adding && picker.query.is_none();
+        let last = (picker.shown().len() + usize::from(has_add_row)).saturating_sub(1);
         if let Some(query) = picker.query.as_mut() {
             let is_narrowed = match key.code {
                 KeyCode::Esc => {
@@ -5464,6 +5973,9 @@ impl App {
             KeyCode::Down | KeyCode::Char('j') => picker.selected = (picker.selected + 1).min(last),
             KeyCode::Up | KeyCode::Char('k') => picker.selected = picker.selected.saturating_sub(1),
             KeyCode::Enter | KeyCode::Char('l') => {
+                if has_add_row && picker.selected == picker.shown().len() {
+                    return Outcome::FindRepos;
+                }
                 let Some(chosen) = picker
                     .shown()
                     .get(picker.selected)
@@ -5481,6 +5993,23 @@ impl App {
                 }
                 return Outcome::Switch(chosen);
             }
+            // Off the list, not off the disk; never the one open here.
+            KeyCode::Char('d') | KeyCode::Delete if !picker.is_adding => {
+                let Some(gone) = picker.shown().get(picker.selected).map(|c| (*c).clone()) else {
+                    return Outcome::Continue;
+                };
+                if gone.checkout == self.checkout {
+                    self.message = Some(format!("{} is open here, so it stays listed", gone.name));
+                    return Outcome::Continue;
+                }
+                picker.choices.retain(|c| c.checkout != gone.checkout);
+                picker.selected = picker.selected.min(last.saturating_sub(1));
+                self.message = Some(format!(
+                    "{} is off the list; its files are untouched",
+                    gone.name
+                ));
+                return Outcome::Forget(gone.checkout);
+            }
             KeyCode::Esc | KeyCode::Char('q' | 'h' | 'w') => self.picker = None,
             _ => {}
         }
@@ -5493,7 +6022,7 @@ impl App {
         let Some(tree) = self.current() else {
             return;
         };
-        let named = self.shows_panels().then(|| self.issue_on(tree)).flatten();
+        let named = self.shows_panels().then(|| self.issue_in(tree)).flatten();
         let ticket = tree.sidecar.as_ref().and_then(|s| s.ticket.clone());
         match ticket.or(named.map(|key| key.id)) {
             Some(ticket) => {
@@ -5737,9 +6266,23 @@ impl App {
     }
 
     /// Quits, or waits for running actions to finish first.
-    /// Restarts on the treetop installed over this one, once no action is
+    /// The bar while treetop restarts: a spinner that turns each tenth of a
+    /// second.
+    pub fn say_restarting(&mut self, elapsed: Duration) {
+        const FRAMES: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+        let frame = FRAMES[(elapsed.as_millis() / 100) as usize % FRAMES.len()];
+        let what = if self.replaced.is_some() {
+            "restarting on the new treetop..."
+        } else {
+            "restarting treetop..."
+        };
+        self.message = Some(format!("{frame} {what}"));
+    }
+
+    /// Restarts on the treetop installed over this one, or installs a newer
+    /// release first, or else restarts this one afresh; once no action is
     /// under way, since a restart would cut one off.
-    fn restart(&mut self) -> Outcome {
+    pub fn restart(&mut self) -> Outcome {
         let to = if self.replaced.is_some() {
             Outcome::Restart
         } else if let Some(tag) = self.newer.clone().filter(|_| !self.is_updating) {
@@ -5748,11 +6291,7 @@ impl App {
         } else if self.is_updating {
             return Outcome::Continue;
         } else {
-            self.message = Some(format!(
-                "treetop {} is the latest",
-                crate::update::current()
-            ));
-            return Outcome::Continue;
+            Outcome::Restart
         };
         match self.active_jobs() {
             0 => to,
@@ -5820,6 +6359,15 @@ impl App {
         }
         if let Some(outcome) = self.answer_by_number(key) {
             return outcome;
+        }
+        // U or F5 restarts from any panel or window in Normal, not only [2],
+        // since [3] and [4] and the window would take it as their own.
+        if matches!(key.code, KeyCode::Char('U') | KeyCode::F(5))
+            && !self.is_typing()
+            && !self.is_inserting
+            && !self.is_quitting
+        {
+            return self.restart();
         }
         if self.statuses.is_some() {
             return self.handle_statuses_key(key);
@@ -6068,11 +6616,16 @@ impl App {
             match (key.code, chat) {
                 (KeyCode::Enter | KeyCode::Char('l'), Some(chat)) => return chat,
                 (_, Some(chat)) => return Self::typing_to(chat),
+                // A stopped agent worked here: start it again with its
+                // conversation, as R does, so its chat can open.
+                _ if self.main_has_stopped_agent() => return self.resume(),
                 (KeyCode::Enter | KeyCode::Char('l'), None) => self.toggle_fold(&group),
                 _ => {}
             }
             return Outcome::Continue;
         }
+        // `E` twice deletes an agent; any other key between keeps it.
+        let deleting = self.deleting.take();
         match key.code {
             KeyCode::Enter | KeyCode::Char('l') => return self.open_agent(),
             // The tree itself, even where Enter would open its agent's chat.
@@ -6096,15 +6649,14 @@ impl App {
             KeyCode::Char('I') => return self.show_origin(),
             KeyCode::Char('m') => self.open_message(),
             KeyCode::Char('q') => return self.quit(),
-            KeyCode::Char('U') => return self.restart(),
-            KeyCode::Char('?') => self.is_help = true,
+            KeyCode::Char('?') | KeyCode::F(1) => self.is_help = true,
             KeyCode::Esc if !self.filter.is_empty() => {
                 self.filter.clear();
                 self.selected = self.first_tree_row();
             }
             KeyCode::Esc => self.marked.clear(),
-            KeyCode::Char('j') => self.move_by(1),
-            KeyCode::Char('k') => self.move_by(-1),
+            KeyCode::Char('j') | KeyCode::Down => self.move_by(1),
+            KeyCode::Char('k') | KeyCode::Up => self.move_by(-1),
             // a, s, d and f move the keys as Alt+H, J, K and L do, on the
             // left hand: the left window, down to the window, up to the
             // table, the right window.
@@ -6114,13 +6666,28 @@ impl App {
             KeyCode::Char('f') => self.move_keys('l'),
             KeyCode::Home | KeyCode::Char('g') => self.move_by(isize::MIN),
             KeyCode::End | KeyCode::Char('G') => self.move_by(isize::MAX),
-            KeyCode::Char('/') => self.is_filtering = true,
+            KeyCode::PageDown => self.move_by(10),
+            KeyCode::PageUp => self.move_by(-10),
+            // As in Claude Code, `/` lists what can be done; filtering the
+            // trees is one of its commands.
+            KeyCode::Char('/') => self.open_palette(),
             KeyCode::Char(' ') => {
                 if let Some(path) = self.current().map(|t| t.path.clone()) {
                     if !self.marked.remove(&path) {
-                        self.marked.insert(path);
+                        self.marked.insert(path.clone());
                     }
-                    self.move_by(1);
+                    // On to the next tree, past this one's agent rows.
+                    loop {
+                        let at = self.selected;
+                        self.move_by(1);
+                        let is_same = matches!(
+                            self.rows().get(self.selected),
+                            Some(ListRow::Agent { tree, .. }) if tree.path == path
+                        );
+                        if !is_same || self.selected == at {
+                            break;
+                        }
+                    }
                 }
             }
             KeyCode::Char('o') => return self.choose_port(Reach::Browser),
@@ -6131,6 +6698,7 @@ impl App {
             KeyCode::Char('F') => return self.read_failure(),
             KeyCode::Char('M') if self.shows_panels() => return self.ask_to_merge(),
             KeyCode::Char('R') => return self.resume(),
+            KeyCode::Char('E') => return self.delete_agent(deleting),
             KeyCode::Char('H') => return self.hand_off(),
             KeyCode::Char('S') => return self.ship(),
             KeyCode::Char('z') => return self.toggle_shelf(Shelf::Parked),
@@ -6157,7 +6725,7 @@ impl App {
                 self.open_pr_view();
                 self.show_tab(WindowTab::Pr);
             }
-            KeyCode::Char('b') => self.open_rename(),
+            KeyCode::Char('b') | KeyCode::F(2) => self.open_rename(),
             KeyCode::Char('r') => {
                 // Destroy is asked inside the return dialog, so it takes
                 // every tree a destroy could, available ones too.
@@ -6268,7 +6836,7 @@ pub(crate) mod tests {
         assert_eq!((app.panel, app.is_window_focused), (Panel::Keel, false));
         // Typing a filter keeps its digits.
         press(&mut app, KeyCode::Char('2'));
-        press(&mut app, KeyCode::Char('/'));
+        run_command(&mut app, "filter the trees");
         press(&mut app, KeyCode::Char('1'));
         assert_eq!((app.panel, app.filter.as_str()), (Panel::Trees, "1"));
     }
@@ -6756,6 +7324,19 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_arrows_move_the_keys_between_trees_and_the_window() {
+        let mut app = crate::marks::tests::in_panels();
+        app.reselect(Some(app.trees[1].path.clone()));
+        app.tab = WindowTab::Info;
+        app.panel = Panel::Trees;
+        press(&mut app, KeyCode::Right);
+        assert!(app.is_window_focused, "→ from [2] Trees");
+        press(&mut app, KeyCode::Left);
+        assert!(!app.is_window_focused, "← back");
+        assert_eq!(app.panel, Panel::Trees);
+    }
+
+    #[test]
     fn one_gives_the_window_the_keys_whatever_it_shows() {
         let mut app = crate::marks::tests::in_panels();
         app.trees[1].agents.clear();
@@ -6866,6 +7447,19 @@ pub(crate) mod tests {
     }
 
     /// Runs the palette's command answering `query` first.
+    #[test]
+    fn arrows_move_the_trees_and_slash_opens_the_commands() {
+        let mut app = crate::marks::tests::in_panels();
+        let start = app.selected;
+        press(&mut app, KeyCode::Down);
+        assert_ne!(app.selected, start, "Down moves the cursor");
+        press(&mut app, KeyCode::Up);
+        assert_eq!(app.selected, start, "Up moves it back");
+        press(&mut app, KeyCode::Char('/'));
+        assert!(app.palette.is_some(), "/ opens the commands");
+        assert!(!app.is_filtering);
+    }
+
     fn run_command(app: &mut App, query: &str) -> Outcome {
         app.open_palette();
         for c in query.chars() {
@@ -7400,6 +7994,8 @@ pub(crate) mod tests {
             context: None,
             spend: None,
             label: None,
+            dir: None,
+            issue: None,
         };
         let interactive = Agent {
             is_background: false,
@@ -7464,17 +8060,20 @@ pub(crate) mod tests {
     #[test]
     fn filter_matches_branch_and_holder() {
         let mut app = app();
-        press(&mut app, KeyCode::Char('/'));
+        run_command(&mut app, "filter the trees");
         for c in "claude".chars() {
             press(&mut app, KeyCode::Char(c));
         }
         press(&mut app, KeyCode::Enter);
         let visible: Vec<&str> = app.visible().iter().map(|t| t.name.as_str()).collect();
         assert_eq!(visible, ["8"]);
-        assert!(
-            matches!(press(&mut app, KeyCode::Enter), Outcome::Enter(t) if t.name == "8"),
-            "with no chat to open, Enter goes to the tree"
+        assert_eq!(
+            press(&mut app, KeyCode::Enter),
+            Outcome::Continue,
+            "with no agent, Enter opens the box for one"
         );
+        assert!(app.prompt.is_some(), "tree 8: the new agent box");
+        app.prompt = None;
     }
 
     #[test]
@@ -7788,6 +8387,7 @@ pub(crate) mod tests {
             .into_iter()
             .map(|row| match row {
                 ListRow::Tree(tree) => tree.name.clone(),
+                ListRow::Agent { agent, .. } => format!("└ {}", agent.name),
                 ListRow::Heading {
                     group,
                     count,
@@ -7799,6 +8399,7 @@ pub(crate) mod tests {
                         Group::Backburner => "backburner".into(),
                         Group::Free => "free".into(),
                         Group::Parked => "parked".into(),
+                        Group::NoAgent => "no agent".into(),
                     };
                     format!("{}{name} {count}", if is_folded { "▸" } else { "▾" })
                 }
@@ -7873,24 +8474,17 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn n_on_the_main_checkouts_heading_starts_an_agent_there_on_its_own_branch() {
+    fn n_on_the_main_checkouts_heading_starts_an_agent_in_a_fresh_tree() {
         let mut app = app_on_main_heading();
         press(&mut app, KeyCode::Char('n'));
-        assert!(
-            !app.prompt.as_ref().unwrap().names_branch(),
-            "the main checkout keeps what it has checked out"
-        );
         type_in(&mut app, "why is the build slow");
         let job = queued(press(&mut app, KeyCode::Enter)).remove(0);
         assert_eq!(job.kind, Kind::Start);
-        assert!(job.tree.is_main, "no tree is leased for it");
-        let launch = job.launch.unwrap();
-        assert!(!launch.is_new_tree);
-        assert_eq!(launch.branch, None);
-        assert_eq!(
-            app.message.as_deref(),
-            Some("starting an agent in the main checkout...")
+        assert!(
+            !job.tree.is_main,
+            "a fresh tree is leased for it, as N does"
         );
+        assert!(job.launch.unwrap().is_new_tree);
         app.selected = 3;
         assert!(
             app.current_heading().is_some(),
@@ -7898,6 +8492,21 @@ pub(crate) mod tests {
         );
         press(&mut app, KeyCode::Char('n'));
         assert!(app.prompt.is_none(), "no other heading starts one");
+    }
+
+    #[test]
+    fn enter_on_the_main_checkouts_heading_resumes_an_agent_that_stopped_there() {
+        let mut app = app_on_main_heading();
+        let main = app.trees.iter().find(|t| t.is_main).unwrap().path.clone();
+        app.reports = vec![report(
+            "deb90bf9",
+            State::Stopped,
+            &main.display().to_string(),
+            60,
+        )];
+        let job = queued(press(&mut app, KeyCode::Enter)).remove(0);
+        assert_eq!(job.kind, Kind::Resume);
+        assert!(job.tree.is_main);
     }
 
     #[test]
@@ -7957,7 +8566,11 @@ pub(crate) mod tests {
         own.status = Some(Status::Waiting);
         let path = app.trees[main].path.clone();
         app.apply_agents(&HashMap::from([(path, vec![own])]));
-        assert_eq!(shape(&app), ["▾development 2", "4", "8", "▾free 1", "7"]);
+        assert_eq!(
+            shape(&app),
+            ["▾development 2", "└ old session", "4", "8", "▾free 1", "7"],
+            "its agent on a row of its own under the heading"
+        );
         assert_eq!(
             app.next_ask(),
             None,
@@ -7966,8 +8579,8 @@ pub(crate) mod tests {
         app.trees.retain(|t| t.is_main);
         assert_eq!(
             shape(&app),
-            ["▾development 0"],
-            "its heading stays with no trees"
+            ["▾development 0", "└ old session"],
+            "its heading and agent stay with no trees"
         );
     }
 
@@ -7987,7 +8600,7 @@ pub(crate) mod tests {
             report("old", State::Working, "/p/4/app", 500),
             report("new", State::Working, "/p/8/app", 10),
         ]);
-        assert_eq!(names(&app), ["8", "4", "7"]);
+        assert_eq!(names(&app), ["4", "8", "7"]);
         let quiet = Agent {
             active_at: Some(1_000),
             answered_at: None,
@@ -7999,7 +8612,7 @@ pub(crate) mod tests {
             report("old", State::Working, "/p/4/app", 500),
             report("new", State::Blocked, "/p/8/app", 10),
         ]);
-        assert_eq!(names(&app), ["8", "4", "7"]);
+        assert_eq!(names(&app), ["4", "8", "7"], "asking moves no row");
     }
 
     #[test]
@@ -8046,8 +8659,9 @@ pub(crate) mod tests {
                 record.shelve(shelf);
                 crate::sidecar::write(&tree, &record).unwrap();
                 format!(
-                    r#"{{"name":"{name}","status":"leased","branch":"b{name}","lease_holder":"me","path":"{}","leased_at":null,"processes":[]}}"#,
-                    tree.display()
+                    r#"{{"name":"{name}","status":"leased","branch":"b{name}","lease_holder":"me","path":{},"leased_at":null,"processes":[]}}"#,
+                    // Quoted as JSON, so a Windows path's backslashes hold.
+                    serde_json::Value::from(tree.display().to_string())
                 )
             })
             .collect();
@@ -8173,8 +8787,8 @@ pub(crate) mod tests {
         press(&mut app, KeyCode::Char('Z'));
         assert_eq!(
             shape(&app),
-            ["▾free 1", "7", "▾parked 2", "8", "4"],
-            "first, and still set aside"
+            ["▾free 1", "7", "▾parked 2", "4", "8"],
+            "still set aside, in order"
         );
         assert_eq!(app.needing_you(), 1);
     }
@@ -8373,6 +8987,8 @@ pub(crate) mod tests {
             context: None,
             spend: None,
             label: None,
+            dir: None,
+            issue: None,
         }
     }
 
@@ -8399,7 +9015,7 @@ pub(crate) mod tests {
             .iter()
             .map(|a| a.name.as_str())
             .collect();
-        assert_eq!(names, ["working", "newer idle", "idle", "old session"]);
+        assert_eq!(names, ["working", "idle", "newer idle", "old session"]);
     }
 
     #[test]
@@ -8478,10 +9094,13 @@ pub(crate) mod tests {
         );
         assert!(!app.is_issues, "i no longer shows the issue");
         select(&mut app, "7");
-        assert!(
-            matches!(press(&mut app, KeyCode::Char('i')), Outcome::Enter(t) if t.name == "7"),
-            "with no chat to type in, i goes to the tree, as Enter does"
+        assert_eq!(
+            press(&mut app, KeyCode::Char('i')),
+            Outcome::Continue,
+            "with no agent, i opens the box for one, as Enter does"
         );
+        assert!(app.prompt.is_some(), "tree 7: the new agent box");
+        app.prompt = None;
     }
 
     #[test]
@@ -8498,7 +9117,13 @@ pub(crate) mod tests {
             Outcome::Chat { agent, tree, .. } if agent == "fix-login" && tree == "4"
         ));
         select(&mut app, "8");
-        assert!(matches!(press(&mut app, KeyCode::Char('l')), Outcome::Enter(t) if t.name == "8"));
+        assert_eq!(
+            press(&mut app, KeyCode::Char('l')),
+            Outcome::Continue,
+            "with no agent, l opens the box for one"
+        );
+        assert!(app.prompt.is_some(), "tree 8: the new agent box");
+        app.prompt = None;
         app.selected = 0;
         press(&mut app, KeyCode::Char('l'));
         assert_eq!(shape(&app)[0], "▸development 2", "l folds the heading");
@@ -8527,7 +9152,13 @@ pub(crate) mod tests {
             }
         );
         select(&mut app, "7");
-        assert!(matches!(press(&mut app, KeyCode::Enter), Outcome::Enter(t) if t.name == "7"));
+        assert_eq!(
+            press(&mut app, KeyCode::Enter),
+            Outcome::Continue,
+            "with no agent, Enter opens the box for one"
+        );
+        assert!(app.prompt.is_some(), "tree 7: the new agent box");
+        app.prompt = None;
         select(&mut app, "8");
         assert!(
             matches!(press(&mut app, KeyCode::Enter), Outcome::Enter(t) if t.name == "8"),
@@ -8548,7 +9179,7 @@ pub(crate) mod tests {
             vec![agent("codex")],
         )]));
         app.set_trees(app.trees.clone());
-        press(&mut app, KeyCode::Char('/'));
+        run_command(&mut app, "filter the trees");
         for c in "codex".chars() {
             press(&mut app, KeyCode::Char(c));
         }
@@ -9092,7 +9723,7 @@ pub(crate) mod tests {
         ]);
         let eight = app.trees.iter().find(|t| t.name == "8").unwrap();
         assert_eq!(app.says(eight).unwrap().report.job, "ask");
-        assert_eq!(rows(&app), ["8", "4", "7"], "waiting on you, so first");
+        assert_eq!(rows(&app), ["4", "8", "7"], "rows keep their order");
         assert_eq!(app.needing_you(), 1);
     }
 
@@ -9108,8 +9739,31 @@ pub(crate) mod tests {
             ..attachable("ask")
         };
         app.apply_agents(&HashMap::from([(PathBuf::from("/p/8/app"), vec![waiting])]));
-        assert_eq!(rows(&app)[0], "8", "it moved to the top");
+        assert_eq!(rows(&app)[0], "4", "rows keep their order");
         assert_eq!(app.current().unwrap().name, "8", "the cursor went with it");
+    }
+
+    #[test]
+    fn a_workspace_come_back_to_is_as_it_was_left() {
+        let mut left = app();
+        select(&mut left, "8");
+        left.panel = Panel::Linear;
+        left.is_window_focused = true;
+        left.tab = WindowTab::Issue;
+        left.filter = "end".into();
+        let view = left.view();
+        let mut back = App::new(None);
+        back.set_trees(left.trees.clone());
+        let name = |app: &App| app.current().unwrap().name.clone();
+        assert_ne!(name(&back), "8", "a listing alone lands first");
+        back.restore(view);
+        assert_eq!(name(&back), "8");
+        assert_eq!(back.panel, Panel::Linear);
+        assert!(back.is_window_focused);
+        assert_eq!(back.tab, WindowTab::Issue);
+        assert_eq!(back.filter, "end");
+        back.set_trees(left.trees.clone());
+        assert_eq!(name(&back), "8", "a fresh listing keeps it");
     }
 
     #[test]
@@ -9135,20 +9789,28 @@ pub(crate) mod tests {
     #[test]
     fn u_installs_a_newer_release_and_restarts_never_mid_action() {
         let mut app = app();
-        assert_eq!(press(&mut app, KeyCode::Char('U')), Outcome::Continue);
-        assert!(app.message.as_deref().unwrap().contains("is the latest"));
+        assert_eq!(
+            press(&mut app, KeyCode::Char('U')),
+            Outcome::Restart,
+            "with nothing newer it restarts this one"
+        );
 
         app.apply_release("v0.0.1".into());
         assert_eq!(app.newer, None, "an older release is no update");
         app.apply_release("v999.0.0".into());
-        assert_eq!(press(&mut app, KeyCode::Char('U')), Outcome::Update);
-        app.is_updating = true;
-        assert_eq!(
-            press(&mut app, KeyCode::Char('U')),
-            Outcome::Continue,
-            "once"
-        );
-        app.is_updating = false;
+        if cfg!(windows) {
+            assert_eq!(app.newer, None, "releases ship no Windows build");
+            assert_eq!(press(&mut app, KeyCode::Char('U')), Outcome::Restart);
+        } else {
+            assert_eq!(press(&mut app, KeyCode::Char('U')), Outcome::Update);
+            app.is_updating = true;
+            assert_eq!(
+                press(&mut app, KeyCode::Char('U')),
+                Outcome::Continue,
+                "once"
+            );
+            app.is_updating = false;
+        }
 
         app.replaced = Some(PathBuf::from("/home/me/.local/bin/treetop"));
         app.jobs
@@ -9158,6 +9820,75 @@ pub(crate) mod tests {
 
         app.jobs.clear();
         assert_eq!(press(&mut app, KeyCode::Char('U')), Outcome::Restart);
+    }
+
+    #[test]
+    fn windows_keys_page_the_list_and_open_help_and_rename() {
+        let mut app = app();
+        let first = app.selected;
+        press(&mut app, KeyCode::PageDown);
+        assert!(app.selected > first, "PgDn moves down");
+        press(&mut app, KeyCode::PageUp);
+        assert_eq!(app.selected, 0, "PgUp goes back up to the top");
+        press(&mut app, KeyCode::F(1));
+        assert!(app.is_help, "F1 shows the keys");
+        press(&mut app, KeyCode::Esc);
+        select(&mut app, "8");
+        press(&mut app, KeyCode::F(2));
+        assert!(
+            matches!(
+                app.prompt.as_ref().map(|p| &p.purpose),
+                Some(Purpose::Rename { .. })
+            ),
+            "F2 renames"
+        );
+    }
+
+    #[test]
+    fn u_restarts_from_the_linear_panel_and_the_window_too() {
+        let mut app = app();
+        app.replaced = Some(PathBuf::from("/home/me/.local/bin/treetop"));
+        app.show_panels(true);
+        app.panel = Panel::Linear;
+        assert_eq!(press(&mut app, KeyCode::Char('U')), Outcome::Restart);
+        assert_eq!(press(&mut app, KeyCode::F(5)), Outcome::Restart, "F5 too");
+        app.panel = Panel::Keel;
+        assert_eq!(press(&mut app, KeyCode::Char('U')), Outcome::Restart);
+        app.is_window_focused = true;
+        assert_eq!(press(&mut app, KeyCode::Char('U')), Outcome::Restart);
+        app.is_filtering = true;
+        let typed = press(&mut app, KeyCode::Char('U'));
+        assert_ne!(typed, Outcome::Restart, "a filter being typed takes it");
+    }
+
+    #[test]
+    fn the_restart_spinner_turns_each_tick() {
+        let mut app = app();
+        let said = |app: &mut App, ms| {
+            app.say_restarting(Duration::from_millis(ms));
+            app.message.clone().unwrap()
+        };
+        let (first, next) = (said(&mut app, 0), said(&mut app, 100));
+        assert_ne!(first, next);
+        assert!(first.ends_with("restarting treetop..."));
+        assert_eq!(said(&mut app, 1000), first, "round again");
+    }
+
+    #[test]
+    fn d_in_the_picker_forgets_a_workspace_but_never_the_one_open() {
+        let mut app = app_with_main();
+        app.checkout = PathBuf::from("/repo");
+        app.open_picker(vec![
+            choice("/repo", Some(2)),
+            choice("/home/me/harness", Some(1)),
+        ]);
+        assert_eq!(
+            press(&mut app, KeyCode::Char('d')),
+            Outcome::Forget(PathBuf::from("/home/me/harness"))
+        );
+        assert_eq!(app.picker.as_ref().unwrap().choices.len(), 1);
+        assert_eq!(press(&mut app, KeyCode::Char('d')), Outcome::Continue);
+        assert_eq!(app.picker.as_ref().unwrap().choices.len(), 1, "open here");
     }
 
     #[test]
@@ -9173,7 +9904,13 @@ pub(crate) mod tests {
         assert_eq!(app.picker.as_ref().unwrap().selected, 1, "the other one");
         press(&mut app, KeyCode::Char('j'));
         press(&mut app, KeyCode::Char('j'));
-        assert_eq!(app.picker.as_ref().unwrap().selected, 2, "stops at the end");
+        press(&mut app, KeyCode::Char('j'));
+        assert_eq!(
+            app.picker.as_ref().unwrap().selected,
+            3,
+            "stops on the add row"
+        );
+        press(&mut app, KeyCode::Char('k'));
         assert_eq!(
             press(&mut app, KeyCode::Enter),
             Outcome::Switch(PathBuf::from("/home/me/lander"))
@@ -9533,6 +10270,19 @@ pub(crate) mod tests {
         assert!(app.issue_on(&app.trees[1]).is_none());
     }
 
+    #[test]
+    fn an_agent_in_a_worktree_of_its_own_shows_the_issue_the_worktree_names() {
+        let mut app = on_linear();
+        let path = app.trees[1].path.clone();
+        app.trees[1].agents = vec![Agent {
+            dir: Some(path.join(".claude/worktrees/anb-77-login")),
+            ..attachable("fix login")
+        }];
+        app.reselect(Some(path));
+        assert_eq!(app.shown_issue().unwrap().id, "ANB-77");
+        assert!(app.window_tabs().contains(&WindowTab::Issue));
+    }
+
     /// A keel run left active by the tree's last lease, as keel lists it
     /// after the tree was returned and handed out again.
     #[test]
@@ -9664,16 +10414,27 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_picker_closes_on_esc_stays_put_on_this_workspace_and_says_when_alone() {
+    fn the_picker_closes_on_esc_stays_put_on_this_workspace_and_offers_to_add_one() {
         let mut app = app_with_main();
         app.checkout = PathBuf::from("/repo");
+        // Alone, it still opens, on the row that adds a repository.
         app.open_picker(vec![choice("/repo", Some(2))]);
-        assert!(app.picker.is_none());
+        press(&mut app, KeyCode::Down);
+        assert_eq!(press(&mut app, KeyCode::Enter), Outcome::FindRepos);
+        // The repositories found are listed to add, and Enter switches to one.
+        app.open_adder(vec![choice("/home/me/app", None)]);
+        assert!(app.picker.as_ref().is_some_and(|p| p.is_adding));
+        assert_eq!(
+            press(&mut app, KeyCode::Enter),
+            Outcome::Switch(PathBuf::from("/home/me/app"))
+        );
+        app.open_adder(Vec::new());
+        assert!(app.picker.is_none(), "none found says so");
         assert!(
             app.message
                 .as_deref()
                 .unwrap()
-                .contains("no other workspace")
+                .contains("no other git repository")
         );
         app.open_picker(vec![
             choice("/repo", None),
@@ -9742,7 +10503,7 @@ pub(crate) mod tests {
         )]));
         app.apply_reports(vec![report]);
         assert_eq!(app.needing_you(), 1);
-        assert_eq!(app.visible()[0].name, "8", "it sorts first");
+        assert_eq!(app.visible()[0].name, "4", "rows keep their order");
         select(&mut app, "8");
         assert!(matches!(
             press(&mut app, KeyCode::Enter),
@@ -9923,6 +10684,132 @@ pub(crate) mod tests {
             attach: Some(vec!["claude".into(), "attach".into(), name.into()]),
             ..agent(name)
         }
+    }
+
+    #[test]
+    fn a_second_agent_gets_its_own_row_under_its_tree_and_enter_opens_it() {
+        let mut app = app();
+        let path = PathBuf::from("/p/4/app");
+        app.apply_agents(&HashMap::from([(path.clone(), vec![attachable("first")])]));
+        // A new agent comes, listed ahead of the first: the first keeps the
+        // tree's row and the new one goes under it.
+        let both = HashMap::from([(path, vec![attachable("second"), attachable("first")])]);
+        app.apply_agents(&both);
+        select(&mut app, "4");
+        assert_eq!(app.current_agent().map(|a| a.name.as_str()), Some("first"));
+        assert!(matches!(
+            app.rows().get(app.selected + 1),
+            Some(ListRow::Agent { tree, agent }) if tree.name == "4" && agent.name == "second"
+        ));
+        app.selected += 1;
+        assert_eq!(app.current().map(|t| t.name.as_str()), Some("4"));
+        assert_eq!(app.window_agent().map(|a| a.name.as_str()), Some("second"));
+        assert_eq!(
+            chat_of(Some(press(&mut app, KeyCode::Enter))).as_deref(),
+            Some("second")
+        );
+        // A fresh listing keeps the cursor on the agent's row.
+        app.apply_agents(&both);
+        assert_eq!(app.current_agent().map(|a| a.name.as_str()), Some("second"));
+        // Opening a chat by name puts the cursor on its row.
+        app.select_agent("4", "first");
+        assert_eq!(app.current_agent().map(|a| a.name.as_str()), Some("first"));
+        app.select_agent("4", "second");
+        assert_eq!(app.current_agent().map(|a| a.name.as_str()), Some("second"));
+        // Fresh reports, read on their own clock, leave it there too.
+        app.apply_reports(Vec::new());
+        app.apply_reports(Vec::new());
+        assert_eq!(app.current_agent().map(|a| a.name.as_str()), Some("second"));
+    }
+
+    #[test]
+    fn each_of_the_main_checkouts_agents_gets_a_row_under_its_heading() {
+        let mut app = app_with_main();
+        // The main checkout is on the branch its group's heading names.
+        let base = app.rows().into_iter().find_map(|row| match row {
+            ListRow::Heading {
+                group: Group::Base(base),
+                ..
+            } => Some(base),
+            _ => None,
+        });
+        let main = app.trees.iter_mut().find(|t| t.is_main).unwrap();
+        main.branch = base;
+        let path = main.path.clone();
+        let now = std::time::SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let stopped = |name: &str, hours_ago: u64| Agent {
+            status: Some(Status::Cold),
+            active_at: Some(now - hours_ago * 3600),
+            ..attachable(name)
+        };
+        app.apply_agents(&HashMap::from([(
+            path,
+            vec![
+                attachable("first"),
+                attachable("second"),
+                stopped("finished today", 2),
+                stopped("last week", 24 * 7),
+            ],
+        )]));
+        let names: Vec<&str> = app
+            .rows()
+            .into_iter()
+            .filter_map(|row| match row {
+                ListRow::Agent { agent, .. } => Some(agent.name.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            names,
+            ["first", "second", "finished today"],
+            "not last week's"
+        );
+        let rows = app.rows();
+        let at = rows
+            .iter()
+            .position(|row| matches!(row, ListRow::Agent { agent, .. } if agent.name == "second"))
+            .expect("the second agent has a row");
+        assert!(
+            matches!(rows[at - 2], ListRow::Heading { .. }),
+            "the first agent has a row too, under the heading"
+        );
+        app.selected = at;
+        assert!(app.current().is_some_and(|t| t.is_main));
+        assert_eq!(app.window_agent().map(|a| a.name.as_str()), Some("second"));
+        assert_eq!(
+            chat_of(Some(press(&mut app, KeyCode::Enter))).as_deref(),
+            Some("second")
+        );
+    }
+
+    #[test]
+    fn the_cursor_stays_on_an_agent_row_when_its_agent_is_retitled() {
+        let mut app = app();
+        let path = PathBuf::from("/p/4/app");
+        let with_job = |name: &str, job: &str| Agent {
+            job: Some(job.into()),
+            ..attachable(name)
+        };
+        let listing = |second: &str| {
+            HashMap::from([(
+                path.clone(),
+                vec![with_job("first", "aaaa1111"), with_job(second, "bbbb2222")],
+            )])
+        };
+        app.apply_agents(&listing("new agent"));
+        app.select_agent("4", "new agent");
+        assert_eq!(
+            app.current_agent().map(|a| a.name.as_str()),
+            Some("new agent")
+        );
+        app.apply_agents(&listing("Set up Linear tab"));
+        assert_eq!(
+            app.current_agent().map(|a| a.name.as_str()),
+            Some("Set up Linear tab")
+        );
     }
 
     fn chat_of(outcome: Option<Outcome>) -> Option<String> {
@@ -10131,6 +11018,48 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn shift_e_twice_deletes_the_agent_under_the_cursor_and_another_key_keeps_it() {
+        let mut app = app();
+        let agent = Agent {
+            job: Some("0000aaaa".into()),
+            plugin: Some("claude".into()),
+            ..attachable("fix login")
+        };
+        app.apply_agents(&HashMap::from([(PathBuf::from("/p/4/app"), vec![agent])]));
+        select(&mut app, "4");
+        assert_eq!(
+            press(&mut app, KeyCode::Char('E')),
+            Outcome::Continue,
+            "it asks first"
+        );
+        press(&mut app, KeyCode::Char('j'));
+        select(&mut app, "4");
+        assert_eq!(
+            press(&mut app, KeyCode::Char('E')),
+            Outcome::Continue,
+            "a key between keeps it, so it asks again"
+        );
+        let job = queued(press(&mut app, KeyCode::Char('E'))).remove(0);
+        assert_eq!((job.kind, job.tree.name.as_str()), (Kind::Delete, "4"));
+        let gone = job.replaces.clone().unwrap();
+        assert_eq!(
+            (gone.agent.as_str(), gone.plugin.as_str(), gone.id.as_str()),
+            ("fix login", "claude", "0000aaaa")
+        );
+        // Under way, the delete is the agent's, not its tree's.
+        let path = job.tree.path.clone();
+        assert_eq!(
+            app.removing.get(&path).map(String::as_str),
+            Some("0000aaaa")
+        );
+        // Once deleted, it leaves the list at once, its tree's status clear.
+        app.job_finished(job, true, "deleted fix login (0000aaaa)".into());
+        assert!(app.trees.iter().all(|t| t.agents.is_empty()));
+        assert!(!app.jobs.contains_key(&path));
+        assert!(app.removing.is_empty());
+    }
+
+    #[test]
     fn shift_h_asks_the_agent_for_a_handoff_shows_it_once_written_and_hands_its_tree_on() {
         let mut app = app();
         app.apply_sidecars(HashMap::from([(
@@ -10165,7 +11094,8 @@ pub(crate) mod tests {
             app.message
         );
         assert_eq!(to[0].agent, "fix login");
-        assert!(text.contains("/p/4/app/.treetop-handoff-"), "{text}");
+        let file = Path::new("/p/4/app").join(".treetop-handoff-");
+        assert!(text.contains(&file.display().to_string()), "{text}");
         assert!(app.is_handing_off(&PathBuf::from("/p/4/app")));
         app.apply_agents(&HashMap::from([(
             PathBuf::from("/p/4/app"),
@@ -10337,7 +11267,7 @@ pub(crate) mod tests {
         assert_eq!(app.needing_you(), 0);
         app.apply_ship(ships(&[("/p/8/app", failing)]));
         assert_eq!(app.needing_you(), 1);
-        assert_eq!(app.visible()[0].name, "8", "it sorts first");
+        assert_eq!(app.visible()[0].name, "4", "rows keep their order");
     }
 
     #[test]
@@ -11006,10 +11936,17 @@ pub(crate) mod tests {
     #[test]
     fn the_shell_tab_opens_a_shell_in_the_tree() {
         // A quote in the tree's path must not break out of the command.
-        let dir = std::env::temp_dir().join(format!("treetop-shell-{}/it's", std::process::id()));
+        let dir = std::env::temp_dir()
+            .join(format!("treetop-shell-{}", std::process::id()))
+            .join("it's");
         std::fs::create_dir_all(&dir).unwrap();
-        // As pwd names it, where the temp dir is behind a symlink.
-        let dir = dir.canonicalize().unwrap();
+        // As pwd names it, where the temp dir is behind a symlink. Windows
+        // has no such symlink, and canonicalize there gives a \\?\ path.
+        let dir = if cfg!(windows) {
+            dir
+        } else {
+            dir.canonicalize().unwrap()
+        };
         let mut app = app();
         select(&mut app, "8");
         app.trees.iter_mut().find(|t| t.name == "8").unwrap().path = dir.clone();
@@ -11023,11 +11960,11 @@ pub(crate) mod tests {
             .output()
             .unwrap();
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
-        assert_eq!(
-            String::from_utf8_lossy(&ran.stdout).trim(),
-            dir.display().to_string(),
-            "{command:?}"
-        );
+        let shown = String::from_utf8_lossy(&ran.stdout);
+        // PowerShell, kept open with -NoExit, prompts `PS <dir>>` from the
+        // tree once before its empty input ends it.
+        let shown = shown.trim().trim_start_matches("PS ").trim_end_matches('>');
+        assert_eq!(shown, dir.display().to_string(), "{command:?}");
     }
 
     #[test]
@@ -11243,12 +12180,17 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_arrows_do_nothing_on_the_table_where_brackets_step_the_tabs() {
+    fn up_and_down_move_on_the_table_where_brackets_step_the_tabs() {
         let mut app = with_chat(Status::Idle);
         app.window_rows = 20;
         let row = app.selected;
         let tab = app.shown_tab();
-        for arrow in [KeyCode::Down, KeyCode::Up, KeyCode::Left, KeyCode::Right] {
+        // Up and Down move the cursor, as j and k do; Left and Right do
+        // nothing on the table.
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Up);
+        assert_eq!((app.selected, app.shown_tab()), (row, tab), "Down then Up");
+        for arrow in [KeyCode::Left, KeyCode::Right] {
             press(&mut app, arrow);
             assert_eq!((app.selected, app.shown_tab()), (row, tab), "{arrow:?}");
         }

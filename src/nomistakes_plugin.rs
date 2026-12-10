@@ -11,6 +11,7 @@
 //! `axi` prints TOON: `key: value` lines nested by two spaces, and tables
 //! as a `name[N]{a,b}:` header over one comma-separated row each.
 
+#[cfg(unix)]
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -350,13 +351,16 @@ fn run(args: &Value) -> Result<Value, Error> {
     let branch = required(args, "branch")?;
     let intent = required(args, "intent")?;
     let commit = head(dir).ok_or_else(|| failed("the tree has no commit to run"))?;
-    let mut child = Command::new("no-mistakes")
+    let mut command = Command::new("no-mistakes");
+    command
         .args(["axi", "run", "--intent", intent])
         .current_dir(dir)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .process_group(0)
+        .stderr(Stdio::null());
+    #[cfg(unix)]
+    command.process_group(0);
+    let mut child = command
         .spawn()
         .map_err(|err| Error::new(Code::Unavailable, format!("no-mistakes: {err}")))?;
     let deadline = Instant::now() + RUN_SHOWS;

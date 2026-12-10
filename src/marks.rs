@@ -29,6 +29,23 @@ pub fn said(app: &App, tree: &Tree) -> Option<Said> {
     judge(&placed(app, tree), tree, &app.trees)
 }
 
+/// What `agent` last came to by its own newest report, for its row: asking
+/// you, finished or dead; None when its report says nothing of the kind.
+pub fn said_by(app: &App, agent: &crate::agents::Agent) -> Option<Said> {
+    let job = agent.job.as_deref()?;
+    let report = app
+        .reports
+        .iter()
+        .filter(|r| r.job == job)
+        .max_by_key(|r| r.updated)?;
+    match crate::app::report_state(report, &app.trees) {
+        State::Blocked => Some(Said::NeedsYou),
+        State::Failed => Some(Said::Died),
+        State::Done => Some(Said::Done),
+        _ => None,
+    }
+}
+
 /// The reports placed in `tree`, one of this workspace's, the assistant's
 /// left out.
 fn placed<'a>(app: &'a App, tree: &Tree) -> Vec<&'a Report> {
@@ -148,6 +165,8 @@ pub mod tests {
             answered_at: None,
             context: None,
             label: None,
+            dir: None,
+            issue: None,
             spend: None,
         }
     }
@@ -380,7 +399,7 @@ pub mod tests {
             .into_iter()
             .find(|l| l.contains("me/anb-41-inbox-rail"))
             .unwrap();
-        assert!(row.contains("● inbox-rail"), "{row}");
+        assert!(row.contains("● ANB-41"), "named by its ticket: {row}");
     }
 
     #[test]
@@ -401,15 +420,19 @@ pub mod tests {
     }
 
     #[test]
-    fn the_main_checkouts_heading_marks_what_its_cold_agent_left() {
+    fn the_main_checkouts_row_for_its_cold_agent_marks_what_it_left() {
         let heading = |state: State| {
             let mut app = app();
-            let mut main = tree(
-                "/repo/app",
-                "main",
-                "trunk",
-                vec![agent("on-main", "jm", Status::Cold)],
-            );
+            // Stopped a minute ago, so it is listed under the heading.
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs();
+            let stopped = crate::agents::Agent {
+                active_at: Some(now - 60),
+                ..agent("on-main", "jm", Status::Cold)
+            };
+            let mut main = tree("/repo/app", "main", "trunk", vec![stopped]);
             main.is_main = true;
             main.status = "checkout".into();
             app.trees.insert(0, main);
@@ -418,7 +441,7 @@ pub mod tests {
             app.apply_reports(reports);
             crate::ui::tests::screen_lines(&app, 200, 40)
                 .into_iter()
-                .find(|l| l.contains("main checkout"))
+                .find(|l| l.contains("└ on-main"))
                 .unwrap()
         };
         let died = heading(State::Failed);

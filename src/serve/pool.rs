@@ -274,6 +274,8 @@ pub(super) mod tests {
             context: None,
             spend: None,
             label: None,
+            dir: None,
+            issue: None,
         }
     }
 
@@ -321,6 +323,23 @@ pub(super) mod tests {
         app
     }
 
+    /// Claude Code rewrites a job's state file as it works, so a question
+    /// dates from its step, and an agent busy well after it needs no one.
+    #[test]
+    fn a_question_its_busy_agent_has_worked_past_needs_no_one() {
+        let mut app = pool();
+        let report = &mut app.reports[0];
+        report.updated = UNIX_EPOCH + Duration::from_secs(10_000);
+        report.steps = vec![crate::reports::Step {
+            at: Some(200),
+            state: Some(State::Blocked),
+            detail: "Clerk or Supabase?".into(),
+        }];
+        let tree = app.trees.iter_mut().find(|t| t.name == "17").unwrap();
+        tree.agents[0].active_at = Some(300);
+        assert_eq!(pool_json(&app, "app")["needs_you"], serde_json::json!([]));
+    }
+
     #[test]
     fn the_pool_lifts_what_needs_you_and_keeps_the_list_s_order() {
         let json = pool_json(&pool(), "app");
@@ -336,7 +355,7 @@ pub(super) mod tests {
         assert_eq!(json["needs_you"][0]["mark"], "waiting");
         assert_eq!(json["needs_you"][0]["says"], "Clerk or Supabase?");
         let cards = &json["groups"][0]["cards"];
-        assert_eq!(trees(cards), ["14", "12", "9"]);
+        assert_eq!(trees(cards), ["9", "12", "14"]);
         let marks: Vec<&str> = cards
             .as_array()
             .unwrap()
@@ -344,7 +363,7 @@ pub(super) mod tests {
             .map(|c| c["mark"].as_str().unwrap())
             .collect();
         // Tree 12's agent sits idle after its turn: done, not just idle.
-        assert_eq!(marks, ["busy", "done", "no-agent"]);
+        assert_eq!(marks, ["no-agent", "done", "busy"]);
         assert_eq!(json["free"], 1);
     }
 
@@ -386,6 +405,8 @@ pub(super) mod tests {
             context: None,
             spend: None,
             label: None,
+            dir: None,
+            issue: None,
         };
         let mark = |status: Status, tree: &str| {
             let mut app = crate::marks::tests::app();

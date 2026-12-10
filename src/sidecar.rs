@@ -32,6 +32,11 @@ pub struct Sidecar {
     pub agent: Option<String>,
     /// The agent's id, as its plugin knows it.
     pub job: Option<String>,
+    /// More agents started in the tree during the lease, by id, with `n`
+    /// on a tree that already had its own: each counts in the tree as the
+    /// tree's own `job` does.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub also: Vec<String>,
     pub ticket: Option<String>,
     /// The issue source the ticket is in, by its name in the config; None
     /// for the repository's own, as a tree recorded before there was a field.
@@ -87,6 +92,7 @@ impl Sidecar {
             version: VERSION,
             agent: None,
             job: None,
+            also: Vec::new(),
             ticket: None,
             source: None,
             task: None,

@@ -3,6 +3,14 @@
 //! floats over them in a popup, with the table dimmed round it, so treetop
 //! never leaves the screen. Every colour comes from `theme`.
 
+/// The key the hints name for a new line in a text box. Both Shift+Enter
+/// and Alt+Enter break the line; a Unix terminal reports Shift+Enter as
+/// Enter, and Windows Terminal takes Alt+Enter for fullscreen.
+#[cfg(windows)]
+const NEW_LINE: &str = "Shift+Enter";
+#[cfg(not(windows))]
+const NEW_LINE: &str = "Alt+Enter";
+
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::{Duration, UNIX_EPOCH};
@@ -69,6 +77,7 @@ const HELP: [(&str, &[(&str, &str)]); 7] = [
             (":", "ask the assistant"),
             ("A", "assistant's chat"),
             ("R", "resume agent"),
+            ("E E", "delete agent"),
             ("H", "hand off work"),
         ],
     ),
@@ -81,17 +90,17 @@ const HELP: [(&str, &[(&str, &str)]); 7] = [
             ("r", "return tree"),
             ("x X", "backburner, fold it"),
             ("z Z", "park, fold Parked"),
-            ("b", "rename branch"),
-            ("/", "filter"),
+            ("b F2", "rename branch"),
+            ("/", "commands, filter among them"),
             ("Esc", "clear filter, marks"),
         ],
     ),
     (
         "Moving",
         &[
-            ("j k", "move"),
-            ("g G", "top, bottom"),
-            ("d u", "half page in a window"),
+            ("↑↓ j k", "move"),
+            ("g G Home End", "top, bottom"),
+            ("d u PgDn PgUp", "half page"),
         ],
     ),
     (
@@ -118,8 +127,8 @@ const HELP: [(&str, &[(&str, &str)]); 7] = [
         &[
             ("w", "switch workspace"),
             ("C", "scratch chats"),
-            ("U", "update treetop"),
-            ("?", "this help"),
+            ("U F5", "restart treetop"),
+            ("? F1", "this help"),
             ("q", "quit"),
         ],
     ),
@@ -142,6 +151,7 @@ const PANELS_HELP: [(&str, &[(&str, &str)]); 9] = [
             (":", "ask the assistant"),
             ("A", "assistant's chat"),
             ("R", "resume agent"),
+            ("E E", "delete agent"),
             ("H", "hand off work"),
             ("^P", "command palette"),
         ],
@@ -171,9 +181,9 @@ const PANELS_HELP: [(&str, &[(&str, &str)]); 9] = [
             ("2-4", "a panel"),
             ("M-j M-k", "window, panel"),
             ("[ ]", "window tabs"),
-            ("j k", "move"),
-            ("g G", "top, bottom"),
-            ("d u", "half page in a window"),
+            ("↑↓ j k", "move"),
+            ("g G Home End", "top, bottom"),
+            ("d u PgDn PgUp", "half page"),
         ],
     ),
     (
@@ -185,8 +195,8 @@ const PANELS_HELP: [(&str, &[(&str, &str)]); 9] = [
             ("r", "return tree"),
             ("x X", "backburner, fold it"),
             ("z Z", "park, fold Parked"),
-            ("b", "rename branch"),
-            ("/", "filter"),
+            ("b F2", "rename branch"),
+            ("/", "commands, filter among them"),
             ("Esc", "clear filter, marks"),
         ],
     ),
@@ -233,8 +243,8 @@ const PANELS_HELP: [(&str, &[(&str, &str)]); 9] = [
         &[
             ("w", "workspaces"),
             ("C", "scratch chats"),
-            ("U", "update treetop"),
-            ("?", "this help"),
+            ("U F5", "restart treetop"),
+            ("? F1", "this help"),
             ("q", "quit"),
         ],
     ),
@@ -749,7 +759,12 @@ fn git_cell(tree: &Tree, behind: usize) -> Cell<'static> {
 fn status_cell(app: &App, tree: &Tree) -> Cell<'static> {
     let t = theme();
     let bold = Modifier::BOLD;
-    let (text, style) = match app.jobs.get(&tree.path) {
+    // A delete is its agent's, which says so on its own row.
+    let job = app
+        .jobs
+        .get(&tree.path)
+        .filter(|_| !app.removing.contains_key(&tree.path));
+    let (text, style) = match job {
         Some(JobState::Queued(_)) => ("queued".to_string(), fg(t.info)),
         Some(JobState::Running(kind)) => (
             format!("{}...", kind.running()),
@@ -788,14 +803,14 @@ fn agent_style(status: Option<Status>) -> (&'static str, Style) {
     }
 }
 
-/// The tree's leading agent, as `App::agents_of` orders them, and how many
+/// The tree's leading agent, as `App::agents_in_order` orders them, and how many
 /// more are live, marked by the tree's latest report when it needs you or
 /// is done, else by the agent's status; its words are in the detail pane.
 /// Assistants never show, and stopped agents only where nothing is live. A
 /// held tree with no agent, once agents have been read, says so: it is the
 /// one to check on. The main checkout with none is simply blank.
 fn agent_cell(app: &App, tree: &Tree) -> Cell<'static> {
-    let agents = App::agents_of(tree);
+    let agents = app.agents_in_order(tree);
     let said = crate::marks::said(app, tree);
     // The main checkout hides its cold agents, unless the lists have one
     // in them: then its newest stands for it, with their mark.
@@ -836,7 +851,8 @@ fn agent_cell(app: &App, tree: &Tree) -> Cell<'static> {
         .as_deref()
         .map(|label| format!(" [{label}]"))
         .unwrap_or_default();
-    Cell::from(format!("{glyph} {}{label}{more}", first.name)).style(style)
+    let name = app.agent_title(tree, first);
+    Cell::from(format!("{glyph} {name}{label}{more}")).style(style)
 }
 
 /// The tree's keel run in a few words: its playbook and step, then what
@@ -958,6 +974,81 @@ fn row(app: &App, tree: &Tree) -> Vec<Cell<'static>> {
     cells
 }
 
+/// A row under its tree for one of the tree's agents after the first, or
+/// any of the main checkout's: its status in the status column, its own
+/// report's word where that asks you, finished or died, and its name, hung
+/// off the tree, in the branch column, which both layouts show, and in the
+/// agent column.
+fn agent_row(
+    app: &App,
+    tree: &Tree,
+    agent: &Agent,
+    room: usize,
+    number: String,
+) -> Vec<Cell<'static>> {
+    let (glyph, said, style) = agent_status(app, agent);
+    let name = app.agent_title(tree, agent);
+    let label = agent
+        .label
+        .as_deref()
+        .map(|label| format!(" [{label}]"))
+        .unwrap_or_default();
+    vec![
+        Cell::from(""),
+        Cell::from(number).style(fg(theme().muted)),
+        Cell::from(format!("{glyph} {said}")).style(style),
+        Cell::from(""),
+        Cell::from(fit(&format!("└ {name}{label}"), room)).style(style),
+        Cell::from(format!("{glyph} {name}{label}")).style(style),
+    ]
+}
+
+/// What `agent` is doing, as its glyph, word and style, the same on every
+/// row: asking you, by its own report or its session, before all else, as
+/// its chat shows a question; then dead, by its report; then working while
+/// its session is busy, whatever an older report said; then done, idle or
+/// stopped.
+fn agent_status(app: &App, agent: &Agent) -> (&'static str, &'static str, Style) {
+    use crate::marks::Said;
+    let with = |(glyph, style): (&'static str, Style), word| (glyph, word, style);
+    if app
+        .removing
+        .values()
+        .any(|id| agent.job.as_ref() == Some(id))
+    {
+        let t = theme();
+        return ("…", "deleting...", fg(t.info).add_modifier(Modifier::BOLD));
+    }
+    match (crate::marks::said_by(app, agent), agent.status) {
+        (Some(Said::NeedsYou), _) | (_, Some(Status::Waiting)) => {
+            with(state_style(State::Blocked), "needs you")
+        }
+        (Some(Said::Died), _) => with(state_style(State::Failed), "died"),
+        (_, Some(Status::Busy)) => with(agent_style(Some(Status::Busy)), "working"),
+        (Some(Said::Done), _) => with(state_style(State::Done), "done"),
+        (_, Some(Status::Idle)) => with(agent_style(Some(Status::Idle)), "idle"),
+        (_, Some(Status::Cold)) => with(agent_style(Some(Status::Cold)), "stopped"),
+        (_, None) => with(agent_style(None), "agent"),
+    }
+}
+
+/// Each row's number in [2] Trees: 1, 2, 3 down the list, one per leased
+/// tree and per session under one, so it closes up as either goes. None
+/// for a heading and a tree nobody holds.
+fn row_numbers(list: &[ListRow]) -> Vec<Option<usize>> {
+    let mut next = 0;
+    list.iter()
+        .map(|row| match row {
+            ListRow::Tree(tree) if !tree.is_held() => None,
+            ListRow::Tree(_) | ListRow::Agent { .. } => {
+                next += 1;
+                Some(next)
+            }
+            ListRow::Heading { .. } => None,
+        })
+        .collect()
+}
+
 /// Why each tree waits, or that it is done, by path: the panels' rows say it.
 fn why_each(app: &App) -> HashMap<PathBuf, Kind> {
     crate::marks::kinds(app)
@@ -1023,7 +1114,7 @@ fn state_said(
     why: &HashMap<PathBuf, Kind>,
     says_pr: bool,
 ) -> Option<(String, Style)> {
-    if app.jobs.contains_key(&tree.path)
+    if (app.jobs.contains_key(&tree.path) && !app.removing.contains_key(&tree.path))
         || app.is_handing_off(&tree.path)
         || !tree.is_held()
         || tree.is_main
@@ -1083,20 +1174,12 @@ fn pr_on_its_way(stage: Stage) -> Option<(String, Style)> {
 
 /// What the tree's agent is doing; None while the agents are yet to be read.
 fn agent_said(app: &App, tree: &Tree) -> Option<(String, Style)> {
-    let Some(agent) = App::agents_of(tree).into_iter().next() else {
+    let Some(agent) = app.agents_in_order(tree).into_iter().next() else {
         return app
             .is_agents_read
             .then(|| ("no agent".into(), fg(theme().muted)));
     };
-    let status = agent.status;
-    let (mark, style) = agent_style(status);
-    let said = match status {
-        Some(Status::Waiting) => "asks you",
-        Some(Status::Busy) => "working",
-        Some(Status::Idle) => "idle",
-        Some(Status::Cold) => "stopped",
-        None => "agent",
-    };
+    let (mark, said, style) = agent_status(app, agent);
     Some((format!("{mark} {said}"), style))
 }
 
@@ -1327,7 +1410,7 @@ fn draw_linear(frame: &mut Frame, app: &App, area: Rect) {
     let Some(tree) = app.window_tree() else {
         return say(frame, muted("pick a tree to see its issue".into()));
     };
-    let Some(key) = app.issue_on(tree) else {
+    let Some(key) = app.issue_in(tree) else {
         let mut none = vec![Span::styled("none", fg(t.muted))];
         if tree.is_held() && !tree.is_main {
             none.extend([
@@ -1382,7 +1465,9 @@ fn draw_linear(frame: &mut Frame, app: &App, area: Rect) {
         field("owner", vec![owner]),
         field("project", vec![project_span(app, issue, room)]),
     ];
-    if let Some(why) = error {
+    if app.tree_issues.is_noted(&key) {
+        lines.push(muted("as its agent noted it".into()));
+    } else if let Some(why) = error {
         let old = fit(&format!(" as last read: {why}"), width);
         lines.push(Line::styled(old, fg(t.danger)));
     }
@@ -1408,7 +1493,7 @@ fn project_span(app: &App, issue: &linear::Issue, room: usize) -> Span<'static> 
 /// text and issues, wrapped to the window and scrolled.
 fn draw_issue_tab(frame: &mut Frame, app: &App, tree: &Tree, area: Rect) {
     let t = theme();
-    let Some(key) = app.issue_on(tree) else {
+    let Some(key) = app.issue_in(tree) else {
         return;
     };
     let view = app.issue_view(&key);
@@ -1871,23 +1956,35 @@ fn draw_table(frame: &mut Frame, app: &App, area: Rect, fold: bool, compact: boo
     // further down the table.
     let mut rows: Vec<Row> = Vec::new();
     let mut selected = 0;
-    let kept = fold.then(|| zoomed_rows(app));
     let mut free_at = None;
-    for (at, list_row) in app.rows().into_iter().enumerate() {
-        if kept.as_ref().is_some_and(|kept| !kept.contains(&at)) {
-            continue;
-        }
-        if matches!(list_row, ListRow::Heading { .. }) && at > 0 && kept.is_none() {
+    let list = app.rows();
+    let numbers = row_numbers(&list);
+    for slot in table_slots(app, fold) {
+        let Some(at) = slot else {
             rows.push(Row::new(Vec::<Cell>::new()));
-        }
+            continue;
+        };
         if at == app.selected {
             selected = rows.len();
         }
-        rows.push(match list_row {
-            ListRow::Tree(tree) => Row::new(pick(if compact {
-                panel_row(app, tree, &why, room, has_pr(app, area.width))
-            } else {
-                row(app, tree)
+        rows.push(match list[at].clone() {
+            ListRow::Agent { tree, agent } => {
+                let number = numbers[at].map(|n| n.to_string()).unwrap_or_default();
+                Row::new(pick(agent_row(app, tree, agent, room, number)))
+            }
+            ListRow::Tree(tree) => Row::new(pick({
+                let mut cells = if compact {
+                    panel_row(app, tree, &why, room, has_pr(app, area.width))
+                } else {
+                    row(app, tree)
+                };
+                if let Some(n) = numbers[at] {
+                    cells[1] = Cell::from(Line::from(vec![
+                        Span::raw(n.to_string()),
+                        window_marks(app, tree),
+                    ]));
+                }
+                cells
             }))
             .style(if app.is_cached {
                 Style::new().add_modifier(Modifier::ITALIC)
@@ -1926,6 +2023,55 @@ fn draw_table(frame: &mut Frame, app: &App, area: Rect, fold: bool, compact: boo
     }
 }
 
+/// The table's rows, top to bottom, as the list rows they draw: None for
+/// the blank line that sets a heading apart from the trees above it. A
+/// folded table keeps only the cursor's row and the other window's tree.
+fn table_slots(app: &App, fold: bool) -> Vec<Option<usize>> {
+    let kept = fold.then(|| zoomed_rows(app));
+    let mut slots = Vec::new();
+    for (at, row) in app.rows().iter().enumerate() {
+        if kept.as_ref().is_some_and(|kept| !kept.contains(&at)) {
+            continue;
+        }
+        if matches!(row, ListRow::Heading { .. }) && at > 0 && kept.is_none() {
+            slots.push(None);
+        }
+        slots.push(Some(at));
+    }
+    slots
+}
+
+/// The list row drawn at screen line `y` of the table in `body`, under its
+/// header, scrolled as ratatui scrolls it: just far enough that the
+/// cursor's row is the last one in view.
+fn row_at(app: &App, body: Rect, fold: bool, y: u16) -> Option<usize> {
+    let line = usize::from(y.checked_sub(body.y)?.checked_sub(1)?);
+    let height = usize::from(body.height.saturating_sub(1));
+    if line >= height {
+        return None;
+    }
+    let slots = table_slots(app, fold);
+    let cursor = slots
+        .iter()
+        .position(|s| *s == Some(app.selected))
+        .unwrap_or(0);
+    let offset = (cursor + 1).saturating_sub(height);
+    slots.get(offset + line).copied().flatten()
+}
+
+/// Where the table is drawn, under its header, and whether it is folded.
+fn table_body(app: &App, windows: &Windows, main: Rect) -> (Rect, bool) {
+    if windows.panels.is_some() {
+        (Block::bordered().inner(windows.top), false)
+    } else if is_classic(app) {
+        let [body, _] = Layout::vertical([Constraint::Fill(1), Constraint::Length(DETAIL_HEIGHT)])
+            .areas(windows.top);
+        (body, false)
+    } else {
+        (Block::bordered().inner(windows.top), folds(app, main))
+    }
+}
+
 /// In a double, the marks of the windows showing `tree`, left then right,
 /// for its row or, for the main checkout, its heading; a tree in both
 /// carries both.
@@ -1959,6 +2105,7 @@ fn shelf_words(group: &Group, count: usize, room: usize) -> Option<(usize, Cell<
     let words = match group {
         Group::Parked => format!("{count} set aside"),
         Group::Backburner => format!("{count} not now"),
+        Group::NoAgent => format!("{count} with no session"),
         _ => return None,
     };
     Some((
@@ -2013,6 +2160,13 @@ fn heading_row(
             "parked",
             vec![Span::styled(format!("{count} set aside"), fg(t.muted))],
         ),
+        Group::NoAgent => (
+            "no agent",
+            vec![Span::styled(
+                format!("{count} with no session"),
+                fg(t.muted),
+            )],
+        ),
     };
     if let Some(main) = main {
         if !app.shows_panels() {
@@ -2024,8 +2178,6 @@ fn heading_row(
     let waits = if is_folded && waiting > 0 {
         Cell::from(format!("● {waiting} waiting on you"))
             .style(fg(t.warning).add_modifier(Modifier::BOLD))
-    } else if let Some(main) = main {
-        agent_cell(app, main)
     } else {
         Cell::from("")
     };
@@ -2512,21 +2664,19 @@ fn panel_keys(app: &App) -> &'static [(&'static str, &'static str)] {
             ("2-4", "panels"),
         ],
         Panel::Keel => &[
-            ("j/k", "steps"),
+            ("↑↓", "steps"),
             ("Enter", "run"),
             ("1", "window"),
             ("2-4", "panels"),
         ],
+        // Kept to what a newcomer needs, as Claude Code's own hints are:
+        // the rest are a `/` or a `?` away.
         Panel::Trees => &[
-            ("j/k", "move"),
+            ("↑↓", "move"),
             ("Enter", "chat"),
             ("n", "new agent"),
-            ("r", "return"),
-            ("w", "workspaces"),
-            ("Space", "mark"),
-            ("/", "filter"),
-            ("1", "window"),
-            ("2-4", "panels"),
+            ("/", "commands"),
+            ("?", "all keys"),
         ],
     }
 }
@@ -2685,8 +2835,8 @@ fn panels(app: &App, main: Rect) -> Option<Windows> {
     let linear = match app.shown_issue() {
         None => 1,
         Some(key) => {
-            let is_old =
-                app.tree_issues.issue(&key).is_some() && app.tree_issues.error(&key).is_some();
+            let is_old = app.tree_issues.issue(&key).is_some()
+                && (app.tree_issues.error(&key).is_some() || app.tree_issues.is_noted(&key));
             LINEAR_ROWS + u16::from(is_old)
         }
     };
@@ -2802,7 +2952,7 @@ fn column_lines(app: &App, width: u16) -> Vec<Line<'static>> {
     let now = std::time::SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_secs());
-    let agent = tree.and_then(App::chat_agent);
+    let agent = app.window_agent();
     agent_lines(agent, tree, app.usage.as_ref(), now, width)
 }
 
@@ -4133,7 +4283,11 @@ fn draw_window(frame: &mut Frame, app: &App, area: Rect, pane: &Pane, chat: Opti
         );
         return;
     };
-    let agent = App::chat_agent(tree);
+    let agent = if pane.is_cursor {
+        app.window_agent()
+    } else {
+        App::chat_agent(tree)
+    };
     let tabs: Vec<Span> = tab_spans(app, pane)
         .into_iter()
         .map(|(_, span)| span)
@@ -4289,6 +4443,26 @@ pub fn click(
         return None;
     }
     let windows = windows(app, rows.main);
+    // A tree's or an agent's row in the table opens it, as Enter does; a
+    // heading only takes the cursor.
+    let (body, fold) = table_body(app, &windows, rows.main);
+    if !app.is_typing()
+        && app.palette.is_none()
+        && body.contains(at)
+        && let Some(index) = row_at(app, body, fold, at.y)
+    {
+        app.is_window_focused = false;
+        if windows.panels.is_some() {
+            app.panel = Panel::Trees;
+        }
+        app.selected = index;
+        let is_heading = matches!(app.rows().get(index), Some(ListRow::Heading { .. }));
+        return Some(if is_heading {
+            Outcome::Continue
+        } else {
+            app.open_agent()
+        });
+    }
     // [3] Linear's issue, its status and its project, each on a row.
     if let Some(panels) = windows.panels
         && !app.is_typing()
@@ -4476,21 +4650,33 @@ fn draw_picker(frame: &mut Frame, app: &App, picker: &Picker) {
     let screen = frame.area();
     let width = screen.width.saturating_sub(4).min(96);
     // As tall as it is whole, so it holds still as it narrows.
-    let height = u16::try_from(picker.choices.len())
+    let has_add_row = !picker.is_adding && picker.query.is_none();
+    let height = u16::try_from(picker.choices.len() + usize::from(has_add_row))
         .unwrap_or(u16::MAX)
         .saturating_add(2);
     let area = popup::centered(screen, width, height);
     let keys: &[(&str, &str)] = match picker.query {
+        None if picker.is_adding => &[
+            ("↑↓", "move"),
+            ("Enter", "add and switch"),
+            ("/", "narrow"),
+            ("Esc", "close"),
+        ],
         None => &[
             ("j/k", "move"),
             ("Enter l", "switch"),
+            ("d", "remove"),
             ("/", "narrow"),
             ("Esc h", "close"),
         ],
         Some(_) => &[("↑↓", "move"), ("Enter", "switch"), ("Esc", "all")],
     };
     let mut title = vec![Span::styled(
-        " Workspaces ",
+        if picker.is_adding {
+            " Add a repository "
+        } else {
+            " Workspaces "
+        },
         fg(t.title).add_modifier(Modifier::BOLD),
     )];
     if let Some(query) = &picker.query {
@@ -4507,12 +4693,13 @@ fn draw_picker(frame: &mut Frame, app: &App, picker: &Picker) {
         frame.render_widget(Paragraph::new(none), inner);
         return;
     }
-    let rows: Vec<Row> = shown
+    let mut rows: Vec<Row> = shown
         .iter()
         .map(|choice| {
             let is_here = choice.checkout == app.checkout;
             let held = match choice.trees {
                 Some((held, free)) => format!("{held} held · {free} free"),
+                None if picker.is_adding => "git repository".into(),
                 None => "not listed yet".into(),
             };
             Row::new(vec![
@@ -4523,6 +4710,14 @@ fn draw_picker(frame: &mut Frame, app: &App, picker: &Picker) {
             ])
         })
         .collect();
+    if has_add_row {
+        rows.push(Row::new(vec![
+            Cell::from("+").style(fg(t.accent)),
+            Cell::from("Add a repository").style(fg(t.accent).add_modifier(Modifier::BOLD)),
+            Cell::from(""),
+            Cell::from("from your home folder").style(fg(t.muted)),
+        ]));
+    }
     let widths = [
         Constraint::Length(1),
         Constraint::Length(20),
@@ -4892,13 +5087,13 @@ fn draw_prompt(frame: &mut Frame, screen: Rect, prompt: &Prompt) {
     let mut keys = vec![("Enter", "send"), ("Esc", "cancel")];
     let is_editing_field = prompt.is_editing_branch || prompt.is_editing_base;
     if !matches!(prompt.purpose, Purpose::Rename { .. }) && !is_editing_field {
-        keys.insert(1, ("Alt+Enter", "new line"));
+        keys.insert(1, (NEW_LINE, "new line"));
     }
     // A handoff is read over rather than typed, so the editor comes before
     // a new line, and after the way out.
     if prompt.is_handoff() {
-        keys.retain(|(key, _)| *key != "Alt+Enter");
-        keys.extend([("^E", "editor"), ("Alt+Enter", "new line")]);
+        keys.retain(|(key, _)| *key != NEW_LINE);
+        keys.extend([("^E", "editor"), (NEW_LINE, "new line")]);
     }
     if prompt.is_editing_base {
         keys.insert(0, ("type", "narrow"));
@@ -7440,6 +7635,8 @@ mod sidebar_tests {
                 output: 88_000,
             }),
             label: None,
+            dir: None,
+            issue: None,
         }
     }
 
@@ -9308,6 +9505,14 @@ mod window_tests {
             titles.contains(&format!("┌ ◨ Tree {cursor} ")),
             "both side by side: {titles}"
         );
+        // Rows are numbered down the list, not by tree.
+        let number = |app: &App, name: &str| {
+            let list = app.rows();
+            list.iter()
+                .zip(row_numbers(&list))
+                .find_map(|(r, n)| matches!(r, ListRow::Tree(t) if t.name == name).then_some(n)?)
+                .unwrap()
+        };
         let row = |name: &str| {
             shown
                 .iter()
@@ -9315,17 +9520,23 @@ mod window_tests {
                 .cloned()
                 .unwrap_or_default()
         };
-        assert!(row("4◧").contains("leased"), "{}", shown.join("\n"));
+        let four = number(&app, "4");
+        assert!(
+            row(&format!("{four}◧")).contains("leased"),
+            "{}",
+            shown.join("\n")
+        );
         // A tree shown in both windows carries both marks.
         app.select_tree("4");
         let shown = lines(&drawn(&app, 200, 50));
         assert!(
-            shown.iter().any(|l| l.starts_with("│  4◧◨")),
+            shown.iter().any(|l| l.starts_with(&format!("│  {four}◧◨"))),
             "{}",
             shown.join("\n")
         );
         app.select_tree(&cursor);
-        assert!(row(&format!("{cursor}◨")).contains("leased"));
+        let at = number(&app, &cursor);
+        assert!(row(&format!("{at}◨")).contains("leased"));
         // The other window's diff reads once it has the keys, and says so.
         if let Some(other) = app.other.as_mut() {
             other.tab = WindowTab::Diff;
@@ -9753,6 +9964,52 @@ mod panels_tests {
         app.look = Look::Panels;
         app.show_panels(true);
         app
+    }
+
+    #[test]
+    fn a_click_on_an_agents_row_opens_its_chat_and_a_tree_row_its_first() {
+        let mut app = panels();
+        let agent = |name: &str| Agent {
+            name: name.into(),
+            pid: Some(1),
+            status: None,
+            source: crate::agents::Source::Plugin,
+            is_background: true,
+            attach: Some(vec!["claude".into(), "attach".into(), name.into()]),
+            job: None,
+            plugin: None,
+            active_at: None,
+            answered_at: None,
+            context: None,
+            spend: None,
+            label: None,
+            dir: None,
+            issue: None,
+        };
+        let four = app
+            .trees
+            .iter()
+            .find(|t| t.name == "4")
+            .unwrap()
+            .path
+            .clone();
+        app.apply_agents(&HashMap::from([(
+            four,
+            vec![agent("zebra-one"), agent("zebra-two")],
+        )]));
+        let click = super::usage_tests::click_on;
+        let Some(Outcome::Chat { agent, tree, .. }) = click(&mut app, 160, 46, "zebra-two") else {
+            panic!("a click on the agent's row opens its chat");
+        };
+        assert_eq!((agent.as_str(), tree.as_str()), ("zebra-two", "4"));
+        assert!(matches!(
+            app.rows().get(app.selected),
+            Some(ListRow::Agent { agent, .. }) if agent.name == "zebra-two"
+        ));
+        let Some(Outcome::Chat { agent, .. }) = click(&mut app, 160, 46, "· agent ") else {
+            panic!("a click on the tree's row opens its first agent");
+        };
+        assert_eq!(agent, "zebra-one");
     }
 
     #[test]
@@ -10337,11 +10594,11 @@ mod panels_tests {
         assert!(
             bar.starts_with(" INSERT ")
                 && bar.contains("Enter send")
-                && bar.contains("Alt+Enter new line")
+                && bar.contains(&format!("{NEW_LINE} new line"))
                 && bar.contains("Esc cancel"),
             "{bar}"
         );
-        assert_eq!(shown.matches("Alt+Enter").count(), 1, "{shown}");
+        assert_eq!(shown.matches(NEW_LINE).count(), 1, "{shown}");
     }
 
     #[test]
@@ -11273,12 +11530,13 @@ mod panels_tests {
         report.text = format!("{}終", "長い".repeat(20));
         let rows = panel_rows(&screen(&app, 120, 46), "[4] Keel").join("\n");
         assert!(rows.contains('終'), "{rows}");
-        // An action under way on the tree leaves its agent what it is.
+        // An action under way on the tree leaves its agent what it is: done,
+        // as its report says, though its session idles.
         let path = app.trees[1].path.clone();
         app.jobs
             .insert(path, crate::app::JobState::Queued(crate::jobs::Kind::Fix));
         let rows = panel_rows(&screen(&app, 160, 46), "[4] Keel").join("\n");
-        assert!(rows.contains("│ agent    ○ idle "), "{rows}");
+        assert!(rows.contains("│ agent    ✓ done "), "{rows}");
         // On a heading there is no tree, but on the main checkout's there is.
         app.selected = 0;
         let rows = panel_rows(&screen(&app, 160, 46), "[4] Keel").join("\n");
@@ -11914,7 +12172,7 @@ mod panels_tests {
         let mut chat = plan_chat("j1", "plan 1");
         chat.issues = vec!["ANB-41".into()];
         app.plan_chats = vec![chat];
-        app.selected = 1;
+        app.select_tree("4");
         let shown = screen(&app, 160, 46).join("\n");
         assert!(shown.contains("· ANB-41 from plan 1 (I)"), "{shown}");
     }

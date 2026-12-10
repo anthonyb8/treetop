@@ -164,6 +164,7 @@ pub fn key(name: &str) -> Result<String, String> {
 /// Lines may say `export`, quote the value and be commented out with `#`. A
 /// file others can read is refused rather than used, since it holds keys.
 fn key_in(file: &Path, name: &str) -> Result<Option<String>, String> {
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt as _;
     let shown = file.display();
     let metadata = match fs::metadata(file) {
@@ -171,6 +172,11 @@ fn key_in(file: &Path, name: &str) -> Result<Option<String>, String> {
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(err) => return Err(format!("{shown}: {err}")),
     };
+    // shortcut: Windows has no mode bits; a file under the user's profile is
+    // private by its ACL by default. Check the ACL if keys live elsewhere.
+    #[cfg(windows)]
+    let _ = metadata;
+    #[cfg(unix)]
     if metadata.permissions().mode() & 0o077 != 0 {
         return Err(format!(
             "{shown} holds keys and others can read it: run chmod 600 {shown}"
@@ -324,7 +330,7 @@ pub enum Look {
 
 /// `path` with a leading `~` as the home directory.
 fn expand(path: &str) -> PathBuf {
-    match (path.strip_prefix("~/"), std::env::var_os("HOME")) {
+    match (path.strip_prefix("~/"), std::env::home_dir()) {
         (Some(rest), Some(home)) => Path::new(&home).join(rest),
         _ => PathBuf::from(path),
     }
@@ -431,7 +437,7 @@ mod tests {
         assert!(Config::default().claude.dirs().is_empty());
         let config =
             parse("[claude]\nconfig_dirs = [\"~/.claude\", \"/x/keel\", \"~/.claude\"]\n").unwrap();
-        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap();
+        let home = std::env::home_dir().map(PathBuf::from).unwrap();
         assert_eq!(
             config.claude.dirs(),
             [home.join(".claude"), PathBuf::from("/x/keel")]
@@ -483,6 +489,7 @@ mod tests {
         assert_eq!(config.ship_for(Path::new("/home/me/other")), None);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_key_file_reads_as_a_shell_would_and_only_when_private() {
         use std::os::unix::fs::PermissionsExt as _;

@@ -75,6 +75,9 @@ pub enum Kind {
     /// Starts a new agent in the tree on the handoff its agent wrote, then
     /// stops the old one.
     Handoff,
+    /// Deletes the job's `replaces` agent through its plugin, session and
+    /// conversation.
+    Delete,
 }
 
 impl Kind {
@@ -92,6 +95,7 @@ impl Kind {
             Kind::Ship => "shipping",
             Kind::Resume => "resuming",
             Kind::Handoff => "starting",
+            Kind::Delete => "deleting",
         }
     }
 
@@ -109,6 +113,7 @@ impl Kind {
             Kind::Ship => "run started",
             Kind::Resume => "resumed",
             Kind::Handoff => "handed off",
+            Kind::Delete => "deleted",
         }
     }
 
@@ -125,6 +130,7 @@ impl Kind {
             Kind::Ship => "ship run",
             Kind::Resume => "resume",
             Kind::Handoff => "handoff",
+            Kind::Delete => "agent delete",
         }
     }
 }
@@ -230,7 +236,7 @@ pub struct Job {
     /// What a Ship asks of which ship plugin.
     pub shipping: Option<ShipCall>,
     /// The agent a Handoff's new agent takes over from, stopped once the new
-    /// one runs.
+    /// one runs; or the agent a Delete deletes.
     pub replaces: Option<Replaced>,
 }
 
@@ -796,6 +802,13 @@ fn timed_steps(
         if let Err(err) = sidecar::write(&job.tree.path, &record) {
             let _ = writeln!(log, "could not record the job in {}: {err}", sidecar::FILE);
         }
+    } else if let Some(mut held) = sidecar::read(&job.tree.path) {
+        // Another agent in a tree treetop leased: noted beside the tree's
+        // own, so it is listed there too rather than taken for a stray.
+        held.also.push(id.clone());
+        if let Err(err) = sidecar::write(&job.tree.path, &held) {
+            let _ = writeln!(log, "could not record the job in {}: {err}", sidecar::FILE);
+        }
     }
     later.spawn(Some(id.clone()));
     Ok(Some(id))
@@ -1197,6 +1210,32 @@ fn end_agents(tree: &Tree, log: &mut String) {
     }
 }
 
+/// Deletes the job's agent through its plugin's `remove`.
+fn delete_agent(job: &Job, log: &mut String) -> bool {
+    let Some(agent) = &job.replaces else {
+        let _ = writeln!(log, "no agent to delete");
+        return false;
+    };
+    let Some(plugin) = plugin::named(PluginKind::Agent, &agent.plugin) else {
+        let _ = writeln!(log, "no agent plugin {}", agent.plugin);
+        return false;
+    };
+    match plugin.call("remove", json!({ "id": agent.id })) {
+        Ok(_) => {
+            let _ = writeln!(log, "deleted {} ({})", agent.agent, agent.id);
+            true
+        }
+        Err(err) => {
+            let _ = writeln!(
+                log,
+                "could not delete {} ({}): {err}",
+                agent.agent, agent.id
+            );
+            false
+        }
+    }
+}
+
 /// Whether the tree at `path` is back in its pool, as treehouse says.
 fn is_returned(path: &Path) -> bool {
     pool::status(path).is_ok_and(|(trees, _)| trees.iter().any(|t| t.path == path && !t.is_held()))
@@ -1533,6 +1572,7 @@ pub fn run(job: &mut Job) -> (bool, String) {
         Kind::Ship => ship_run(job, &mut log),
         Kind::Resume => resume_in(&job.tree, &mut log),
         Kind::Handoff => hand_off(job, &mut log),
+        Kind::Delete => delete_agent(job, &mut log),
         Kind::Preview => capture(
             treehouse("destroy", &job.tree.path).args(INCLUDE),
             TREEHOUSE_LIMIT,
@@ -1843,6 +1883,7 @@ pub(crate) mod tests {
         assert_eq!(said, [(row, "agent")]);
     }
 
+    #[cfg(unix)]
     /// A held tree treetop leased, its record naming agent `old00001`, and
     /// an agent plugin named `claude` in a config directory of its own that
     /// starts `new00001`, or fails to where `fail-start` exists, and records
@@ -1966,6 +2007,7 @@ esac
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_handoff_starts_the_new_agent_in_the_tree_names_it_there_then_stops_the_old() {
         let (root, tree) = handoff_fixture("hands-off");
@@ -2002,6 +2044,7 @@ esac
         assert!(stopped.contains(r#""id":"old00001""#), "{stopped}");
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_handoff_whose_new_agent_fails_to_start_leaves_the_old_one_working() {
         let (root, tree) = handoff_fixture("fails");
@@ -2026,6 +2069,7 @@ esac
         );
     }
 
+    #[cfg(unix)]
     /// A ticket plugin for the tracker fixture: `name`, recording each change
     /// it is asked for in `<root>/ops`, with `tickets` the `case` arms that
     /// answer `get` by the ticket's `$id`.
@@ -2056,6 +2100,7 @@ esac
             .unwrap();
     }
 
+    #[cfg(unix)]
     /// A repository at `<root>/main` whose own issues come from a ticket
     /// plugin of your own named `linear`, which replaces the built-in client.
     /// It knows END-1, which blocks END-2 (blocked by nothing else) and END-3
@@ -2119,6 +2164,7 @@ PER-2) ticket '{"id":"PER-1","kind":"blocked by"}' ;;
         root
     }
 
+    #[cfg(unix)]
     /// Puts on the `PATH` a `treehouse` that leases `<root>/5/app` and records
     /// what it was asked in `<root>/leased`, and has agents started by a
     /// program that records its prompt in `<root>/started`.
@@ -2162,6 +2208,7 @@ PER-2) ticket '{"id":"PER-1","kind":"blocked by"}' ;;
         tree
     }
 
+    #[cfg(unix)]
     /// A task typed in a hurry starts on a branch and under a name the model
     /// gives it, the tree leased while it answers; a model that cannot
     /// answer leaves the task's own words, as before.
@@ -2292,6 +2339,7 @@ echo '{answer}'
         );
     }
 
+    #[cfg(unix)]
     /// ANB-25, and the base of ANB-29: `w` to another source, then `p`, as the
     /// Issues screen does: the job reads and starts the ticket in that source
     /// and records it on the tree, and all that follows reads that record.
@@ -2343,6 +2391,7 @@ echo '{answer}'
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_picked_ticket_gives_its_agent_its_work_and_is_marked_started() {
         let root = tracker_fixture("picked");
@@ -2375,6 +2424,7 @@ echo '{answer}'
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_merged_ticket_is_finished_and_says_what_it_leaves_ready() {
         let root = tracker_fixture("merged");

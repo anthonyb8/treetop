@@ -355,6 +355,16 @@ impl Screen {
         self.pictures.clear();
     }
 
+    /// Whether a key typed now is text for the screen: a search, form,
+    /// picker or comment box is open, or its help, which any key closes.
+    pub fn is_typing(&self) -> bool {
+        self.is_help
+            || self.search.is_some()
+            || self.form.is_some()
+            || self.picker.is_some()
+            || self.compose.is_some()
+    }
+
     /// Whether the screen wants the mouse: while an issue is open, to click
     /// its links and scroll it with the wheel.
     pub fn wants_mouse(&self) -> bool {
@@ -1872,8 +1882,8 @@ impl Screen {
                 return Action::Ask(context);
             }
             KeyCode::Char('q') => return Action::Quit,
-            KeyCode::Char('?') if self.is_panels => return Action::Help,
-            KeyCode::Char('?') => self.is_help = true,
+            KeyCode::Char('?') | KeyCode::F(1) if self.is_panels => return Action::Help,
+            KeyCode::Char('?') | KeyCode::F(1) => self.is_help = true,
             KeyCode::Char('s') => self.open_picker(picker::Kind::Status),
             KeyCode::Char('l') => self.open_picker(picker::Kind::Labels),
             KeyCode::Char('a') => self.open_picker(picker::Kind::Assignee),
@@ -3461,10 +3471,14 @@ mod tests {
         let drawn = drawn(&screen).join("\n");
         assert!(drawn.contains(" Comment on END-1 "), "{drawn}");
         assert!(
-            drawn.contains(" Enter sends  Alt+Enter new line  Esc cancels "),
+            drawn.contains(concat!(
+                " Enter sends  ",
+                new_line!(),
+                " new line  Esc cancels "
+            )),
             "{drawn}"
         );
-        assert_eq!(drawn.matches("Alt+Enter").count(), 1, "{drawn}");
+        assert_eq!(drawn.matches(new_line!()).count(), 1, "{drawn}");
     }
 
     #[test]

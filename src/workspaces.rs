@@ -85,6 +85,17 @@ pub fn record(checkout: &Path) {
     let _ = write_to(&dir, &with_opened(read_from(&dir), checkout, now));
 }
 
+/// Takes `checkout` off the list, leaving its files as they are.
+pub fn forget(checkout: &Path) {
+    let Some(dir) = cache::dir() else { return };
+    let _ = write_to(&dir, &without(read_from(&dir), checkout));
+}
+
+fn without(mut list: Vec<Workspace>, checkout: &Path) -> Vec<Workspace> {
+    list.retain(|w| w.checkout != checkout);
+    list
+}
+
 /// Every workspace still on disk, most recently opened first.
 pub fn list() -> Vec<Workspace> {
     cache::dir()
@@ -133,6 +144,17 @@ mod tests {
         assert_eq!(shown.len(), 1);
         assert_eq!(shown[0].checkout, here);
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn forgetting_a_workspace_drops_it_alone() {
+        let list = with_opened(Vec::new(), Path::new("/repo/app"), 1);
+        let list = with_opened(list, Path::new("/repo/harness"), 2);
+        let left: Vec<String> = without(list, Path::new("/repo/app"))
+            .iter()
+            .map(Workspace::name)
+            .collect();
+        assert_eq!(left, ["harness"]);
     }
 
     #[test]

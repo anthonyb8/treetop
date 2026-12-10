@@ -3,6 +3,22 @@
 //! comments. It knows nothing about trees; the program it runs in hands it
 //! its sources as backends and acts on what the screen asks for.
 
+/// The key the hints name for a new line in a text box. Both Shift+Enter
+/// and Alt+Enter break the line; a Unix terminal reports Shift+Enter as
+/// Enter, and Windows Terminal takes Alt+Enter for fullscreen.
+#[cfg(windows)]
+macro_rules! new_line {
+    () => {
+        "Shift+Enter"
+    };
+}
+#[cfg(not(windows))]
+macro_rules! new_line {
+    () => {
+        "Alt+Enter"
+    };
+}
+
 mod backend;
 mod compose;
 mod draw;

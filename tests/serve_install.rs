@@ -2,6 +2,9 @@
 //! `systemctl`, which writes down what it was asked and whether the unit was
 //! there to act on, so a machine's real services are never touched. Real
 //! systemd is the journey in the README.
+// shortcut: these tests drive fake programs written as sh scripts; port them
+// to Windows (e.g. .cmd fakes) in phase 2.
+#![cfg(unix)]
 
 use std::fs;
 use std::net::TcpListener;

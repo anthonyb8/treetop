@@ -44,8 +44,9 @@ Its top row has the three screens, Trees, Plan and Issues, with `▲` and how ma
 `2` to `4` give a panel the keys, from a panel or the window in Normal, and `1` gives them to the window; the bar names the panel with the keys, such as `PANEL 2`, and shows its keys.
 When the window's agent shows a question with choices, its bottom border offers them on the number keys, and pressing one answers it; a question that has just opened by itself takes no number for a moment.
 [3] Linear shows the issue the tree under the cursor works on, and follows it as it moves: its title, then a row each for its status, its priority with `bug` on one labelled so, who has it, and its project with how many of its issues are done; with no issue it is one row, and [4] Keel takes the rest. The issue is the one the tree was picked up from or given with `I`, else the one its keel run's goal or its branch names in the issue source's team. Enter, or a click on it, reads it in the window's issue tab, where `l` goes on to its project and `h` back; `s`, or a click on its status, changes its status, `c` comments on it and `O` opens it in the browser. A change shows at once, and one refused is put back and says why. Every tree's issue is read together, on opening a workspace, after a change here and every five minutes; one that could not be read says so, and why.
+Where treetop cannot read Linear, as with no API key, an agent can note its issue itself: a JSON file in its git directory, `treetop-issue-<job>.json` for a background job or else `treetop-issue.json`, with `id`, `title` and optionally `state`, `priority` (0 to 4), `assignee`, `project` and `url`, which [3] shows marked "as its agent noted it" until a read of Linear has the issue. An agent working in a worktree of its own inside the tree, as on the main checkout, shows the issue the worktree's name gives, such as `end-1741-masked-query-rpc`, when it noted none.
 [4] Keel shows the keel run in the tree under the cursor, and follows it as it moves: its playbook and which step it is on, or how it ended, then where there is something `paused`, `2 decisions flagged` or `stale`, and the steps round the one under way; `j`, `k`, `g` and `G` move among them, and Enter shows the run in the window. With no run it shows what the tree's agent is doing and last said.
-[2] Trees names the project whose trees it lists in its title, `[2] Trees · app`; `w`, or a click on that name, lists the workspaces to switch to another (see [Workspaces](#workspaces)).
+[2] Trees names the project whose trees it lists in its title, `[2] Trees · app`; `w`, or a click on that name, lists the workspaces to switch to another (see [Workspaces](#workspaces)). A click on a tree's row opens its agent's chat, and on an agent's row that agent's, as Enter does; a click on a heading only moves the cursor there.
 Its trees come first, then those on the Backburner or parked, then the free ones as one row of numbers, where `n` starts an agent in the lowest.
 Its table keeps only the `#`, STATUS, BRANCH, PR, PORTS and GIT columns, narrowed to fit beside the window, which shows the rest, and STATUS says why each held tree waits, `asks you`, `ci failed` or `agent died`, that it is `done`, or what its agent is doing.
 Its PR column, in a repository with ship plugins, is in colour on a PR that is yours to move on, one failed, with changes asked for, at a gate, approved or merged, and grey on any other.
@@ -81,7 +82,7 @@ On a screen under 120 columns or 31 rows the table layout shows instead, the tab
 | Space | mark or unmark the tree under the cursor |
 | `x` | put the tree under the cursor on the Backburner, or bring it back, with the cursor following it; `X` folds or opens Backburner |
 | `z` | park the tree under the cursor, setting it aside under Parked, or bring it back; `Z` opens or folds Parked |
-| `/` | filter by number, branch, holder or agent; Enter keeps it, Esc clears it |
+| `/` | open the command palette, as Ctrl+P does; its "Filter the trees" filters by number, branch, holder or agent, Enter keeps it, Esc clears it |
 | `o` | open the port the tree serves, `http://localhost:<port>`, in the browser, or the `browser` the config names (see [Config](#config)), or copy it to the clipboard where there is no desktop; a tree serving several, such as a frontend and a backend, offers a menu of them |
 | `p` | share the port the tree serves with your phone and show its address as a QR code to scan with the phone's camera; it runs `tether share <port>`, or the `share` the config names (see [Config](#config)); pressed again on a port already shared, it takes the share down; a tree serving several offers the same menu as `o` |
 | `P` | put the port the tree serves on the internet, for anyone with the link, and copy that link to the clipboard; it runs `tether share --public <port>`, or the `publish` the config names; pressed again on a port already public, it takes it off the internet, as `x` in its popup does, with `tether unshare <port>`, or the `unpublish` the config names; a tree serving several offers the same menu as `o` |
@@ -91,16 +92,17 @@ On a screen under 120 columns or 31 rows the table layout shows instead, the tab
 | `F` | send what failed on the tree's PR, a check's log or a review's requested changes, to its agent |
 | `M` | in the panels, ask the agent of a tree whose PR is approved to `/merge squash` it |
 | `R` | resume the tree's stopped or failed agent in the tree, with its conversation and the flags it was started with, rather than a fresh dispatch that loses them |
+| `E` | delete the agent under the cursor, running or cold, with its session and conversation, through its plugin's `remove` (Claude Code's `claude rm`); press it twice, since the first press only asks, and any other key between keeps it |
 | `H` | hand the work of the tree's agent to a new agent in the same tree, on a handoff the old one writes and you read over first (see [Handoffs](#handoffs)) |
 | `S` | start a ship run of the tree's branch, such as no-mistakes', after a dialog; on a run under way, show it |
-| `b` | rename the branch of the tree under the cursor |
+| `b`, F2 | rename the branch of the tree under the cursor |
 | `w` | list the workspaces, from the panels, Plan, the table or a window in Normal, to switch to another: the pool of another repository treetop has been opened in |
 | `C` | scratch chats, tied to no tree: start one, open one, or delete one (see [Scratch chats](#scratch-chats)) |
 | Tab | go on to the next screen, Trees, Plan, then Issues, and from Issues back to Trees; in the table layout, to the Issues screen and back (see [Issues](#issues)) |
-| `j` `k`, `g` `G` | move; the arrows do nothing on the table |
+| `↑` `↓` or `j` `k`, `g` `G` or Home End, PgUp PgDn | move |
 | Esc | clear the filter, then the marks |
-| `U` | install a newer treetop release and restart on it, or restart on one installed from outside (see [Install](#install)) |
-| `?` | show every key |
+| `U`, `F5` | restart treetop: on one installed from outside, else on a newer release it installs first, else on itself (see [Install](#install)) |
+| `?`, F1 | show every key |
 | `q` | quit |
 
 In a true-colour terminal (`COLORTERM=truecolor`) treetop draws in gruvbox-material (medium), as Neovim does: lualine's sections for the bars and the table header, `CursorLine` for the selected row, `WinSeparator` for borders. Elsewhere it uses the terminal's 16 ANSI colours.
@@ -160,10 +162,10 @@ In a terminal without true colour, code stays one colour, since 16 colours canno
 |---|---|
 | `j` `k` | a line |
 | Space, `b` | a page |
-| `d` `u` | half a page |
+| `d` `u`, PgDn PgUp | half a page |
 | `n` `p` | the next or previous file |
 | `h` `l` | sideways, for lines wider than their half; `[` and `]`, or `←` and `→`, step the window's tabs |
-| `g` `G` | the top or the end |
+| `g` `G`, Home End | the top or the end |
 | `Ctrl-R` | read the diff again |
 | Esc, `q`, Ctrl+Q, or `Tab` in the table layout | give the keys back to the panels, or the table in the table layout; the diff stays in its tab |
 
@@ -284,7 +286,7 @@ issues = "work"
 ship = ["no-mistakes", "github"]
 ```
 
-`browser` is the command `o` and `O` open a URL with, in place of `xdg-open` (or `open` on macOS).
+`browser` is the command `o` and `O` open a URL with, in place of `xdg-open` (`open` on macOS, `explorer`, the default browser, on Windows).
 Each `{url}` in its words becomes the URL, else the URL is added last.
 It runs whether or not there is a desktop session, so on a server reached over SSH it can hand the URL to the browser on the computer you are typing at, as [tether](https://github.com/anthonyb8/tether)'s `tether open` does.
 It runs off the screen's thread, with the status line saying it is opening until it is done.
@@ -550,7 +552,7 @@ treetop is where agents are sent out, and the assistant is who keeps track of th
 `N` opens it for a new agent in a fresh tree from the pool instead, leased with `treehouse get --lease` when the job runs, so two quick dispatches never share one.
 `:` opens it to the assistant, about the tree under the cursor (see below).
 
-Enter sends it, Alt+Enter breaks the line, Esc cancels, Ctrl+U clears the text and Ctrl+W a word; a paste keeps its line breaks.
+Enter sends it, Alt+Enter or Shift+Enter breaks the line (Shift+Enter on Windows, where Windows Terminal takes Alt+Enter for fullscreen), Esc cancels, Ctrl+U clears the text and Ctrl+W a word; a paste keeps its line breaks.
 The text wraps and the box grows with it.
 
 ### The assistant
@@ -811,7 +813,7 @@ On the panels the comment box sits at the bottom of [1], under the issue it is o
 It fills the screen: the title, the status, priority, labels, assignee and project, and the description in a box below.
 On the panels it takes [1] instead, titled with what it makes or edits, such as `New issue in ANB` or `Edit ANB-123`, its border in Insert's colour and its keys on treetop's bar, with [2] and [3] still beside it.
 Tab and Shift+Tab move between the fields; on a field set from a list, Enter or typing opens its picker.
-The description takes Markdown as it is typed, Enter for a new line, and Ctrl+E writes it in your editor (`$VISUAL`, else `$EDITOR`, else `vi`) instead.
+The description takes Markdown as it is typed, Enter for a new line, and Ctrl+E writes it in your editor (`$VISUAL`, else `$EDITOR`, else `vi`, or Notepad on Windows) instead.
 Ctrl+S saves: a new issue needs a title and starts in the team's first open state, assigned to you; an edit sends only what changed.
 Esc closes the form, and once something is written in it, asks for a second Esc first.
 A new issue appears at the top of the list once Linear has it, and one Linear refuses, new or edited, opens again in the form as it was written.
@@ -842,7 +844,7 @@ A workspace is a repository with a treehouse pool, shown by its main checkout.
 `w`, or in the panels a click on the project's name in [2] Trees' title, opens a list of every repository treetop has been opened in, most recent first, with how many trees each holds and has free, and the one on screen marked; `/` narrows it by name; the cursor starts on the last other one, so `w` and Enter go back and forth between two.
 Enter or `l` switches the whole screen to that pool, Esc or `h` closes the list, and the badge at the end of the bottom bar names the workspace on screen.
 
-treetop adds a repository to the list the first time it is opened there, so run it once in each pooled repository to make it a workspace.
+treetop adds a repository to the list the first time it is opened there. To add one from inside treetop, pick "+ Add a repository" at the end of the list: it lists the git repositories in your home folder and one level under it, and Enter switches to the one picked, which adds it. treehouse needs no setup in a repository, so nothing is written there.
 The list lives in `$XDG_CACHE_HOME/treetop/workspaces.json` (else `~/.cache/treetop`); a repository that has been deleted drops off it.
 treetop never scans treehouse's own directories for pools, keeping to treehouse's CLI.
 

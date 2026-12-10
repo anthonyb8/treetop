@@ -56,6 +56,7 @@ mod update;
 mod watch;
 mod workspaces;
 
+use std::collections::HashMap;
 use std::io::{self, Stdout};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -66,7 +67,7 @@ use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use ratatui::crossterm::event::{
     self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
-    Event, KeyEventKind, MouseButton, MouseEventKind,
+    Event, KeyCode, KeyEventKind, MouseButton, MouseEventKind,
 };
 use ratatui::crossterm::execute;
 use ratatui::crossterm::terminal::{
@@ -84,6 +85,10 @@ use crate::refresh::{Refresher, Update};
 type Term = Terminal<CrosstermBackend<Stdout>>;
 
 const TICK: Duration = Duration::from_millis(100);
+
+/// How long the restart spinner turns before treetop hands over to the new
+/// one, so `U` is seen to take.
+const RESTART_SHOWN: Duration = Duration::from_millis(800);
 /// The tick while a chat is open, so what is typed echoes without a lag.
 const CHAT_TICK: Duration = Duration::from_millis(16);
 /// How long the cursor rests on a tree before the window under the table
@@ -162,7 +167,8 @@ fn chat_has_keys(chats: &Chats, app: &App) -> bool {
 }
 
 /// The chat open is the one the window's tab shows for its tree: its
-/// agent's on the chat tab, whichever agent, and its shell on the shell tab.
+/// agent's on the chat tab, and its shell on the shell tab. A chat of an
+/// agent the tree does not list yet stays, so one just started is not closed.
 fn is_window_chat(chat: &Chat, app: &App) -> bool {
     // On the Plan screen, the planning chat under its cursor.
     if app.is_plan {
@@ -174,7 +180,13 @@ fn is_window_chat(chat: &Chat, app: &App) -> bool {
     let is_shell = chat.agent == app::SHELL;
     is_here
         && match app.shown_tab() {
-            app::WindowTab::Chat => !is_shell,
+            app::WindowTab::Chat => {
+                let is_listed = app
+                    .window_tree()
+                    .is_some_and(|t| App::agents_of(t).iter().any(|a| a.name == chat.agent));
+                let shown = app.window_agent().map(|a| a.name.as_str());
+                !is_shell && (shown == Some(chat.agent.as_str()) || !is_listed)
+            }
             app::WindowTab::Shell => is_shell,
             _ => false,
         }
@@ -194,6 +206,7 @@ fn open_chat(
     let is_popup = ui::is_popup(app, &agent, &tree);
     if !is_popup && !app.is_plan {
         app.select_tree(&tree);
+        app.select_agent(&tree, &agent);
         app.tab = app::WindowTab::Chat;
         if app.window_tree().map(|t| t.name.as_str()) != Some(tree.as_str()) {
             app.message = Some(format!(
@@ -268,7 +281,12 @@ fn leave_window(app: &mut App) -> Result<()> {
     Ok(())
 }
 
-/// Opens `text` in the user's editor, `$VISUAL`, else `$EDITOR`, else `vi`,
+/// The editor with no `$VISUAL` or `$EDITOR` set: Notepad on Windows,
+/// which every Windows has, else `vi`.
+const DEFAULT_EDITOR: &str = if cfg!(windows) { "notepad" } else { "vi" };
+
+/// Opens `text` in the user's editor, `$VISUAL`, else `$EDITOR`, else
+/// `DEFAULT_EDITOR`,
 /// with treetop's screen given back to the terminal until it exits, and
 /// returns what was saved.
 fn edit_in_editor(term: &mut Term, text: &str) -> Result<String, String> {
@@ -277,9 +295,9 @@ fn edit_in_editor(term: &mut Term, text: &str) -> Result<String, String> {
     let editor = ["VISUAL", "EDITOR"]
         .iter()
         .find_map(|name| std::env::var(name).ok().filter(|v| !v.trim().is_empty()))
-        .unwrap_or_else(|| "vi".into());
+        .unwrap_or_else(|| DEFAULT_EDITOR.into());
     let mut words = editor.split_whitespace();
-    let program = words.next().unwrap_or("vi");
+    let program = words.next().unwrap_or(DEFAULT_EDITOR);
     leave_screen().map_err(|err| format!("{err:#}"))?;
     let status = std::process::Command::new(program)
         .args(words)
@@ -354,6 +372,57 @@ fn choices() -> Vec<Choice> {
         .collect()
 }
 
+/// The git repositories in the home folder and one level under it that are
+/// not workspaces yet, by name: treehouse needs no setup in one, so adding
+/// it is switching to it, which records it.
+fn repos() -> Vec<Choice> {
+    let Some(home) = std::env::home_dir() else {
+        return Vec::new();
+    };
+    let known: Vec<PathBuf> = workspaces::list().into_iter().map(|w| w.checkout).collect();
+    let dirs = |dir: &Path| -> Vec<PathBuf> {
+        std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.is_dir())
+            .filter(|path| {
+                let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+                name.is_some_and(|n| !n.starts_with('.') && n != "node_modules")
+            })
+            .collect()
+    };
+    let mut found: Vec<Choice> = dirs(&home)
+        .into_iter()
+        .flat_map(|dir| {
+            let mut level = vec![dir.clone()];
+            level.extend(dirs(&dir));
+            level
+        })
+        // A checkout's own `.git` is a directory; a worktree's is a file.
+        .filter(|dir| dir.join(".git").is_dir() && !known.contains(dir))
+        .map(|checkout| Choice {
+            name: checkout
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            checkout,
+            trees: None,
+        })
+        .collect();
+    found.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    found
+}
+
+/// What a workspace showed when `w` left it: the Trees screen's view and the
+/// Issues screen as it stood (its view, cursor and open issue).
+#[derive(Default)]
+struct Left {
+    view: Option<app::View>,
+    issues: Option<issues::Screen>,
+}
+
 /// A read of the trees' issues: all of them, or one's text and comments.
 enum IssueRead {
     All(tree_issues::Read),
@@ -374,6 +443,7 @@ fn run(
     checkout: &Path,
     chats: &mut Chats,
     editor: &mut tree_issues::Editor,
+    issues: &mut Option<issues::Screen>,
 ) -> Result<Exit> {
     let refresher = Refresher::spawn(checkout.to_path_buf(), app.trees.clone());
     let worker = Worker::spawn();
@@ -382,11 +452,11 @@ fn run(
     // Each PR the popup asks for is read on a thread of its own, since a
     // read is a few `gh` calls and the popup stays live meanwhile.
     let (prs_done, prs) = std::sync::mpsc::channel();
-    // The Issues screen, made the first time it is shown.
     app.tree_issues.own = tickets::own_team(checkout);
     let (issue_reads_done, issue_reads) = std::sync::mpsc::channel();
-    let mut issues: Option<issues::Screen> = None;
     let mut was_issues = false;
+    // When U asked for a restart, while its spinner turns.
+    let mut restarting: Option<Instant> = None;
     // Drawn only when something changed, or every REDRAW: drawing the whole
     // table ten times a second is most of what treetop costs while idle.
     let mut is_stale = true;
@@ -401,7 +471,10 @@ fn run(
     // The tree and tab the window under the table shows, and since when:
     // its chat, diff or PR opens once the cursor has rested there for
     // WINDOW_REST.
-    let mut window_wants: (Option<(PathBuf, app::WindowTab)>, Instant) = (None, Instant::now());
+    // Events read ahead of a paste on Windows, taken before any new one.
+    let mut queued = std::collections::VecDeque::new();
+    let mut window_wants: (Option<(PathBuf, app::WindowTab, Option<String>)>, Instant) =
+        (None, Instant::now());
     // The second window's chat last started behind the screen, and when.
     let mut other_tried: (Option<Vec<String>>, Instant) = (None, Instant::now());
     // A scratch chat starting, and those being deleted, off this thread.
@@ -500,7 +573,7 @@ fn run(
             app.is_updating = false;
             match result {
                 Ok(_) if update::is_replaced().is_some() && app.active_jobs() == 0 => {
-                    return Ok(Exit::Restart);
+                    restarting.get_or_insert_with(Instant::now);
                 }
                 Ok(done) => app.message = done.lines().next().map(str::to_string),
                 Err(why) => app.message = Some(format!("update failed: {why}")),
@@ -595,10 +668,10 @@ fn run(
             match issues.as_mut() {
                 None => match tickets::backends(checkout) {
                     Ok((backends, Ok(at))) => {
-                        issues = Some(issues::Screen::new(backends, at, tickets::views()));
+                        *issues = Some(issues::Screen::new(backends, at, tickets::views()));
                     }
                     Ok((backends, Err(why))) => {
-                        issues = Some(issues::Screen::without_source(
+                        *issues = Some(issues::Screen::without_source(
                             backends,
                             why,
                             tickets::views(),
@@ -887,9 +960,11 @@ fn run(
         if !chats.open().is_some_and(|c| ui::is_popup_chat(app, c)) {
             let here = if app.is_plan {
                 app.plan_chat()
-                    .map(|c| (c.record.clone(), app::WindowTab::Chat))
+                    .map(|c| (c.record.clone(), app::WindowTab::Chat, None))
             } else {
-                app.window_tree().map(|t| (t.path.clone(), app.shown_tab()))
+                let agent = app.window_agent().map(|a| a.name.clone());
+                app.window_tree()
+                    .map(|t| (t.path.clone(), app.shown_tab(), agent))
             };
             if here != window_wants.0 {
                 window_wants = (here, Instant::now());
@@ -1007,6 +1082,17 @@ fn run(
             }
             chat_sized = Some(sizes);
         }
+        if let Some(at) = restarting {
+            if at.elapsed() >= RESTART_SHOWN {
+                return Ok(Exit::Restart);
+            }
+            app.say_restarting(at.elapsed());
+            // The Issues screen draws a bar of its own.
+            if let (Some(screen), Some(said)) = (issues.as_mut(), app.message.clone()) {
+                screen.say(said);
+            }
+            is_stale = true;
+        }
         if is_stale || drawn_at.elapsed() >= REDRAW {
             let size = term.size()?;
             app.window_rows = ui::window_chat_area(app, Rect::new(0, 0, size.width, size.height))
@@ -1047,16 +1133,18 @@ fn run(
             is_stale = false;
             drawn_at = Instant::now();
         }
-        if !event::poll(if chat_has_keys(chats, app) {
-            CHAT_TICK
-        } else {
-            TICK
-        })? {
+        if queued.is_empty()
+            && !event::poll(if chat_has_keys(chats, app) {
+                CHAT_TICK
+            } else {
+                TICK
+            })?
+        {
             continue;
         }
         // A key or a resize: either way the screen is drawn again.
         is_stale = true;
-        let event = chat::as_ctrl_q(event::read()?);
+        let event = chat::as_ctrl_q(chat::read_event(&mut queued)?);
         // Over the window's chat while the table has the keys, the wheel
         // scrolls it and a click gives it the keys.
         if let &Event::Mouse(mouse) = &event
@@ -1107,6 +1195,20 @@ fn run(
                         && open.agent != app::SHELL
                     {
                         app.toggle_zoom(app::Zoom::Windows);
+                    } else if key.code == KeyCode::Esc
+                        && key.modifiers.is_empty()
+                        && !is_popup
+                        && open.is_esc_free()
+                    {
+                        // Esc with nothing to clear or interrupt stops typing,
+                        // as Ctrl+Q does, so ← and the panel keys work again.
+                        app.is_inserting = false;
+                    } else if is_trees && app.shows_panels() && open.would_leave(key) {
+                        // ← with nothing typed goes to [2] Trees, left of
+                        // the window, as it does from the window in Normal.
+                        app.is_inserting = false;
+                        app.is_window_focused = false;
+                        app.panel = app::Panel::Trees;
                     } else if chat::is_exit(key) && !is_popup {
                         // Ctrl+Q drops Insert to Normal, the window keeping
                         // the keys and the mouse, for the wheel and a click.
@@ -1231,7 +1333,11 @@ fn run(
             let on_issues = issues
                 .as_mut()
                 .filter(|_| app.is_issues && app.prompt.is_none());
+            // U or F5 restarts from the Issues screen too, unless it takes text.
+            let is_restart = matches!(key.code, KeyCode::Char('U') | KeyCode::F(5))
+                && on_issues.as_ref().is_some_and(|s| !s.is_typing());
             match on_issues {
+                Some(_) if is_restart => app.restart(),
                 Some(screen) => match screen.handle_key(key) {
                     issues::Action::None => Outcome::Continue,
                     issues::Action::Back => {
@@ -1285,6 +1391,7 @@ fn run(
             Outcome::Continue => {}
             Outcome::Quit => return Ok(Exit::Quit),
             Outcome::Workspaces => app.open_picker(choices()),
+            Outcome::FindRepos => app.open_adder(repos()),
             Outcome::Scratches => app.open_scratch_menu(scratch::list()),
             Outcome::Plan => {
                 app.open_plan(scratch::planning(checkout));
@@ -1332,8 +1439,11 @@ fn run(
                 removing_scratch.push(result);
             }
             Outcome::Switch(path) => return Ok(Exit::Switch(path)),
+            Outcome::Forget(path) => workspaces::forget(&path),
             Outcome::Edit(asked) => editor.send(checkout, asked),
-            Outcome::Restart => return Ok(Exit::Restart),
+            Outcome::Restart => {
+                restarting.get_or_insert_with(Instant::now);
+            }
             Outcome::Update => {
                 app.is_updating = true;
                 let (done, result) = mpsc::channel();
@@ -1492,6 +1602,8 @@ fn show(
     // What was still to be sent in the workspace left, for the bar of the next.
     let mut unsent = None;
     let mut chats = Chats::default();
+    // What each workspace showed when it was left, put back on coming back.
+    let mut kept: HashMap<PathBuf, Left> = HashMap::new();
     loop {
         std::env::set_current_dir(&checkout)?;
         workspaces::record(&checkout);
@@ -1521,12 +1633,23 @@ fn show(
         }
         app.message = unsent.take();
         app.ship_plugins = ship::plugins(&checkout).0;
-        app.is_issues = std::mem::take(&mut is_issues);
+        let mut was = kept.remove(&checkout).unwrap_or_default();
         if let Some(mut cached) = cache::read(&checkout) {
             cached.insert(0, pool::main_tree(&checkout));
             app.set_cached(cached);
         }
-        let exit = run(term, &mut app, &checkout, &mut chats, editor);
+        if let Some(view) = was.view.take() {
+            app.restore(view);
+        }
+        app.is_issues |= std::mem::take(&mut is_issues);
+        let exit = run(
+            term,
+            &mut app,
+            &checkout,
+            &mut chats,
+            editor,
+            &mut was.issues,
+        );
         if matches!(exit, Ok(Exit::Switch(..))) {
             let left = workspaces::name(&checkout);
             let mut to = Vec::new();
@@ -1544,6 +1667,11 @@ fn show(
             Exit::Quit => return Ok(None),
             Exit::Switch(next) => {
                 chats.switch(&checkout, &next);
+                let left = Left {
+                    view: Some(app.view()),
+                    issues: was.issues,
+                };
+                kept.insert(checkout, left);
                 checkout = next;
             }
             Exit::Restart => return Ok(Some(checkout)),
@@ -1625,9 +1753,29 @@ fn main() -> Result<()> {
 
 /// Becomes the treetop installed over this one, opened on `workspace`. Only
 /// returns when it could not start.
+#[cfg(windows)]
+fn restart(workspace: &Path) -> Result<()> {
+    // Windows cannot replace a running process: run the new treetop in this
+    // console and leave with its exit code once it closes.
+    // With no newer build, this one runs again, afresh.
+    let exe = match update::is_replaced() {
+        Some(build) => update::stage(&build)?,
+        None => std::env::current_exe().context("finding the running binary")?,
+    };
+    let status = std::process::Command::new(&exe)
+        .current_dir(workspace)
+        .status()
+        .with_context(|| format!("starting {}", exe.display()))?;
+    std::process::exit(status.code().unwrap_or(1));
+}
+
+#[cfg(unix)]
 fn restart(workspace: &Path) -> Result<()> {
     use std::os::unix::process::CommandExt as _;
-    let exe = update::is_replaced().context("the newer treetop is gone")?;
+    let exe = match update::is_replaced() {
+        Some(exe) => exe,
+        None => std::env::current_exe().context("finding the running binary")?,
+    };
     let err = std::process::Command::new(&exe)
         .current_dir(workspace)
         .exec();

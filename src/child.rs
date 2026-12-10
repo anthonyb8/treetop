@@ -5,6 +5,7 @@
 //! it started is left behind.
 
 use std::io::{self, Read, Write};
+#[cfg(unix)]
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver};
@@ -53,6 +54,25 @@ fn drain(mut pipe: impl Read + Send + 'static) -> Receiver<Vec<u8>> {
     rx
 }
 
+/// Windows has no process groups to signal: `taskkill /T` ends the child
+/// and every process it started.
+#[cfg(windows)]
+fn kill_group(child: &mut Child) {
+    let _ = Command::new("taskkill")
+        .args(["/T", "/F", "/PID", &child.id().to_string()])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[cfg(windows)]
+fn spawn(command: &mut Command, _deadline: Instant) -> io::Result<Child> {
+    command.spawn()
+}
+
+#[cfg(unix)]
 fn kill_group(child: &mut Child) {
     // The child leads its own group, so this reaches whatever it started.
     if let Ok(pid) = i32::try_from(child.id()) {
@@ -65,6 +85,7 @@ fn kill_group(child: &mut Child) {
 /// for writing, because it is being installed or because another thread
 /// forked while writing it, is busy for a moment, so that is retried until
 /// `deadline`.
+#[cfg(unix)]
 fn spawn(command: &mut Command, deadline: Instant) -> io::Result<Child> {
     loop {
         match command.process_group(0).spawn() {

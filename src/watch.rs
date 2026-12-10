@@ -11,8 +11,11 @@
 //! watch is checked every time, and every tree is checked every BACKSTOP.
 
 use std::collections::{HashMap, HashSet};
+#[cfg(unix)]
 use std::ffi::CString;
+#[cfg(unix)]
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+#[cfg(unix)]
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -25,8 +28,18 @@ use crate::pool::{self, Tree, Work};
 /// every tree used to, so it is kept as rare as the pool listing's backstop.
 const BACKSTOP: Duration = Duration::from_secs(120);
 
+// Windows has no inotify: the watcher never gets a descriptor, so every held
+// tree is polled, as on a Linux without inotify.
+// shortcut: polling costs one `git status` per tree per refresh; upgrade to
+// ReadDirectoryChangesW (e.g. the `notify` crate) if many trees make it slow.
+#[cfg(windows)]
+type OwnedFd = std::convert::Infallible;
+#[cfg(windows)]
+type RawFd = i32;
+
 /// Writes, creations, deletions, renames and permission changes: what can
 /// change `git status`. Plain reads and opens are left out.
+#[cfg(unix)]
 const MASK: u32 = libc::IN_CLOSE_WRITE
     | libc::IN_CREATE
     | libc::IN_DELETE
@@ -74,6 +87,12 @@ pub struct Watcher {
     last_backstop: Instant,
 }
 
+#[cfg(windows)]
+fn add_watch(_inotify: RawFd, _dir: &Path) -> Option<i32> {
+    None
+}
+
+#[cfg(unix)]
 fn add_watch(inotify: RawFd, dir: &Path) -> Option<i32> {
     let path = CString::new(dir.as_os_str().as_bytes()).ok()?;
     // SAFETY: the descriptor is a live inotify instance and `path` is a
@@ -118,13 +137,23 @@ fn dirs_under(dir: &Path) -> Vec<PathBuf> {
 }
 
 impl Watcher {
+    #[cfg(windows)]
+    pub fn new() -> Self {
+        Self::with(None)
+    }
+
+    #[cfg(unix)]
     pub fn new() -> Self {
         // SAFETY: inotify_init1 takes only flags and returns a new descriptor
         // or -1.
         let fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+        // SAFETY: a non-negative fd from inotify_init1 is owned by nobody else.
+        Self::with((fd >= 0).then(|| unsafe { OwnedFd::from_raw_fd(fd) }))
+    }
+
+    fn with(inotify: Option<OwnedFd>) -> Self {
         Watcher {
-            // SAFETY: a non-negative fd from inotify_init1 is owned by nobody else.
-            inotify: (fd >= 0).then(|| unsafe { OwnedFd::from_raw_fd(fd) }),
+            inotify,
             watches: HashMap::new(),
             trees: HashMap::new(),
             polled: HashSet::new(),
@@ -138,11 +167,21 @@ impl Watcher {
     }
 
     /// The inotify descriptor, None when inotify is unavailable.
+    #[cfg(unix)]
     fn fd(&self) -> Option<RawFd> {
         self.inotify.as_ref().map(AsRawFd::as_raw_fd)
     }
 
+    #[cfg(windows)]
+    fn fd(&self) -> Option<RawFd> {
+        self.inotify.as_ref().map(|never| match *never {})
+    }
+
+    #[cfg(windows)]
+    pub fn drain(&mut self) {}
+
     /// Reads the events queued since the last drain, without blocking.
+    #[cfg(unix)]
     pub fn drain(&mut self) {
         let Some(inotify) = self.fd() else { return };
         let mut buffer = [0u8; 16 * 1024];
@@ -169,6 +208,7 @@ impl Watcher {
         }
     }
 
+    #[cfg(unix)]
     fn note(&mut self, wd: i32, mask: u32) {
         if mask & libc::IN_Q_OVERFLOW != 0 {
             self.is_everything_changed = true;
@@ -198,7 +238,12 @@ impl Watcher {
             self.watches.remove(wd);
             // SAFETY: removing a watch only takes the two descriptors; a
             // watch the kernel already dropped returns an error, ignored.
-            unsafe { libc::inotify_rm_watch(inotify, *wd) };
+            #[cfg(unix)]
+            unsafe {
+                libc::inotify_rm_watch(inotify, *wd)
+            };
+            #[cfg(windows)]
+            let _ = (inotify, wd);
         }
     }
 

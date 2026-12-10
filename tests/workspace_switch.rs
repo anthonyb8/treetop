@@ -3,6 +3,9 @@
 //! runs in a terminal of its own against two pooled repositories, a
 //! stand-in `treehouse` that lists each one's tree, and a stand-in `$SHELL`
 //! that writes down its process id.
+// shortcut: these tests drive fake programs written as sh scripts; port them
+// to Windows (e.g. .cmd fakes) in phase 2.
+#![cfg(unix)]
 
 use std::fs::{self, File};
 use std::io::{Read, Write};

@@ -1,8 +1,8 @@
 //! Two clocks, which is how htop stays fast. Processes and git state change by
 //! the second and cost milliseconds to read, so a fast clock reads processes
-//! and their ports every FAST, and git state and agents every GIT_EVERY ticks:
-//! git runs as child processes and is most of treetop's idle CPU, and agents
-//! move between trees far less often than processes start, so both get half
+//! and their ports, and the agents and their reports, every FAST, so a row
+//! follows its chat within seconds, and git state every GIT_EVERY ticks: git
+//! runs as child processes and is most of treetop's idle CPU, so it gets half
 //! the rate. Even then git only runs for the trees `watch` says changed. Pool state
 //! changes only when a tree is leased, returned or destroyed, and `treehouse
 //! status` costs seconds of CPU, so the slow clock lists it only when `git
@@ -307,25 +307,32 @@ fn fast(
             watcher.drain();
             if !known.is_empty() {
                 let processes = live::processes(&known);
-                let mut sent = Ok(());
+                // Agents and their reports every tick, so a row follows its
+                // chat within FAST; git, the costly read, every GIT_EVERY.
+                let sidecars = sidecar::read_all(&known);
+                let agents = agents::find(&known, &processes, &sidecars);
+                let is_main_busy = agents
+                    .get(checkout)
+                    .is_some_and(|agents| agents.iter().any(|a| a.status == Some(Status::Busy)));
+                kicks.main_busy.store(is_main_busy, Ordering::Relaxed);
+                // Sent before git runs, which takes seconds across a pool on
+                // its first read: they decide each tree's group and place in
+                // it, which the list must not wait on.
+                let jobs: Vec<String> = agents
+                    .values()
+                    .flatten()
+                    .filter_map(|a| a.job.clone())
+                    .collect();
+                crate::naming::title_untitled(&jobs);
+                let mut sent = updates
+                    .send(Update::Sidecars(sidecars))
+                    .and_then(|()| updates.send(Update::Agents(agents)))
+                    .and_then(|()| updates.send(Update::Reports(reports.read())));
                 if tick.is_multiple_of(GIT_EVERY) {
-                    let sidecars = sidecar::read_all(&known);
-                    let agents = agents::find(&known, &processes, &sidecars);
-                    let is_main_busy = agents.get(checkout).is_some_and(|agents| {
-                        agents.iter().any(|a| a.status == Some(Status::Busy))
-                    });
-                    kicks.main_busy.store(is_main_busy, Ordering::Relaxed);
                     if watcher.is_refs_changed() {
                         let _ = kicks.ship.send(());
                         let _ = kicks.base.send(());
                     }
-                    // Sent before git runs, which takes seconds across a
-                    // pool on its first read: they decide each tree's group
-                    // and place in it, which the list must not wait on.
-                    sent = updates
-                        .send(Update::Sidecars(sidecars))
-                        .and_then(|()| updates.send(Update::Agents(agents)))
-                        .and_then(|()| updates.send(Update::Reports(reports.read())));
                     work.extend(live::work(watcher.take(&known, &work)));
                     work.retain(|path, _| known.iter().any(|t| t.is_held() && t.path == *path));
                     sent = sent.and_then(|()| updates.send(Update::Work(work.clone())));

@@ -40,7 +40,9 @@ impl Status {
     fn parse(text: &str) -> Option<Self> {
         match text {
             "busy" => Some(Status::Busy),
-            "idle" => Some(Status::Idle),
+            // `shell`: its turn is over and a command it left running in
+            // the background, such as a dev server, is all that runs.
+            "idle" | "shell" => Some(Status::Idle),
             "waiting" => Some(Status::Waiting),
             "cold" => Some(Status::Cold),
             _ => None,
@@ -109,12 +111,21 @@ pub struct Agent {
     /// What sets it apart from its plugin's other agents, such as `keel`
     /// for a Claude Code session under keel's config dir.
     pub label: Option<String>,
+    /// Where it works, when that is inside its tree rather than the tree
+    /// itself: a worktree of its own, whose name may say its issue.
+    pub dir: Option<PathBuf>,
+    /// The Linear issue it noted it works on, through the
+    /// `treetop-linear-issue` skill.
+    pub issue: Option<Box<linear::Issue>>,
 }
 
 /// An agent and the directory it works in, before it is placed in a tree.
 type Sighting = (PathBuf, Agent);
 
 fn is_alive(pid: u32) -> bool {
+    if cfg!(windows) {
+        return crate::live::stat(pid).is_some();
+    }
     Path::new(&format!("/proc/{pid}")).exists()
 }
 
@@ -139,6 +150,8 @@ fn from_plugin(plugin: &str, seen: Seen) -> Sighting {
         context: seen.context,
         spend: seen.spend,
         label: seen.label,
+        dir: None,
+        issue: None,
     };
     (seen.dir, agent)
 }
@@ -188,9 +201,13 @@ pub fn find(
     sightings.extend(procs::find(processes));
     let mut placed = place(trees, sightings, sidecars, &active);
     let titles = crate::state::titles();
-    for agent in placed.values_mut().flatten() {
-        if let Some(title) = agent.job.as_ref().and_then(|job| titles.get(job)) {
-            agent.name.clone_from(title);
+    for (tree, agents) in &mut placed {
+        for agent in agents {
+            if let Some(title) = agent.job.as_ref().and_then(|job| titles.get(job)) {
+                agent.name.clone_from(title);
+            }
+            let dir = agent.dir.as_deref().unwrap_or(tree);
+            agent.issue = crate::tree_issues::noted(dir, agent.job.as_deref()).map(Box::new);
         }
     }
     placed
@@ -227,15 +244,17 @@ fn place(
 ) -> HashMap<PathBuf, Vec<Agent>> {
     let mut seen = HashSet::new();
     let mut by_tree: HashMap<PathBuf, Vec<Agent>> = HashMap::new();
-    for (dir, agent) in sightings {
+    for (dir, mut agent) in sightings {
         let is_timed = agent
             .job
             .as_ref()
             .is_some_and(|job| active.contains_key(job));
         let tree = if agent.status == Some(Status::Cold) || is_timed {
             let named = trees.iter().find(|t| {
-                agent.job.is_some()
-                    && sidecars.get(&t.path).and_then(|s| s.job.as_ref()) == agent.job.as_ref()
+                let (Some(job), Some(record)) = (&agent.job, sidecars.get(&t.path)) else {
+                    return false;
+                };
+                record.job.as_ref() == Some(job) || record.also.contains(job)
             });
             // A tree whose sidecar names another job is that job's.
             let worked_in = pool::holding(trees, &dir).filter(|t| {
@@ -258,6 +277,8 @@ fn place(
             continue;
         };
         if agent.pid.is_none_or(|pid| seen.insert(pid)) {
+            // Its own worktree inside the tree, kept for the issue it names.
+            agent.dir = (dir != tree.path).then_some(dir);
             by_tree.entry(tree.path.clone()).or_default().push(agent);
         }
     }
@@ -284,6 +305,8 @@ mod tests {
             context: None,
             spend: None,
             label: None,
+            dir: None,
+            issue: None,
         }
     }
 
@@ -361,17 +384,24 @@ mod tests {
             PathBuf::from("/p/9/app"),
             Sidecar {
                 job: Some("aaaa1111".into()),
+                // A second agent started there with n.
+                also: vec!["cccc3333".into()],
                 ..Sidecar::leased_now()
             },
         )]);
         let by_tree = place(
             &trees,
-            vec![cold("moved", "aaaa1111"), cold("stale", "bbbb2222")],
+            vec![
+                cold("moved", "aaaa1111"),
+                cold("stale", "bbbb2222"),
+                cold("second", "cccc3333"),
+            ],
             &sidecars,
             &HashMap::new(),
         );
         let agents = &by_tree[Path::new("/p/9/app")];
-        assert_eq!(agents.len(), 1);
+        assert_eq!(agents.len(), 2);
+        assert_eq!(agents[1].name, "second");
         assert_eq!(agents[0].name, "moved");
         assert_eq!(agents[0].status, Some(Status::Cold));
         assert_eq!(agents[0].pid, None, "a cold agent has no process");

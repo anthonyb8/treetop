@@ -98,6 +98,8 @@ pub fn find(processes: &HashMap<PathBuf, Vec<Process>>) -> Vec<Sighting> {
                         context: None,
                         spend: None,
                         label: None,
+                        dir: None,
+                        issue: None,
                     };
                     Some((agent, live::stat(p.pid).map(|s| s.ppid)))
                 })
@@ -160,6 +162,8 @@ mod tests {
             context: None,
             spend: None,
             label: None,
+            dir: None,
+            issue: None,
         };
         let found = vec![
             (agent(10), Some(1)),

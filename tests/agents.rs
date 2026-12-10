@@ -2,6 +2,9 @@
 //! treetop calls it, against a Claude Code config directory laid out as
 //! Claude Code writes it and a stand-in `claude` on PATH that records what it
 //! was asked.
+// shortcut: these tests drive fake programs written as sh scripts; port them
+// to Windows (e.g. .cmd fakes) in phase 2.
+#![cfg(unix)]
 
 use std::fs;
 use std::io::Write;

@@ -305,7 +305,9 @@ pub fn backends(checkout: &Path) -> Result<(Vec<Arc<dyn Backend>>, Own), String>
     Ok((backends, own))
 }
 
-#[cfg(test)]
+// shortcut: these tests drive fake programs written as sh scripts; port them
+// to Windows (e.g. .cmd fakes) in phase 2.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

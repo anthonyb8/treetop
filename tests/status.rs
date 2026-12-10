@@ -1,6 +1,9 @@
 //! `treetop status` prints the snapshot an open treetop or `treetop serve`
 //! keeps while it is fresh, without reading the pool, which takes seconds;
 //! a stale one is never printed.
+// shortcut: these tests drive fake programs written as sh scripts; port them
+// to Windows (e.g. .cmd fakes) in phase 2.
+#![cfg(unix)]
 
 use std::fs;
 use std::path::{Path, PathBuf};

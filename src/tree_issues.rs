@@ -293,6 +293,9 @@ pub struct TreeIssues {
     issues: HashMap<Key, Issue>,
     /// Issues asked for that their source does not have.
     missing: HashSet<Key>,
+    /// Issues known only from what an agent noted of them, until a read of
+    /// their source has them.
+    noted: HashSet<Key>,
     /// Why a source's last read failed.
     errors: HashMap<Option<String>, String>,
     /// What each source's issues can be set to; None where they cannot be.
@@ -316,7 +319,70 @@ pub struct TreeIssues {
     is_reading: bool,
 }
 
+/// What an agent notes of the Linear issue it works on, through the
+/// `treetop-linear-issue` skill, for treetop to show where it cannot read
+/// Linear itself.
+#[derive(serde::Deserialize)]
+struct Note {
+    id: String,
+    title: String,
+    #[serde(default)]
+    state: String,
+    #[serde(default)]
+    priority: u8,
+    #[serde(default)]
+    assignee: Option<String>,
+    #[serde(default)]
+    project: Option<String>,
+    #[serde(default)]
+    url: Option<String>,
+}
+
+/// The issue the agent working in `dir` noted, in the git directory of
+/// `dir`: the note of its own job, else the one for the directory.
+// shortcut: agents sharing a directory with no job id share one note; key
+// it by session too if interactive agents start using it.
+pub fn noted(dir: &Path, job: Option<&str>) -> Option<Issue> {
+    let git = crate::pool::git_dir(dir)?;
+    let files = job
+        .map(|job| format!("treetop-issue-{job}.json"))
+        .into_iter()
+        .chain(["treetop-issue.json".to_string()]);
+    let note: Note = files
+        .filter_map(|name| std::fs::read_to_string(git.join(name)).ok())
+        .find_map(|text| serde_json::from_str(&text).ok())?;
+    Some(Issue {
+        id: tidy(&note.id),
+        title: note.title,
+        state: note.state,
+        priority: note.priority,
+        assignee: note.assignee,
+        project: note.project,
+        url: note.url,
+        ..Issue::default()
+    })
+}
+
 impl TreeIssues {
+    /// Takes `issue` as an agent noted it, unless a read of its source
+    /// already has it, and gives its key.
+    pub fn note(&mut self, issue: &Issue) -> Key {
+        let key = Key {
+            source: None,
+            id: issue.id.clone(),
+        };
+        if !self.issues.contains_key(&key) || self.noted.contains(&key) {
+            self.issues.insert(key.clone(), issue.clone());
+            self.noted.insert(key.clone());
+        }
+        key
+    }
+
+    /// `key`'s issue shows as its agent noted it, not as read.
+    pub fn is_noted(&self, key: &Key) -> bool {
+        self.noted.contains(key)
+    }
+
     /// The issue the tree works on whose record says `ticket` of `source`,
     /// whose keel run's goal is `goal`, and on `branch`: the one recorded,
     /// else the first the goal or the branch names of the own source's team,
@@ -456,6 +522,7 @@ impl TreeIssues {
                     for issue in found {
                         let key = key(&issue.id);
                         self.missing.remove(&key);
+                        self.noted.remove(&key);
                         let is_changed = self.pending.contains_key(&key)
                             || self.changed.get(&key).is_some_and(|at| *at >= read.asked);
                         if !is_changed || !self.issues.contains_key(&key) {
@@ -610,6 +677,29 @@ pub mod tests {
     use super::*;
     use linear::{Named, State};
     use std::sync::Mutex;
+
+    #[test]
+    fn an_agents_note_is_read_by_its_job_and_a_read_of_linear_replaces_it() {
+        let tree = std::env::temp_dir().join(format!("treetop-note-{}", std::process::id()));
+        let git = tree.join(".git");
+        std::fs::create_dir_all(&git).unwrap();
+        let note =
+            |id: &str| format!(r#"{{"id":"{id}","title":"Fix login","state":"In Progress"}}"#);
+        std::fs::write(git.join("treetop-issue.json"), note("end-1")).unwrap();
+        std::fs::write(git.join("treetop-issue-ab12.json"), note("END-2")).unwrap();
+        let mine = noted(&tree, Some("ab12")).unwrap();
+        let shared = noted(&tree, None).unwrap();
+        std::fs::remove_dir_all(&tree).unwrap();
+        assert_eq!(
+            (mine.id.as_str(), mine.state.as_str()),
+            ("END-2", "In Progress")
+        );
+        assert_eq!(shared.id, "END-1", "in capitals, as Linear writes it");
+        let mut issues = TreeIssues::default();
+        let key = issues.note(&mine);
+        assert!(issues.is_noted(&key));
+        assert_eq!(issues.issue(&key).unwrap().title, "Fix login");
+    }
 
     pub fn key(id: &str) -> Key {
         Key {
