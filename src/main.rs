@@ -508,8 +508,8 @@ fn run(
             is_stale = true;
         }
         if app.is_read() && app.is_work_read && snapshots.is_due() {
-            let ready: Vec<String> = app.ready.iter().cloned().collect();
-            let status = cli::status_json(&app.trees, &app.reports, &ready, SystemTime::now());
+            let known = app.known(app.ready.iter().cloned().collect());
+            let status = cli::status_json(&app.trees, &app.reports, &known, SystemTime::now());
             snapshot::write(checkout, &status);
         }
         if let Some(Outcome::Send { to, text }) = app.ready_failure() {

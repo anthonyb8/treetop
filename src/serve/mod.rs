@@ -141,7 +141,7 @@ impl Pool {
         let status = crate::cli::status_json(
             &app.trees,
             &app.reports,
-            &ready,
+            &app.known(ready),
             std::time::SystemTime::now(),
         );
         drop(app);

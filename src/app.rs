@@ -1759,6 +1759,39 @@ impl App {
         )
     }
 
+    /// What `treetop status` says beyond the trees and reports: `ready`, why
+    /// any PR could not be read, and each tree's issue as its source last
+    /// said, or why it could not.
+    pub fn known(&self, ready: Vec<String>) -> crate::cli::Known {
+        let issues = self
+            .trees
+            .iter()
+            .filter_map(|tree| {
+                let key = self.issue_on(tree)?;
+                let mut said = match self.tree_issues.issue(&key) {
+                    Some(issue) => serde_json::json!({
+                        "id": issue.id,
+                        "title": issue.title,
+                        "state": issue.state,
+                        "assignee": issue.assignee,
+                        "url": issue.url,
+                    }),
+                    None => serde_json::json!({ "id": key.id }),
+                };
+                said["source"] = serde_json::json!(key.source);
+                if let Some(why) = self.tree_issues.error(&key) {
+                    said["error"] = serde_json::json!(why);
+                }
+                Some((tree.path.clone(), said))
+            })
+            .collect();
+        crate::cli::Known {
+            ready,
+            ship_error: self.ship_error.clone(),
+            issues,
+        }
+    }
+
     /// The issue of the tree under the cursor.
     pub fn shown_issue(&self) -> Option<Key> {
         self.issue_on(self.window_tree()?)

@@ -869,10 +869,10 @@ fn stage_style(stage: Stage) -> Style {
     let bold = Modifier::BOLD;
     match stage {
         Stage::CiFailed | Stage::Failed => fg(t.danger).add_modifier(bold),
-        Stage::Changes | Stage::Gate => fg(t.warning).add_modifier(bold),
+        Stage::Changes | Stage::Conflicts | Stage::Gate => fg(t.warning).add_modifier(bold),
         Stage::Merged => fg(t.special).add_modifier(bold),
         Stage::Approved => fg(t.success),
-        Stage::Review | Stage::Checks | Stage::Running => fg(t.info),
+        Stage::Review | Stage::Checks | Stage::Queued | Stage::Running => fg(t.info),
         Stage::Draft | Stage::Closed | Stage::Idle => fg(t.muted),
     }
 }
@@ -1063,6 +1063,7 @@ fn pr_to_act_on(stage: Stage) -> Option<(String, Style)> {
     let said = match stage {
         Stage::Gate => "● gate",
         Stage::Changes => "● changes",
+        Stage::Conflicts => "● conflicts",
         Stage::Approved => "✓ approved",
         Stage::Merged => "✓ merged",
         Stage::Closed => "- closed",
@@ -1076,6 +1077,7 @@ fn pr_on_its_way(stage: Stage) -> Option<(String, Style)> {
     let said = match stage {
         Stage::Checks => "◌ checks",
         Stage::Review => "○ in review",
+        Stage::Queued => "◌ queued",
         _ => return None,
     };
     Some((said.into(), stage_style(stage)))
@@ -1164,7 +1166,9 @@ fn columns(app: &App, compact: bool, width: u16) -> Vec<(&'static str, Constrain
 /// does it.
 fn ship_key(stage: Stage) -> Option<(&'static str, &'static str)> {
     match stage {
-        Stage::CiFailed | Stage::Failed | Stage::Changes => Some(("F", "send failure")),
+        Stage::CiFailed | Stage::Failed | Stage::Changes | Stage::Conflicts => {
+            Some(("F", "send failure"))
+        }
         Stage::Gate => Some(("S", "see the run")),
         Stage::Approved => Some(("M", "merge")),
         _ => None,

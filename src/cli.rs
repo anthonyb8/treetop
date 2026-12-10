@@ -5,6 +5,7 @@
 //! well from any shell. Each reads only what it needs, so a call costs the assistant one
 //! small JSON read.
 
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
@@ -12,7 +13,7 @@ use std::time::{Duration, Instant, SystemTime};
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
 
-use crate::agents;
+use crate::agents::{self, Status};
 use crate::app::report_state;
 use crate::assistant;
 use crate::builtin;
@@ -24,7 +25,7 @@ use crate::jobs::{self, Job, Kind, Launch};
 use crate::live;
 use crate::plugin;
 use crate::pool::{self, Tree};
-use crate::reports::{self, Report};
+use crate::reports::{self, Report, State as ReportState};
 use crate::ship;
 use crate::sidecar;
 use crate::tickets::Filters;
@@ -177,16 +178,27 @@ pub fn read_agents(trees: &mut [Tree]) {
 }
 
 /// Fills in where each held tree's PR stands, as the repository's ship
-/// plugins say; a plugin that cannot say leaves it out.
-pub fn read_ship(checkout: &Path, trees: &mut [Tree]) {
-    let (plugins, _) = ship::plugins(checkout);
-    let Ok(ship::Answer { mut ships, .. }) = ship::status(&plugins, checkout, &ship::asked(trees))
-    else {
-        return;
-    };
-    for tree in trees.iter_mut() {
-        tree.ship = ships.remove(&tree.path).map(Box::new);
+/// plugins say; a plugin that cannot say leaves it out. Returns why any
+/// could not, so a PR left out is not taken for none.
+pub fn read_ship(checkout: &Path, trees: &mut [Tree]) -> Option<String> {
+    let (plugins, missing) = ship::plugins(checkout);
+    let mut why: Vec<String> = missing
+        .iter()
+        .map(|name| format!("{name}: no ship plugin by that name"))
+        .collect();
+    match ship::status(&plugins, checkout, &ship::asked(trees)) {
+        Ok(ship::Answer {
+            mut ships,
+            failures,
+        }) => {
+            why.extend(failures);
+            for tree in trees.iter_mut() {
+                tree.ship = ships.remove(&tree.path).map(Box::new);
+            }
+        }
+        Err(err) => why.push(err.to_string()),
     }
+    (!why.is_empty()).then(|| why.join("; "))
 }
 
 /// The tickets of the trees whose PRs have merged, each with its issue source.
@@ -242,11 +254,56 @@ fn report_json(report: &Report, trees: &[Tree], now: SystemTime) -> Value {
     })
 }
 
-/// Every tree that is held or has an agent or report in it, with its agents
-/// and reports, then the reports from outside the pool. Available trees
-/// with nothing in them are only counted. The assistant is left out of
-/// what it reads about.
-pub fn status_json(trees: &[Tree], reports: &[Report], ready: &[String], now: SystemTime) -> Value {
+/// What whoever read the pool knows of it beyond its trees and reports.
+#[derive(Debug, Clone, Default)]
+pub struct Known {
+    /// The issues the merged trees' issues leave ready.
+    pub ready: Vec<String>,
+    /// Why the ship plugins could not say where some PRs stand, so a PR
+    /// left out is not taken for none.
+    pub ship_error: Option<String>,
+    /// Each tree's issue as its source last said, by the tree's path.
+    pub issues: HashMap<PathBuf, Value>,
+}
+
+/// The one line `summary.needs_you` gives a tree waiting on you.
+fn waiting(tree: &Tree, why: String, url: Option<&str>) -> Value {
+    json!({ "tree": tree.name, "branch": tree.branch, "why": why, "url": url })
+}
+
+/// Why `tree` waits on you: its PR failed, conflicts, was asked for
+/// changes or stopped at a gate, or one of its agents asks you something.
+fn needs_you(tree: &Tree, reports: &[&Report], trees: &[Tree]) -> Vec<Value> {
+    let mut found = Vec::new();
+    if let Some(ship) = tree.ship.as_ref().filter(|s| s.stage.needs_you()) {
+        let why = format!("{} ({})", ship.label, ship.plugin);
+        found.push(waiting(tree, why, ship.url.as_deref()));
+    }
+    let mut asking: Vec<&str> = tree
+        .agents
+        .iter()
+        .filter(|a| a.status == Some(Status::Waiting) && !assistant::is_assistant(&a.name))
+        .map(|a| a.name.as_str())
+        .chain(
+            reports
+                .iter()
+                .filter(|r| report_state(r, trees) == ReportState::Blocked)
+                .map(|r| r.name.as_str()),
+        )
+        .collect();
+    asking.sort_unstable();
+    asking.dedup();
+    for name in asking {
+        found.push(waiting(tree, format!("agent {name} asks you"), None));
+    }
+    found
+}
+
+/// Every tree that is held or has an agent or report in it, with its agents,
+/// reports, PR and issue, then the reports from outside the pool, then a
+/// summary of where it all stands. Available trees with nothing in them are
+/// only counted. The assistant is left out of what it reads about.
+pub fn status_json(trees: &[Tree], reports: &[Report], known: &Known, now: SystemTime) -> Value {
     let reports: Vec<&Report> = reports
         .iter()
         .filter(|r| !assistant::is_assistant(&r.name))
@@ -254,6 +311,8 @@ pub fn status_json(trees: &[Tree], reports: &[Report], ready: &[String], now: Sy
     let holding = |report: &Report| reports::tree_of(report, trees).map(|tree| tree.path.clone());
     let mut listed = Vec::new();
     let mut available = 0;
+    let mut stages: BTreeMap<String, usize> = BTreeMap::new();
+    let mut waiting_on_you = Vec::new();
     for tree in trees {
         let agents: Vec<Value> = tree
             .agents
@@ -277,6 +336,16 @@ pub fn status_json(trees: &[Tree], reports: &[Report], ready: &[String], now: Sy
             available += 1;
             continue;
         }
+        if let Some(ship) = &tree.ship {
+            let stage = json!(ship.stage).as_str().unwrap_or_default().to_string();
+            *stages.entry(stage).or_default() += 1;
+        }
+        let its_reports: Vec<&Report> = reports
+            .iter()
+            .copied()
+            .filter(|r| holding(r).as_ref() == Some(&tree.path))
+            .collect();
+        waiting_on_you.extend(needs_you(tree, &its_reports, trees));
         listed.push(json!({
             "tree": tree.name,
             "status": tree.status,
@@ -292,6 +361,7 @@ pub fn status_json(trees: &[Tree], reports: &[Report], ready: &[String], now: Sy
             "reports": tree_reports,
             "sidecar": tree.sidecar,
             "ship": tree.ship,
+            "issue": known.issues.get(&tree.path),
         }));
     }
     let elsewhere: Vec<Value> = reports
@@ -304,10 +374,16 @@ pub fn status_json(trees: &[Tree], reports: &[Report], ready: &[String], now: Sy
         })
         .collect();
     json!({
+        "summary": {
+            "held_trees": listed.len(),
+            "prs": stages,
+            "needs_you": waiting_on_you,
+            "ship_error": known.ship_error,
+        },
         "trees": listed,
         "available_trees": available,
         "reports_outside_the_pool": elsewhere,
-        "ready": ready,
+        "ready": known.ready,
     })
 }
 
@@ -322,6 +398,13 @@ pub fn agent_listing(checkout: &Path) -> Result<Vec<Tree>> {
 /// The pool as treehouse lists it now, with every held tree's agents,
 /// processes, git state and PR.
 pub fn full_listing(checkout: &Path) -> Result<Vec<Tree>> {
+    let mut trees = work_listing(checkout)?;
+    read_ship(checkout, &mut trees);
+    Ok(trees)
+}
+
+/// The pool with every held tree's agents, processes and git state.
+fn work_listing(checkout: &Path) -> Result<Vec<Tree>> {
     let mut trees = agent_listing(checkout)?;
     let held: Vec<(PathBuf, Check)> = trees
         .iter()
@@ -332,7 +415,6 @@ pub fn full_listing(checkout: &Path) -> Result<Vec<Tree>> {
     for tree in &mut trees {
         tree.work = work.remove(&tree.path).flatten();
     }
-    read_ship(checkout, &mut trees);
     Ok(trees)
 }
 
@@ -344,10 +426,15 @@ fn status(checkout: &Path) -> Result<()> {
         println!("{}", status.trim_end());
         return Ok(());
     }
-    let trees = full_listing(checkout)?;
-    let ready = ready_after_merges(checkout, &trees);
+    let mut trees = work_listing(checkout)?;
+    let ship_error = read_ship(checkout, &mut trees);
+    let known = Known {
+        ready: ready_after_merges(checkout, &trees),
+        ship_error,
+        issues: HashMap::new(),
+    };
     let reports = reports::Reader::default().read();
-    let status = status_json(&trees, &reports, &ready, SystemTime::now());
+    let status = status_json(&trees, &reports, &known, SystemTime::now());
     println!("{}", serde_json::to_string_pretty(&status)?);
     Ok(())
 }
@@ -709,7 +796,7 @@ mod tests {
     #[test]
     fn status_lists_what_is_held_counts_the_rest_and_leaves_out_the_assistant() {
         let (trees, reports) = pool();
-        let status = status_json(&trees, &reports, &[], SystemTime::UNIX_EPOCH);
+        let status = status_json(&trees, &reports, &Known::default(), SystemTime::UNIX_EPOCH);
         let listed: Vec<&str> = status["trees"]
             .as_array()
             .unwrap()
@@ -725,6 +812,45 @@ mod tests {
         assert_eq!(status["trees"][1]["agents"], json!([]));
         assert_eq!(status["trees"][1]["reports"], json!([]));
         assert_eq!(status["reports_outside_the_pool"][0]["name"], "old-task");
+    }
+
+    #[test]
+    fn the_summary_counts_prs_and_says_what_waits_on_you() {
+        let (mut trees, reports) = pool();
+        let ship = |stage: &str, label: &str| {
+            let mut ship: crate::ship::Ship = serde_json::from_value(json!({
+                "branch": "b", "stage": stage, "label": label,
+                "url": "https://github.com/o/r/pull/12",
+            }))
+            .unwrap();
+            ship.plugin = "github".into();
+            Some(Box::new(ship))
+        };
+        trees[0].ship = ship("conflicts", "#12 conflicts");
+        trees[2].ship = ship("queued", "#13 queued");
+        let issue = json!({ "id": "END-1", "state": "In Progress", "source": null });
+        let known = Known {
+            ready: vec!["END-2".into()],
+            ship_error: Some("github: gh is not installed".into()),
+            issues: HashMap::from([(trees[0].path.clone(), issue.clone())]),
+        };
+        let status = status_json(&trees, &reports, &known, SystemTime::UNIX_EPOCH);
+        let summary = &status["summary"];
+        assert_eq!(summary["held_trees"], 2);
+        assert_eq!(summary["prs"], json!({ "conflicts": 1, "queued": 1 }));
+        assert_eq!(
+            summary["needs_you"],
+            json!([
+                { "tree": "4", "branch": "feature/4", "why": "#12 conflicts (github)",
+                  "url": "https://github.com/o/r/pull/12" },
+                { "tree": "4", "branch": "feature/4", "why": "agent fix-login asks you",
+                  "url": null },
+            ])
+        );
+        assert_eq!(summary["ship_error"], "github: gh is not installed");
+        assert_eq!(status["trees"][0]["issue"], issue);
+        assert_eq!(status["trees"][1]["issue"], Value::Null);
+        assert_eq!(status["ready"], json!(["END-2"]));
     }
 
     #[test]
