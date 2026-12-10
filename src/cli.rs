@@ -29,7 +29,9 @@ use crate::reports::{self, Report, State as ReportState};
 use crate::ship;
 use crate::sidecar;
 use crate::tickets::Filters;
+use crate::tree_issues::{Key, TreeIssues};
 use crate::watch::Check;
+use linear::Issue;
 
 const USAGE: &str = "usage:
   treetop                          open the pool view
@@ -266,6 +268,77 @@ pub struct Known {
     pub issues: HashMap<PathBuf, Value>,
 }
 
+/// How `treetop status` gives a tree's issue: what its source said of it,
+/// else only its id, with why it could not be read.
+pub fn issue_json(key: &Key, issue: Option<&Issue>, error: Option<&str>) -> Value {
+    let mut said = match issue {
+        Some(issue) => json!({
+            "id": issue.id,
+            "title": issue.title,
+            "state": issue.state,
+            "assignee": issue.assignee,
+            "url": issue.url,
+        }),
+        None => json!({ "id": key.id }),
+    };
+    said["source"] = json!(key.source);
+    if let Some(why) = error {
+        said["error"] = json!(why);
+    }
+    said
+}
+
+/// Each held tree's issue, read now: the one its record names, else the one
+/// its branch names of the repository's own team. One call per source for
+/// all of them, so twenty trees on Linear cost one request.
+fn read_issues(checkout: &Path, trees: &[Tree]) -> HashMap<PathBuf, Value> {
+    let mut resolver = TreeIssues::default();
+    resolver.own = crate::tickets::own_team(checkout);
+    let keys: Vec<(PathBuf, Key)> = trees
+        .iter()
+        .filter(|t| t.is_held() && !t.is_main)
+        .filter_map(|t| {
+            let record = t.sidecar.as_deref();
+            let key = resolver.on(
+                record.and_then(|r| r.ticket.as_deref()),
+                record.and_then(|r| r.source.as_deref()),
+                None,
+                t.branch.as_deref(),
+            )?;
+            Some((t.path.clone(), key))
+        })
+        .collect();
+    let mut by_source: BTreeMap<Option<String>, Vec<String>> = BTreeMap::new();
+    for (_, key) in &keys {
+        let ids = by_source.entry(key.source.clone()).or_default();
+        if !ids.contains(&key.id) {
+            ids.push(key.id.clone());
+        }
+    }
+    let read: HashMap<Option<String>, Result<Vec<Issue>, String>> = by_source
+        .into_iter()
+        .map(|(source, ids)| {
+            let issues = crate::tickets::named(source.as_deref(), checkout)
+                .and_then(|backend| backend.issues(&ids));
+            (source, issues)
+        })
+        .collect();
+    keys.into_iter()
+        .map(|(path, key)| {
+            let said = read.get(&key.source);
+            let issue = said
+                .and_then(|r| r.as_ref().ok())
+                .and_then(|issues| issues.iter().find(|i| i.id.eq_ignore_ascii_case(&key.id)));
+            let error = match said {
+                Some(Err(why)) => Some(why.as_str()),
+                Some(Ok(_)) if issue.is_none() => Some("the issue source does not have it"),
+                _ => None,
+            };
+            (path, issue_json(&key, issue, error))
+        })
+        .collect()
+}
+
 /// The one line `summary.needs_you` gives a tree waiting on you.
 fn waiting(tree: &Tree, why: String, url: Option<&str>) -> Value {
     json!({ "tree": tree.name, "branch": tree.branch, "why": why, "url": url })
@@ -431,7 +504,7 @@ fn status(checkout: &Path) -> Result<()> {
     let known = Known {
         ready: ready_after_merges(checkout, &trees),
         ship_error,
-        issues: HashMap::new(),
+        issues: read_issues(checkout, &trees),
     };
     let reports = reports::Reader::default().read();
     let status = status_json(&trees, &reports, &known, SystemTime::now());

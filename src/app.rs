@@ -1768,20 +1768,11 @@ impl App {
             .iter()
             .filter_map(|tree| {
                 let key = self.issue_on(tree)?;
-                let mut said = match self.tree_issues.issue(&key) {
-                    Some(issue) => serde_json::json!({
-                        "id": issue.id,
-                        "title": issue.title,
-                        "state": issue.state,
-                        "assignee": issue.assignee,
-                        "url": issue.url,
-                    }),
-                    None => serde_json::json!({ "id": key.id }),
-                };
-                said["source"] = serde_json::json!(key.source);
-                if let Some(why) = self.tree_issues.error(&key) {
-                    said["error"] = serde_json::json!(why);
-                }
+                let said = crate::cli::issue_json(
+                    &key,
+                    self.tree_issues.issue(&key),
+                    self.tree_issues.error(&key),
+                );
                 Some((tree.path.clone(), said))
             })
             .collect();
