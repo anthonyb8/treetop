@@ -807,8 +807,7 @@ fn agent_style(status: Option<Status>) -> (&'static str, Style) {
 /// more are live, marked by the tree's latest report when it needs you or
 /// is done, else by the agent's status; its words are in the detail pane.
 /// Assistants never show, and stopped agents only where nothing is live. A
-/// held tree with no agent, once agents have been read, says so: it is the
-/// one to check on. The main checkout with none is simply blank.
+/// tree with none is blank.
 fn agent_cell(app: &App, tree: &Tree) -> Cell<'static> {
     let agents = app.agents_in_order(tree);
     let said = crate::marks::said(app, tree);
@@ -824,11 +823,7 @@ fn agent_cell(app: &App, tree: &Tree) -> Cell<'static> {
         said.filter(|s| *s != crate::marks::Said::Other)
             .and_then(|_| newest_cold())
     }) else {
-        return if tree.is_held() && !tree.is_main && app.is_agents_read {
-            Cell::from("no agent").style(fg(theme().muted))
-        } else {
-            Cell::from("")
-        };
+        return Cell::from("");
     };
     // As the lists have it, so the row and the count agree.
     let (glyph, style) = match said {
@@ -1167,6 +1162,7 @@ fn pr_to_act_on(stage: Stage) -> Option<(String, Style)> {
 fn pr_on_its_way(stage: Stage) -> Option<(String, Style)> {
     let said = match stage {
         Stage::Checks => "◌ checks",
+        Stage::Queued => "◌ queued",
         Stage::Review => "○ in review",
         Stage::Queued => "◌ queued",
         _ => return None,
@@ -1174,13 +1170,9 @@ fn pr_on_its_way(stage: Stage) -> Option<(String, Style)> {
     Some((said.into(), stage_style(stage)))
 }
 
-/// What the tree's agent is doing; None while the agents are yet to be read.
+/// What the tree's agent is doing; None with no agent.
 fn agent_said(app: &App, tree: &Tree) -> Option<(String, Style)> {
-    let Some(agent) = app.agents_in_order(tree).into_iter().next() else {
-        return app
-            .is_agents_read
-            .then(|| ("no agent".into(), fg(theme().muted)));
-    };
+    let agent = app.agents_in_order(tree).into_iter().next()?;
     let (mark, said, style) = agent_status(app, agent);
     Some((format!("{mark} {said}"), style))
 }
@@ -2109,7 +2101,6 @@ fn shelf_words(group: &Group, count: usize, room: usize) -> Option<(usize, Cell<
     let words = match group {
         Group::Parked => format!("{count} set aside"),
         Group::Backburner => format!("{count} not now"),
-        Group::NoAgent => format!("{count} with no session"),
         _ => return None,
     };
     Some((
@@ -2163,13 +2154,6 @@ fn heading_row(
         Group::Parked => (
             "parked",
             vec![Span::styled(format!("{count} set aside"), fg(t.muted))],
-        ),
-        Group::NoAgent => (
-            "no agent",
-            vec![Span::styled(
-                format!("{count} with no session"),
-                fg(t.muted),
-            )],
         ),
     };
     if let Some(main) = main {
@@ -11896,7 +11880,7 @@ mod panels_tests {
         assert!(row("me/help-columns").contains("✓ done"), "{rows:?}");
         assert!(row("me/fix-login").contains("ci failed"), "{rows:?}");
         assert!(row("me/port-menu").contains("agent died"), "{rows:?}");
-        assert!(row("me/quiet").contains("no agent"), "{rows:?}");
+        assert!(!row("me/quiet").contains("no agent"), "{rows:?}");
         // Once nothing waits, what its agent is doing.
         app.trees[2].ship = None;
         app.reports.clear();
@@ -11931,7 +11915,7 @@ mod panels_tests {
             // Nothing to do about it but wait, so a done agent says more.
             (Stage::Review, "✓ done", "○ in review", ""),
             (Stage::Checks, "✓ done", "◌ checks", ""),
-            (Stage::Idle, "✓ done", "no agent", ""),
+            (Stage::Idle, "✓ done", "leased", ""),
         ] {
             for tree in &mut app.trees {
                 tree.ship = Some(Box::new(crate::ship::Ship {
@@ -12017,7 +12001,7 @@ mod panels_tests {
         quiet.ship = app.trees[1].ship.clone();
         app.trees.push(quiet);
         let merged = cells(&app, 182, "me/quiet").join(" ");
-        assert!(merged.contains("no agent"), "{merged}");
+        assert!(!merged.contains("no agent"), "{merged}");
         app.trees.pop();
         // The panels have the room it takes, where there is one.
         let left = |app: &App, width: u16| {

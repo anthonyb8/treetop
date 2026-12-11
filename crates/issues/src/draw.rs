@@ -297,8 +297,10 @@ pub fn work_span(work: &Work, p: &Palette) -> Span<'static> {
     let text = if work.is_ready {
         "ready".to_string()
     } else {
-        let agent = work.agent.as_deref().unwrap_or("no agent");
-        format!("{} · {agent}", work.tree)
+        match work.agent.as_deref() {
+            Some(agent) => format!("{} · {agent}", work.tree),
+            None => work.tree.clone(),
+        }
     };
     Span::styled(text, work_style(work, p))
 }

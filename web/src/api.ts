@@ -18,6 +18,7 @@ export type Stage =
   | "failed"
   | "draft"
   | "checks"
+  | "queued"
   | "ci_failed"
   | "changes"
   | "conflicts"

@@ -347,9 +347,6 @@ pub enum Group {
     Free,
     /// The trees set aside, not worked on at all.
     Parked,
-    /// The trees held with no agent session in them, folded away until
-    /// opened, so the list shows only trees with work going on.
-    NoAgent,
 }
 
 /// A row of the list: a group's heading, or a tree.
@@ -841,8 +838,6 @@ pub struct App {
     landings: Vec<Job>,
     /// The Parked group is open, showing the trees set aside.
     pub is_parked_open: bool,
-    /// The No agent group is open, showing the held trees with no session.
-    pub is_no_agent_open: bool,
     /// When an ask's chat last opened by itself.
     pub ask_opened: Option<Instant>,
     /// The same in the panels, where it starts open.
@@ -1255,7 +1250,6 @@ impl App {
             Some(Shelf::Parked) => Group::Parked,
             Some(Shelf::Backburner) => Group::Backburner,
             None if !tree.is_held() => Group::Free,
-            None if self.is_idle(tree) => Group::NoAgent,
             None => Group::Base(self.base_of(tree).unwrap_or_default()),
         })
     }
@@ -1306,7 +1300,6 @@ impl App {
             // Open in the panels, as another workspace's are, until folded.
             Group::Parked if self.shows_panels() => self.is_parked_shut,
             Group::Parked => !self.is_parked_open,
-            Group::NoAgent => !self.is_no_agent_open,
             // One row of numbers in the panels layout, never opened.
             Group::Free if self.shows_panels() => true,
             _ => self.folded.contains(group),
@@ -1327,7 +1320,6 @@ impl App {
     fn toggle_fold(&mut self, group: &Group) {
         match group {
             Group::Parked => self.toggle_parked(),
-            Group::NoAgent => self.is_no_agent_open = !self.is_no_agent_open,
             _ => {
                 if !self.folded.remove(group) {
                     self.folded.insert(group.clone());
@@ -1365,19 +1357,9 @@ impl App {
         // The panels layout puts the free trees last, after those shelved.
         let is_panels = self.shows_panels();
         let shelved = if is_panels {
-            [
-                Group::NoAgent,
-                Group::Backburner,
-                Group::Parked,
-                Group::Free,
-            ]
+            [Group::Backburner, Group::Parked, Group::Free]
         } else {
-            [
-                Group::NoAgent,
-                Group::Backburner,
-                Group::Free,
-                Group::Parked,
-            ]
+            [Group::Backburner, Group::Free, Group::Parked]
         };
         let rank = |group: &Group| match group {
             Group::Base(base) => bases.iter().position(|b| b == base).unwrap_or(0),
@@ -1387,6 +1369,9 @@ impl App {
             .trees
             .iter()
             .filter(|t| Self::is_found(t, &needle))
+            // A tree held with nobody working in it stays off the list; a
+            // filter still finds it, to return it.
+            .filter(|t| !needle.is_empty() || !self.is_idle(t))
             .filter_map(|t| Some((self.group_of(t)?, t)))
             .collect();
         trees.sort_by_cached_key(|(group, t)| (rank(group), self.order_in_group(t)));
@@ -8428,7 +8413,6 @@ pub(crate) mod tests {
                         Group::Backburner => "backburner".into(),
                         Group::Free => "free".into(),
                         Group::Parked => "parked".into(),
-                        Group::NoAgent => "no agent".into(),
                     };
                     format!("{}{name} {count}", if is_folded { "▸" } else { "▾" })
                 }

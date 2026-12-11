@@ -2709,10 +2709,10 @@ mod tests {
             row("END-2")
         );
         assert!(!row("END-1").contains('·'), "{}", row("END-1"));
-        // A tree with no agent yet says so, in the full list's own words.
+        // A tree with no agent yet shows its number alone.
         let rows = drawn_with(&screen, &TreeThree, 140);
         assert!(
-            row_of(&rows, "END-1").trim_end().ends_with("3 · no agent"),
+            row_of(&rows, "END-1").trim_end().ends_with(" 3"),
             "{}",
             row_of(&rows, "END-1")
         );
@@ -2861,7 +2861,7 @@ mod tests {
         let (list, _) = drawn_on_panels(&screen, &TreeThree);
         let row = row_of(&list, "END-1");
         assert!(row.contains("A very long title"), "{row}");
-        assert!(row.contains("… 3 · no agent "), "{row}");
+        assert!(row.contains(" 3 "), "{row}");
     }
 
     #[test]
@@ -2919,7 +2919,10 @@ mod tests {
         assert!(header.starts_with(" ID "), "{}", list.join("\n"));
         let row = row_of(&list, "END-1");
         assert!(row.starts_with(" END-1"), "{row}");
-        assert!(row.ends_with("3 · no agent "), "{row}");
+        assert!(
+            row.ends_with(' ') && row.trim_end().ends_with(" 3"),
+            "{row}"
+        );
     }
 
     #[test]

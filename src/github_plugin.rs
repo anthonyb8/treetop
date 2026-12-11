@@ -27,8 +27,9 @@ use crate::coderabbit::{self, Finding};
 use crate::plugin::{Code, Error, PROTOCOL};
 use crate::ship::{self, Asked, BotReview, CheckView, PrView, Reply, Ship, Stage, Thread};
 
-/// How long one `gh` command gets.
-const GH_LIMIT: Duration = Duration::from_secs(9);
+/// How long one `gh` command gets. A repository's last 100 PRs with their
+/// checks take over 10 seconds to list; under that, no PR shows at all.
+const GH_LIMIT: Duration = Duration::from_secs(30);
 
 /// How many of the repository's latest PRs `status` reads.
 const PRS: &str = "100";
