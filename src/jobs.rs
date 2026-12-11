@@ -702,8 +702,9 @@ fn timed_steps(
         && !launch.is_new_tree
         && checked_out(&job.tree.path).is_none()
     {
+        let from = start_point(&job.tree.path, launch.base.as_deref(), log);
         exec(
-            git(&job.tree.path).args(["switch", "-c", name]),
+            git(&job.tree.path).args(["switch", "-c", name]).args(&from),
             GIT_LIMIT,
             log,
         )
@@ -1202,19 +1203,52 @@ fn is_returned(path: &Path) -> bool {
     pool::status(path).is_ok_and(|(trees, _)| trees.iter().any(|t| t.path == path && !t.is_held()))
 }
 
+/// The ref of `base`, else of the pool's base branch, that the tree can
+/// see: `origin/<base>` before a local `<base>`.
+fn base_ref(tree: &Path, base: Option<&str>) -> Option<String> {
+    let base = base
+        .map(str::to_string)
+        .or_else(|| pool::main_checkout(tree).ok().and_then(|c| diff::base(&c)))?;
+    [format!("origin/{base}"), base]
+        .into_iter()
+        .find(|r| pool::git(tree, &["rev-parse", "--verify", "--quiet", r]).is_some())
+}
+
+/// Where a new branch in a reused, detached tree starts: the base's tip,
+/// fetched fresh, so it is not cut from the merged work the tree was left
+/// on. Empty, which keeps HEAD, when HEAD holds commits on no remote branch,
+/// which moving would strand, or when there is no base.
+fn start_point(tree: &Path, base: Option<&str>, log: &mut String) -> Vec<String> {
+    let is_pushed = pool::git(
+        tree,
+        &["for-each-ref", "--contains", "HEAD", "refs/remotes"],
+    )
+    .is_some_and(|refs| !refs.trim().is_empty());
+    if !is_pushed {
+        let _ = writeln!(
+            log,
+            "branched from HEAD: it has commits on no remote branch"
+        );
+        return Vec::new();
+    }
+    let found = base_ref(tree, base);
+    if let Some(name) = found.as_deref().and_then(|r| r.strip_prefix("origin/")) {
+        // Offline, the last fetched tip still beats a stale HEAD.
+        let _ = exec(
+            git(tree).args(["fetch", "-q", "origin", name]),
+            GIT_LIMIT,
+            &mut String::new(),
+        );
+    }
+    found.into_iter().collect()
+}
+
 /// Deletes `branch` once the tree is back in the pool, if its work is in the
 /// pool's base, or its PR merged with the branch where it is now, which
 /// covers a squash or rebase merge git cannot see; one that is not merged is
 /// kept, and the log says so.
 fn delete_if_merged(tree: &Path, branch: &str, pr: Option<&Ship>, log: &mut String) {
-    let base_ref = pool::main_checkout(tree)
-        .ok()
-        .and_then(|c| diff::base(&c))
-        .and_then(|base| {
-            [format!("origin/{base}"), base]
-                .into_iter()
-                .find(|r| pool::git(tree, &["rev-parse", "--verify", "--quiet", r]).is_some())
-        });
+    let base_ref = base_ref(tree, None);
     let in_base = base_ref.as_deref().is_some_and(|base_ref| {
         let mut scratch = String::new();
         exec(
@@ -1653,6 +1687,29 @@ pub(crate) mod tests {
             detail: Vec::new(),
             plugin: "github".into(),
         }
+    }
+
+    /// A tree left detached on merged work cuts its next branch from the
+    /// base's tip; one holding unpushed commits stays where it is.
+    #[test]
+    fn a_detached_tree_branches_from_the_base_unless_that_strands_work() {
+        let repo = repository("start-point");
+        let main = tip(&repo, "main");
+        commit_in(&repo, &[&["switch", "-q", "--detach"]], "merged work");
+        let merged = tip(&repo, "HEAD");
+        let mut log = String::new();
+        for (name, at) in [("origin/main", &main), ("origin/done", &merged)] {
+            let path = format!("refs/remotes/{name}");
+            assert!(capture(
+                git(&repo).args(["update-ref", &path, at]),
+                GIT_LIMIT,
+                &mut log
+            ));
+        }
+        assert_eq!(start_point(&repo, None, &mut log), ["origin/main"], "{log}");
+        commit_in(&repo, &[], "unpushed");
+        assert!(start_point(&repo, None, &mut log).is_empty());
+        assert!(log.contains("commits on no remote branch"), "{log}");
     }
 
     fn has_branch_in(repo: &Path, branch: &str) -> bool {
