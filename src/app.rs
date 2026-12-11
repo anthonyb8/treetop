@@ -5779,6 +5779,11 @@ impl App {
                 };
                 self.message = Some(if tree.is_main {
                     "starting an agent in the main checkout...".to_string()
+                } else if crate::jobs::takes_own_tree(&tree) {
+                    format!(
+                        "tree {} is held, so leasing a new tree for the agent...",
+                        tree.name
+                    )
                 } else {
                     format!("starting an agent in tree {}...", tree.name)
                 });
@@ -5877,7 +5882,7 @@ impl App {
                 tree: tree.name.clone(),
                 key: (!launch.is_assistant).then(|| tree.path.clone()),
                 failed: None,
-                leases: launch.is_new_tree || !tree.is_held(),
+                leases: launch.is_new_tree || !tree.is_held() || crate::jobs::takes_own_tree(&tree),
                 side: self.other_window().is_some().then_some(self.side),
             });
             self.steps.remove(&tree.path);

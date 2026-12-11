@@ -526,10 +526,20 @@ fn checked_out(tree: &Path) -> Option<String> {
         .map(str::to_string)
 }
 
+/// Whether a new agent sent to `tree` gets a fresh tree of its own instead.
+/// A held pool tree is its agent's: a second agent there shares its branch
+/// and edits over its work, while being told the tree is its own. The main
+/// checkout is everyone's, and a handoff, which stops the tree's agent,
+/// takes the tree over, so neither moves.
+pub fn takes_own_tree(tree: &Tree) -> bool {
+    tree.is_held() && !tree.is_main
+}
+
 /// Leases a tree, then names its branch, checks it, writes its sidecar,
 /// starts the agent and confirms it runs, recording each step in `undone`.
-/// A tree someone already holds is only started in: its branch and lease
-/// stay theirs. Says the agent's id, where its plugin gave one.
+/// A start sent to a held pool tree leases a fresh one instead. A tree a
+/// handoff takes over, or the main checkout, is only started in: its branch
+/// and lease stay as they are. Says the agent's id, where its plugin gave one.
 fn start_steps(
     job: &mut Job,
     log: &mut String,
@@ -605,6 +615,9 @@ fn timed_steps(
         take_up(&pick, &mut launch).map_err(|why| format!("ticket: {why}"))?;
         job.launch = Some(launch.clone());
         timed.mark("ticket");
+    }
+    if job.kind == Kind::Start && takes_own_tree(&job.tree) {
+        launch.is_new_tree = true;
     }
     let is_leasing = launch.is_new_tree || !job.tree.is_held();
     // What nobody named, the agent or a leased tree's branch, a model names
@@ -1814,8 +1827,22 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn only_a_held_pool_tree_sends_a_new_agent_to_a_tree_of_its_own() {
+        let held = Tree {
+            status: "leased".into(),
+            ..pool::stand_in(std::env::temp_dir())
+        };
+        assert!(takes_own_tree(&held));
+        assert!(!takes_own_tree(&pool::stand_in(std::env::temp_dir())));
+        assert!(!takes_own_tree(&Tree {
+            is_main: true,
+            ..held
+        }));
+    }
+
+    #[test]
     fn a_failed_start_undoes_its_steps_and_ends_on_why() {
-        // A held tree is only started in, so the only step is the agent's,
+        // The main checkout is only started in, so the only step is the agent's,
         // and a program that is not there fails it without touching git.
         let mut job = Job {
             launch: Some(launch("fix login")),
@@ -1823,6 +1850,7 @@ pub(crate) mod tests {
                 Kind::Start,
                 Tree {
                     status: "leased".into(),
+                    is_main: true,
                     ..pool::stand_in(std::env::temp_dir())
                 },
             )
@@ -1838,7 +1866,7 @@ pub(crate) mod tests {
     }
 
     /// Each step a start ends reaches the screen as it ends, for the
-    /// start's row, before the start finishes: a held tree's start, which
+    /// start's row, before the start finishes: the main checkout's start, which
     /// leases, branches and records nothing, says only its agent's start.
     #[test]
     fn a_starts_steps_are_said_for_its_row_as_they_end() {
@@ -1846,7 +1874,7 @@ pub(crate) mod tests {
         if !in_own_process("a_starts_steps_are_said_for_its_row_as_they_end", &root) {
             return;
         }
-        // A tree already held is started in as it is, by an agent command
+        // The main checkout is started in as it is, by an agent command
         // that runs and returns, as `TREETOP_NEW_AGENT` names one.
         // SAFETY: this process runs only this test, on this thread.
         unsafe { std::env::set_var("TREETOP_NEW_AGENT", "true") };
@@ -1860,6 +1888,7 @@ pub(crate) mod tests {
                 Kind::Start,
                 Tree {
                     status: "leased".into(),
+                    is_main: true,
                     ..pool::stand_in(std::env::temp_dir())
                 },
             )
@@ -1878,7 +1907,7 @@ pub(crate) mod tests {
                 }
             }
         }
-        // Nothing was leased, branched or recorded in a tree already held,
+        // Nothing was leased, branched or recorded in the main checkout,
         // so only the agent's start is said.
         assert_eq!(said, [(row, "agent")]);
     }
