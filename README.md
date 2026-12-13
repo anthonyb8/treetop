@@ -216,6 +216,7 @@ A pid two sources both see counts once, where the more specific source saw it; a
   These files are internal to Claude Code, so a release that changes them blanks this source until treetop catches up.
 - **A process** standing in the tree whose name, or the script its interpreter runs, is a known agent: `claude`, `codex`, `aider`, `opencode`, `gemini`, `goose`, `amp` or `cursor-agent`.
   `TREETOP_AGENTS=one,two` adds names. This sees any agent started inside a tree, by name only.
+  A `claude attach` viewer is not one: the session it opens is found in the tree that session works in.
 
 A waiting agent is drawn in the warning colour, a busy one in green and an idle one muted; `·` means the source cannot tell.
 

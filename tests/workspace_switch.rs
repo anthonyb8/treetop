@@ -1747,3 +1747,72 @@ fn a_broken_keel_config_is_named_on_the_issues_screen() {
     drop(screen);
     let _ = fs::remove_dir_all(&root);
 }
+
+/// A stand-in `claude` process run with `args` from `dir`, its own process
+/// group so the `sleep` under it goes with it.
+struct Standing(Child);
+
+impl Standing {
+    fn start(root: &Path, args: &[&str], dir: &Path) -> Standing {
+        let script = root.join("agents/claude");
+        fs::create_dir_all(script.parent().unwrap()).unwrap();
+        write_script(&script, "sleep 600\n");
+        let child = Command::new(&script)
+            .args(args)
+            .current_dir(dir)
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        Standing(child)
+    }
+}
+
+impl Drop for Standing {
+    fn drop(&mut self) {
+        let group = i32::try_from(self.0.id()).unwrap();
+        // SAFETY: signals only the process group this started.
+        unsafe { libc::kill(-group, libc::SIGKILL) };
+        let _ = self.0.wait();
+    }
+}
+
+/// ANB-180: a `claude attach` viewer standing in the main checkout watches
+/// a session that works elsewhere, so the checkout gets no row for it; a
+/// `claude` started there does make it one.
+#[test]
+fn a_claude_attach_viewer_in_the_checkout_is_not_its_agent() {
+    let Workspaces { root, screen, .. } = two_workspaces_with("attach-viewer", "", |root| {
+        // The pool's base is the checkout's branch, so the checkout's row
+        // would be on the board shown.
+        fs::write(root.join("here/treehouse.toml"), "base_branch = \"main\"\n").unwrap();
+    });
+    let here = root.join("here");
+    // A row of [2] whose number, after the border and its two mark
+    // columns, is the checkout's.
+    let has_checkout_row = |text: &str| {
+        text.lines().any(|line| {
+            line.chars()
+                .skip(3)
+                .collect::<String>()
+                .starts_with("main ")
+        })
+    };
+    let viewer = Standing::start(&root, &["attach", "abc"], &here);
+    // A `claude` in tree 1, found by the same scan as the viewer.
+    let working = Standing::start(&root, &[], &root.join("here-trees/1"));
+    let seen = format!("claude (process, pid {})", working.0.id());
+    screen.wait_for("tree 1's agent", |text| {
+        text.contains(&seen) || has_checkout_row(text)
+    });
+    let board = screen.text();
+    assert!(
+        !has_checkout_row(&board),
+        "a row for the viewer, pid {}:\n{board}",
+        viewer.0.id()
+    );
+
+    let started = Standing::start(&root, &[], &here);
+    screen.wait_for("the checkout's row for its agent", has_checkout_row);
+    drop((viewer, working, started, screen));
+    let _ = fs::remove_dir_all(&root);
+}
