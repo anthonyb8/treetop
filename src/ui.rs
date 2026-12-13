@@ -5,7 +5,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 
 use ratatui::Frame;
@@ -414,7 +414,7 @@ pub fn draw(
                 let boxes = [
                     (Panel::Trees, windows.top),
                     (Panel::Linear, panels.linear),
-                    (Panel::Keel, panels.keel),
+                    (Panel::Info, panels.info),
                 ];
                 for (panel, area) in boxes {
                     let focused = has_keys && app.panel == panel;
@@ -432,12 +432,6 @@ pub fn draw(
                     if let (Panel::Linear, Some(key)) = (panel, app.shown_issue()) {
                         title.push(Span::styled(format!("· {} ", key.id), fg(theme().muted)));
                     }
-                    if let (Panel::Keel, Some(tree)) = (panel, app.window_tree()) {
-                        title.push(Span::styled(
-                            format!("· tree {} ", tree.name),
-                            fg(theme().muted),
-                        ));
-                    }
                     let block =
                         window_block(focused.then_some(Mode::Normal)).title(Line::from(title));
                     let body = block.inner(area);
@@ -445,7 +439,7 @@ pub fn draw(
                     match panel {
                         Panel::Trees => draw_table(frame, app, body, false, true),
                         Panel::Linear => draw_linear(frame, app, body),
-                        Panel::Keel => draw_keel(frame, app, body, focused),
+                        Panel::Info => draw_info(frame, app, body),
                     }
                 }
             } else if is_classic(app) {
@@ -839,9 +833,15 @@ fn git_cell(tree: &Tree, behind: usize) -> Cell<'static> {
 /// The tree's job while one is queued, running, just done or failed, else its
 /// pool status.
 fn status_cell(app: &App, tree: &Tree) -> Cell<'static> {
+    let (text, style) = status_said(app, tree);
+    Cell::from(text).style(style)
+}
+
+/// `status_cell`'s words and how they read.
+fn status_said(app: &App, tree: &Tree) -> (String, Style) {
     let t = theme();
     let bold = Modifier::BOLD;
-    let (text, style) = match app.jobs.get(&tree.path) {
+    match app.jobs.get(&tree.path) {
         Some(JobState::Queued(_)) => ("queued".to_string(), fg(t.info)),
         Some(JobState::Running(kind)) => (
             format!("{}...", kind.running()),
@@ -863,8 +863,7 @@ fn status_cell(app: &App, tree: &Tree) -> Cell<'static> {
             };
             (tree.status.clone(), fg(color))
         }
-    };
-    Cell::from(text).style(style)
+    }
 }
 
 /// How an agent's status reads: waiting is the one that needs you, so it is
@@ -1055,66 +1054,34 @@ fn why_each(app: &App) -> HashMap<PathBuf, Kind> {
     crate::marks::kinds(app)
 }
 
-/// A tree's cells in [2] Trees of the panels layout: the full table's, with
-/// why it waits, or what its agent is doing, where that has the pool's
-/// status.
+/// A tree's cells in [2] Trees of the panels layout: the full table's, its
+/// AGENT cell `room` wide saying why it waits, or what its agent is doing,
+/// where that has the pool's status, then its branch.
 fn panel_row(
     app: &App,
     tree: &Tree,
     why: &HashMap<PathBuf, Kind>,
     room: usize,
-    has_pr: bool,
 ) -> Vec<Cell<'static>> {
-    const STATUS: usize = 2;
-    const BRANCH: usize = 4;
+    const AGENT: usize = 5;
     let mut cells = row(app, tree);
-    if has_pr && let Some(cell) = cells.last_mut() {
-        *cell = panel_pr_cell(tree);
-    }
+    let (said, style) = state_said(app, tree, why).unwrap_or_else(|| status_said(app, tree));
+    let mut spans = vec![Span::styled(said, style)];
     if let Some(branch) = &tree.branch {
-        cells[BRANCH] = Cell::from(fit(short_branch(app, branch), room));
+        let left = room.saturating_sub(spans[0].width() + 2);
+        spans.push(Span::raw(format!(
+            "  {}",
+            fit(short_branch(app, branch), left)
+        )));
     }
-    if let Some(state) =
-        state_said(app, tree, why, !has_pr).map(|(said, style)| Cell::from(said).style(style))
-    {
-        cells[STATUS] = state;
-    }
+    cells[AGENT] = Cell::from(Line::from(spans));
     cells
 }
 
-/// [2] Trees' PR column: the label its plugin gives it, in colour while it is
-/// yours to move on, and `-` for none.
-fn panel_pr_cell(tree: &Tree) -> Cell<'static> {
-    let none = if tree.is_held() && !tree.is_main {
-        "-"
-    } else {
-        ""
-    };
-    let muted = fg(theme().muted);
-    match tree.ship.as_ref().filter(|s| s.stage != Stage::Idle) {
-        Some(ship) => {
-            let is_yours = ship_key(ship.stage).is_some() || ship.stage == Stage::Merged;
-            let style = if is_yours {
-                stage_style(ship.stage).add_modifier(Modifier::BOLD)
-            } else {
-                muted
-            };
-            Cell::from(fit(&ship.label, usize::from(PR_WIDTH))).style(style)
-        }
-        None => Cell::from(none).style(muted),
-    }
-}
-
-/// Why a held tree waits, else what its agent is doing, or with `says_pr`,
-/// where no column does, where its PR stands once that has stopped; None
-/// where the pool's status says more: an action on it, or a tree nobody
-/// holds.
-fn state_said(
-    app: &App,
-    tree: &Tree,
-    why: &HashMap<PathBuf, Kind>,
-    says_pr: bool,
-) -> Option<(String, Style)> {
+/// Why a held tree waits, else what its agent is doing, or where its PR
+/// stands once that has stopped; None where the pool's status says more: an
+/// action on it, or a tree nobody holds.
+fn state_said(app: &App, tree: &Tree, why: &HashMap<PathBuf, Kind>) -> Option<(String, Style)> {
     if app.jobs.contains_key(&tree.path)
         || app.is_handing_off(&tree.path)
         || !tree.is_held()
@@ -1122,7 +1089,7 @@ fn state_said(
     {
         return None;
     }
-    let stage = tree.ship.as_ref().map(|s| s.stage).filter(|_| says_pr);
+    let stage = tree.ship.as_ref().map(|s| s.stage);
     let kind = why.get(&tree.path);
     // A PR that is yours to move on says more than that its agent is done.
     if matches!(kind, Some(Kind::Done | Kind::Merged))
@@ -1180,35 +1147,25 @@ fn agent_said(app: &App, tree: &Tree) -> Option<(String, Style)> {
             .is_agents_read
             .then(|| ("no agent".into(), fg(theme().muted)));
     };
-    let status = agent.status;
-    let (mark, style) = agent_style(status);
-    let said = match status {
+    let (mark, style) = agent_style(agent.status);
+    Some((format!("{mark} {}", status_words(agent.status)), style))
+}
+
+/// What an agent at `status` is doing, in words.
+fn status_words(status: Option<Status>) -> &'static str {
+    match status {
         Some(Status::Waiting) => "asks you",
         Some(Status::Busy) => "working",
         Some(Status::Idle) => "idle",
         Some(Status::Cold) => "stopped",
         None => "agent",
-    };
-    Some((format!("{mark} {said}"), style))
-}
-
-/// [2] Trees' PR column, as wide as `#1234 approved`.
-const PR_WIDTH: u16 = 14;
-
-/// The width of [2] Trees' rows its PR column shows from, the branch keeping
-/// enough of its name beside it.
-const PR_FROM: u16 = 64;
-
-/// [2] Trees, its rows `width` wide, has its PR column; its STATUS says where
-/// the PR stands where it does not.
-fn has_pr(app: &App, width: u16) -> bool {
-    app.is_shipping() && width >= PR_FROM
+    }
 }
 
 /// The columns the table draws, each its title, width and place in a
-/// row's cells: all of them, or in [2] Trees of the panels layout, `width`
-/// wide, the few that fit beside the window, which shows the rest.
-fn columns(app: &App, compact: bool, width: u16) -> Vec<(&'static str, Constraint, usize)> {
+/// row's cells: all of them, or in [2] Trees of the panels layout, its
+/// number and AGENT, [4] Info showing the rest.
+fn columns(app: &App, compact: bool) -> Vec<(&'static str, Constraint, usize)> {
     let mut all = vec![
         ("", Constraint::Length(1)),
         ("#", Constraint::Length(4)),
@@ -1234,21 +1191,13 @@ fn columns(app: &App, compact: bool, width: u16) -> Vec<(&'static str, Constrain
     if !compact {
         return numbered.collect();
     }
-    let mut few: Vec<_> = numbered
+    numbered
         .filter_map(|(title, column, at)| match title {
-            "" | "#" | "BRANCH" => Some((title, column, at)),
-            "STATUS" => Some((title, Constraint::Length(12), at)),
-            "PORTS" => Some((title, Constraint::Length(8), at)),
-            "GIT" => Some((title, Constraint::Length(6), at)),
-            "PR" if has_pr(app, width) => Some((title, Constraint::Length(PR_WIDTH), at)),
+            "" | "#" => Some((title, column, at)),
+            "AGENT" => Some((title, Constraint::Fill(1), at)),
             _ => None,
         })
-        .collect();
-    // The PR beside its branch.
-    if let Some(pr) = few.pop_if(|(title, ..)| *title == "PR") {
-        few.insert(4, pr);
-    }
-    few
+        .collect()
 }
 
 /// The action that moves a PR on at `stage`, for the bar over [2] Trees,
@@ -1265,73 +1214,210 @@ fn ship_key(stage: Stage) -> Option<(Action, &'static str)> {
     }
 }
 
-/// [4] Keel: the keel run in the tree under the cursor, its playbook and how
-/// far along over its steps, the one under way in view, which the panel's
-/// cursor scrolls while it has the keys; with no run, what its agent is doing
-/// and last said.
-fn draw_keel(frame: &mut Frame, app: &App, area: Rect, has_keys: bool) {
+/// [4] Info: the tree under the cursor, or the main checkout on its heading,
+/// a field each for where it is, its branch, PR, ports, git state, agent and
+/// keel run, each cut to the panel's width.
+fn draw_info(frame: &mut Frame, app: &App, area: Rect) {
     let t = theme();
-    let width = usize::from(area.width);
     let Some(tree) = app.window_tree() else {
-        let text = Line::styled(" pick a tree to see its run", fg(t.muted));
+        let text = Line::styled(" pick a tree to see its info", fg(t.muted));
         frame.render_widget(Paragraph::new(text), area);
         return;
     };
-    let Some(run) = app.run_of(tree) else {
-        draw_no_run(frame, app, tree, area);
-        return;
-    };
-    let fields = run_fields(run, width);
-    let [head, _, steps] = Layout::vertical([
-        Constraint::Length(u16::try_from(fields.len()).unwrap_or(u16::MAX)),
-        Constraint::Length(u16::from(area.height > 6)),
-        Constraint::Fill(1),
-    ])
-    .areas(area);
-    frame.render_widget(Paragraph::new(fields), head);
-    // One that has ended has no step to be on.
-    if !run.holds_tree() {
-        return;
-    }
-    let rows = usize::from(steps.height);
-    let at = app.keel_step(run);
-    // Three behind the step, where there are, and what is next after it.
-    let first = at
-        .saturating_sub(3)
-        .min(run.steps.len().saturating_sub(rows));
-    let lines: Vec<Line> = run
-        .steps
-        .iter()
-        .enumerate()
-        .skip(first)
-        .take(rows)
-        .map(|(index, step)| {
-            let is_current = run.current == Some(index + 1);
-            let (glyph, style, title) = match step.state.as_str() {
-                "done" => ("✓", fg(t.muted), fg(t.muted)),
-                "skipped" => ("-", fg(t.muted), fg(t.muted)),
-                _ if is_current => {
-                    let now = fg(t.warning).add_modifier(Modifier::BOLD);
-                    ("▸", now, now)
-                }
-                _ => ("○", fg(t.muted), Style::new()),
-            };
-            let row = if has_keys && index == at {
-                t.cursor
-            } else {
-                Style::new()
-            };
-            let text = fit(&step.title, width.saturating_sub(4));
-            let pad = width.saturating_sub(3 + Line::raw(text.as_str()).width());
-            Line::from(vec![
-                Span::styled(format!(" {glyph} "), style),
-                Span::styled(text, title),
-                Span::raw(" ".repeat(pad)),
-            ])
-            .style(row)
-        })
+    let room = usize::from(area.width.saturating_sub(FIELD + 1));
+    let lines: Vec<Line> = info_fields(app, tree, room)
+        .into_iter()
+        .map(|(name, value)| field(name, fit_spans(value, room)))
         .collect();
-    frame.render_widget(Paragraph::new(lines), steps);
+    frame.render_widget(Paragraph::new(lines), area);
+}
+
+/// [4] Info's fields of `tree`, by name, for a value `room` columns wide.
+fn info_fields(app: &App, tree: &Tree, room: usize) -> Vec<(&'static str, Vec<Span<'static>>)> {
+    let t = theme();
+    let muted = |text: &str| vec![Span::styled(text.to_string(), fg(t.muted))];
+    let name = if tree.is_main {
+        "main checkout".to_string()
+    } else {
+        tree.name.clone()
+    };
+    let place = vec![Span::raw(format!("{name} · {}", home_short(&tree.path)))];
+    let branch = match &tree.branch {
+        Some(branch) => vec![Span::raw(branch.clone())],
+        None => muted("(detached)"),
+    };
+    let pr = match (&tree.ship, &app.ship_error) {
+        (Some(ship), _) => {
+            let mut spans = vec![Span::styled(ship.label.clone(), stage_style(ship.stage))];
+            for line in &ship.detail {
+                spans.push(Span::styled(format!(" · {line}"), fg(t.muted)));
+            }
+            spans
+        }
+        (None, Some(_)) => muted("unknown"),
+        (None, None) if tree.is_main => muted("none"),
+        (None, None) => muted("none yet"),
+    };
+    let behind = if tree.is_main { app.behind } else { 0 };
+    let run = match app.run_of(tree) {
+        Some(run) => info_run(run, room),
+        None => muted("none"),
+    };
+    vec![
+        ("tree", place),
+        ("branch", branch),
+        ("PR", pr),
+        ("ports", info_ports(app, tree)),
+        ("git", info_git(tree.work, behind)),
+        ("agent", info_agent(app, tree)),
+        ("run", run),
+    ]
+}
+
+/// Each port the tree serves, and how far it is shared where it is; `none`
+/// for none.
+fn info_ports(app: &App, tree: &Tree) -> Vec<Span<'static>> {
+    let t = theme();
+    let ports = tree.ports();
+    if ports.is_empty() {
+        return vec![Span::styled("none", fg(t.muted))];
+    }
+    let mut spans = Vec::new();
+    for port in ports {
+        if !spans.is_empty() {
+            spans.push(Span::raw("  "));
+        }
+        spans.push(Span::styled(format!(":{port}"), fg(t.info)));
+        match app.reach_of(port) {
+            Some(true) => spans.push(Span::styled(
+                " · on the internet",
+                fg(t.accent).add_modifier(Modifier::BOLD),
+            )),
+            Some(false) => spans.push(Span::styled(" · shared to phone", fg(t.accent))),
+            None => {}
+        }
+    }
+    spans
+}
+
+/// The tree's files changed and commits on no remote, `nothing` for none of
+/// either, and the commits the main checkout is `behind` its upstream;
+/// `clean` for none of any, and `unknown` where git could not say.
+fn info_git(work: Option<Work>, behind: usize) -> Vec<Span<'static>> {
+    let t = theme();
+    let Some(work) = work else {
+        return vec![Span::styled("unknown", fg(t.warning))];
+    };
+    let mut said = Vec::new();
+    if work.changed > 0 || work.unpushed > 0 {
+        let count = |n: usize| {
+            if n == 0 {
+                "nothing".to_string()
+            } else {
+                n.to_string()
+            }
+        };
+        said.push(format!("{} changed", count(work.changed)));
+        said.push(format!("{} unpushed", count(work.unpushed)));
+    }
+    if behind > 0 {
+        said.push(format!("{behind} behind"));
+    }
+    if said.is_empty() {
+        return vec![Span::styled("clean", fg(t.muted))];
+    }
+    vec![Span::styled(said.join(" · "), fg(t.warning))]
+}
+
+/// The tree's leading agent: its name, what it is doing and how full its
+/// context is.
+fn info_agent(app: &App, tree: &Tree) -> Vec<Span<'static>> {
+    let t = theme();
+    let Some(agent) = App::agents_of(tree).into_iter().next() else {
+        let none = if app.is_agents_read {
+            "none"
+        } else {
+            "reading..."
+        };
+        return vec![Span::styled(none, fg(t.muted))];
+    };
+    let words = status_words(agent.status);
+    let mut spans = vec![Span::raw(format!("{} · ", agent.name))];
+    spans.push(if agent.status == Some(Status::Waiting) {
+        Span::styled(words, agent_style(agent.status).1)
+    } else {
+        Span::raw(words)
+    });
+    if let Some(context) = &agent.context {
+        spans.push(Span::raw(format!(" · {}% of context", percent(context))));
+    }
+    spans
+}
+
+/// The tree's keel run: its playbook, then how it ended, or, while it holds
+/// the tree, whether it is paused, its flagged decisions and whether it is
+/// stale. In `room` columns the playbook is cut for the flags, never they
+/// for it.
+fn info_run(run: &crate::keel::Run, room: usize) -> Vec<Span<'static>> {
+    let t = theme();
+    let playbook = Span::raw(format!("{} playbook", run.playbook));
+    if !run.holds_tree() {
+        let ended = Span::styled(format!(" · {}", run.state), fg(t.muted));
+        return vec![playbook, ended];
+    }
+    let mut state = Vec::new();
+    if run.state == "paused" {
+        state.push("paused".to_string());
+    }
+    if run.attention > 0 {
+        let flagged = usize::try_from(run.attention).unwrap_or(usize::MAX);
+        state.push(format!("{} flagged", plural(flagged, "decision")));
+    }
+    if run.stale {
+        state.push("stale".into());
+    }
+    let flags: Vec<Span<'static>> = state
+        .into_iter()
+        .map(|said| Span::styled(format!(" · {said}"), fg(t.warning)))
+        .collect();
+    let left = room.saturating_sub(Line::from(flags.clone()).width());
+    let mut spans = fit_spans(vec![playbook], left);
+    spans.extend(flags);
+    spans
+}
+
+/// `path` with your home as `~`.
+fn home_short(path: &Path) -> String {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    match home.and_then(|home| path.strip_prefix(home).ok().map(Path::to_path_buf)) {
+        Some(rest) => format!("~/{}", rest.display()),
+        None => path.display().to_string(),
+    }
+}
+
+/// `spans` cut to `width` columns, with an ellipsis in the style of the span
+/// it ends where they were cut.
+fn fit_spans(spans: Vec<Span<'static>>, width: usize) -> Vec<Span<'static>> {
+    if Line::from(spans.clone()).width() <= width {
+        return spans;
+    }
+    let mut left = width.saturating_sub(1);
+    let mut kept = Vec::new();
+    for span in spans {
+        let mut text = String::new();
+        for c in span.content.chars() {
+            let wide = Line::raw(c.to_string()).width();
+            if wide > left {
+                text.push('…');
+                kept.push(Span::styled(text, span.style));
+                return kept;
+            }
+            left -= wide;
+            text.push(c);
+        }
+        kept.push(Span::styled(text, span.style));
+    }
+    kept
 }
 
 /// A bar of `width` cells of issues done and under way, of `all`.
@@ -1395,7 +1481,7 @@ fn assignee_of(app: &App, on: &Key, issue: &linear::Issue) -> String {
     }
 }
 
-/// A field of [3] Linear or [4] Keel: its name, in a column of its own, then
+/// A field of [3] Linear or [4] Info: its name, in a column of its own, then
 /// what it is.
 fn field(name: &str, value: Vec<Span<'static>>) -> Line<'static> {
     let mut spans = vec![Span::styled(format!(" {name:<9}"), fg(theme().muted))];
@@ -1730,81 +1816,6 @@ fn project_lines(app: &App, issue: &linear::Issue) -> Vec<Line<'static>> {
     lines
 }
 
-/// [4] Keel's fields of a run: its playbook and how far it is, or how it
-/// ended, then, only where there is something, what to look at.
-fn run_fields(run: &crate::keel::Run, width: usize) -> Vec<Line<'static>> {
-    let t = theme();
-    let total = run.steps.len();
-    let at = run.current.map_or(total, |at| at.min(total));
-    let (far, style) = match run.state.as_str() {
-        _ if run.holds_tree() => (format!(" · step {at} of {total}"), Style::new()),
-        "done" => (" · done".into(), fg(t.muted)),
-        ended => (format!(" · {ended} at step {at} of {total}"), fg(t.muted)),
-    };
-    let room = width.saturating_sub(usize::from(FIELD) + 1);
-    let playbook = fit(
-        &run.playbook,
-        room.saturating_sub(Line::raw(far.as_str()).width()),
-    );
-    let mut lines = vec![field(
-        "playbook",
-        vec![
-            Span::styled(playbook, Style::new().add_modifier(Modifier::BOLD)),
-            Span::styled(far, style),
-        ],
-    )];
-    let mut state = Vec::new();
-    if run.state == "paused" {
-        state.push("paused".to_string());
-    }
-    if run.attention > 0 {
-        let flagged = usize::try_from(run.attention).unwrap_or(usize::MAX);
-        state.push(format!("{} flagged", plural(flagged, "decision")));
-    }
-    if run.stale {
-        state.push("stale".into());
-    }
-    if run.holds_tree() && !state.is_empty() {
-        // To the border, so all three are whole on the narrowest panel.
-        let state = Span::styled(fit(&state.join(" · "), room + 1), fg(t.warning));
-        lines.push(field("state", vec![state]));
-    }
-    lines
-}
-
-/// A tree no keel run is in: what its agent is doing, and what it last said
-/// as far as `area` has room.
-fn draw_no_run(frame: &mut Frame, app: &App, tree: &Tree, area: Rect) {
-    let t = theme();
-    let mut lines = vec![field("run", vec![Span::styled("none", fg(t.muted))])];
-    // The main checkout, or a tree with an action under way, has its agent
-    // still.
-    let state = state_said(app, tree, &why_each(app), false).or_else(|| agent_said(app, tree));
-    if let Some((said, style)) = state {
-        lines.push(field("agent", vec![Span::styled(said, style)]));
-    }
-    let Some(item) = app.says(tree) else {
-        frame.render_widget(Paragraph::new(lines), area);
-        return;
-    };
-    let above = u16::try_from(lines.len()).unwrap_or(u16::MAX);
-    lines.push(field("said", Vec::new()));
-    frame.render_widget(Paragraph::new(lines), area);
-    let at = Rect {
-        x: area.x + FIELD,
-        y: area.y + above,
-        width: area.width.saturating_sub(FIELD + 1),
-        height: area.height.saturating_sub(above),
-    };
-    let said: Vec<&str> = item
-        .text()
-        .lines()
-        .filter(|l| !l.trim().is_empty())
-        .collect();
-    let said = Paragraph::new(said.join("\n")).wrap(Wrap { trim: true });
-    frame.render_widget(said, at);
-}
-
 /// A question's choices on their number keys, for the bottom border of a
 /// window `width` columns wide, with `insert`'s key, which types instead.
 fn answer_row(choices: &[String], width: u16, keymap: &Keymap) -> Line<'static> {
@@ -1853,10 +1864,10 @@ fn fit_each(texts: &[String], room: usize) -> Vec<String> {
     texts.iter().map(|text| fit(text, widest)).collect()
 }
 
-/// The branch column's width in [2] Trees on `area`: what its fixed columns
+/// The AGENT column's width in [2] Trees on `area`: what its fixed columns
 /// and the space between leave.
-fn branch_room(app: &App, area: Rect) -> usize {
-    let columns = columns(app, true, area.width);
+fn agent_room(app: &App, area: Rect) -> usize {
+    let columns = columns(app, true);
     let fixed: u16 = columns
         .iter()
         .map(|(_, width, _)| match width {
@@ -1868,21 +1879,21 @@ fn branch_room(app: &App, area: Rect) -> usize {
     usize::from(area.width.saturating_sub(fixed + spaces))
 }
 
-/// The free trees' row in [2] Trees: how many, their numbers drawn after it
-/// by `draw_free`, over the columns the row has nothing for.
+/// The free trees' row in [2] Trees: how many, in the AGENT column, their
+/// numbers drawn after it by `draw_free`.
 fn free_row(free: &[&Tree]) -> Vec<Cell<'static>> {
     let t = theme();
-    vec![
-        Cell::from("▸").style(fg(t.accent)),
-        Cell::from(""),
-        Cell::from(format!("free · {}", free.len())).style(fg(t.muted)),
-    ]
+    let mut cells = vec![Cell::from("▸").style(fg(t.accent))];
+    cells.resize(5, Cell::from(""));
+    cells.push(Cell::from(format!("free · {}", free.len())).style(fg(t.muted)));
+    cells
 }
 
 /// The free trees' numbers on their row, the `at`th of the table drawn on
 /// `area` with `state`: as many as fit to its right end.
 fn draw_free(frame: &mut Frame, area: Rect, at: usize, state: &TableState, free: &[&Tree]) {
-    // The mark, number and status columns, and the space after each.
+    // The mark and number columns, the space after each, and room for how
+    // many are free.
     const BEFORE: u16 = 1 + 1 + 4 + 1 + 12 + 1;
     let Some(row) = at
         .checked_sub(state.offset())
@@ -1954,13 +1965,13 @@ fn project_area(app: &App, screen: Rect) -> Option<Rect> {
 
 fn draw_table(frame: &mut Frame, app: &App, area: Rect, fold: bool, compact: bool) {
     let t = theme();
-    let columns = columns(app, compact, area.width);
+    let columns = columns(app, compact);
     let why = if compact {
         why_each(app)
     } else {
         HashMap::new()
     };
-    let room = branch_room(app, area);
+    let room = agent_room(app, area);
     let header = Row::new(columns.iter().map(|(title, ..)| *title)).style(t.header);
     let pick = |cells| pick_cells(&columns, cells);
     // A blank line sets each heading apart from the trees above it. The
@@ -1982,7 +1993,7 @@ fn draw_table(frame: &mut Frame, app: &App, area: Rect, fold: bool, compact: boo
         }
         rows.push(match list_row {
             ListRow::Tree(tree) => Row::new(pick(if compact {
-                panel_row(app, tree, &why, room, has_pr(app, area.width))
+                panel_row(app, tree, &why, room)
             } else {
                 row(app, tree)
             }))
@@ -2005,8 +2016,12 @@ fn draw_table(frame: &mut Frame, app: &App, area: Rect, fold: bool, compact: boo
                 is_folded,
             } => {
                 let mut cells = heading_row(app, &group, count, waiting, is_folded);
-                if compact && let Some((shelf, words)) = shelf_words(&group, count, room) {
-                    cells[shelf] = words;
+                // The panels name the group in their AGENT column.
+                if compact {
+                    const BRANCH: usize = 4;
+                    const AGENT: usize = 5;
+                    cells[AGENT] = shelf_words(&group, count, room)
+                        .unwrap_or_else(|| std::mem::replace(&mut cells[BRANCH], Cell::from("")));
                 }
                 Row::new(pick(cells))
             }
@@ -2049,19 +2064,14 @@ fn window_marks(app: &App, tree: &Tree) -> Span<'static> {
 /// any name, and the main checkout's branch carries the checkout itself,
 /// with its ports, agents and git state in their columns. A folded heading
 /// says how many of its trees wait on you instead of naming an agent.
-/// A shelf's heading's words, shortened whole to `room` columns in [2] Trees,
-/// and the cell they go in.
-fn shelf_words(group: &Group, count: usize, room: usize) -> Option<(usize, Cell<'static>)> {
-    const BRANCH: usize = 4;
+/// A shelf's heading's words, shortened whole to `room` columns in [2] Trees.
+fn shelf_words(group: &Group, count: usize, room: usize) -> Option<Cell<'static>> {
     let words = match group {
         Group::Parked => format!("{count} set aside"),
         Group::Backburner => format!("{count} not now"),
         _ => return None,
     };
-    Some((
-        BRANCH,
-        Cell::from(fit(&words, room)).style(fg(theme().muted)),
-    ))
+    Some(Cell::from(fit(&words, room)).style(fg(theme().muted)))
 }
 
 fn heading_row(
@@ -2080,12 +2090,7 @@ fn heading_row(
         .filter(|tree| matches!(group, Group::Base(b) if tree.branch.as_ref() == Some(b)));
     let (label, mut name) = match group {
         Group::Base(base) => (
-            // The panels' column has no room for the words after the name.
-            if main.is_some() && app.shows_panels() {
-                "checkout"
-            } else {
-                "base"
-            },
+            "base",
             vec![
                 Span::styled(
                     if base.is_empty() {
@@ -2112,9 +2117,7 @@ fn heading_row(
         ),
     };
     if let Some(main) = main {
-        if !app.shows_panels() {
-            name.push(Span::styled("  · main checkout", fg(t.muted)));
-        }
+        name.push(Span::styled("  · main checkout", fg(t.muted)));
         name.push(Span::raw(" "));
         name.push(window_marks(app, main));
     }
@@ -2611,9 +2614,8 @@ fn panel_keys(app: &App) -> Vec<(String, &'static str)> {
                 (&[Fixed("1")], "window"),
                 (&[Fixed("2-4")], "panels"),
             ],
-            Panel::Keel => &[
-                (&[Fixed("j/k")], "steps"),
-                (&[Fixed("Enter")], "run"),
+            Panel::Info => &[
+                (&[Fixed("Enter")], "info"),
                 (&[Fixed("1")], "window"),
                 (&[Fixed("2-4")], "panels"),
             ],
@@ -2740,7 +2742,7 @@ struct Windows {
 #[derive(Debug, Clone, Copy)]
 struct PanelAreas {
     linear: Rect,
-    keel: Rect,
+    info: Rect,
 }
 
 /// The smallest screen above the bar the panels layout is drawn on; below
@@ -2751,25 +2753,19 @@ const PANELS_MIN_HEIGHT: u16 = 31;
 /// The share of the width the panels down the left take, between their
 /// fewest and most columns, the window on the right taking the rest.
 const PANELS_SHARE: u16 = 36;
-/// Their share from WIDE_FROM columns where [2] Trees has a PR column, which
-/// it has room for from there.
-const PANELS_WIDE_SHARE: u16 = 40;
-const WIDE_FROM: u16 = 165;
 const PANELS_MIN_COLUMNS: u16 = 48;
 const PANELS_MAX_COLUMNS: u16 = 72;
 
 /// The rows [3] Linear shows of an issue.
 const LINEAR_ROWS: u16 = 5;
 
+/// The rows [4] Info shows, a field each.
+const INFO_ROWS: u16 = 7;
+
 /// The panels' columns down the left of `main` and their window's on the
 /// right, the same on Trees and Plan.
-fn panel_columns(app: &App, main: Rect) -> [Rect; 2] {
-    let share = if app.is_shipping() && main.width >= WIDE_FROM {
-        PANELS_WIDE_SHARE
-    } else {
-        PANELS_SHARE
-    };
-    let columns = (main.width * share / 100).clamp(PANELS_MIN_COLUMNS, PANELS_MAX_COLUMNS);
+fn panel_columns(main: Rect) -> [Rect; 2] {
+    let columns = (main.width * PANELS_SHARE / 100).clamp(PANELS_MIN_COLUMNS, PANELS_MAX_COLUMNS);
     Layout::horizontal([Constraint::Length(columns), Constraint::Fill(1)]).areas(main)
 }
 
@@ -2781,29 +2777,24 @@ fn panels(app: &App, main: Rect) -> Option<Windows> {
     if app.look != Look::Panels || main.y == 0 {
         return None;
     }
-    let [left, window] = panel_columns(app, main);
-    // [3] Linear is as tall as what it shows, [4] Keel taking up the
-    // difference, so [2] Trees' rows stay put as its cursor moves.
-    let linear = match app.shown_issue() {
-        None => 1,
-        Some(key) => {
-            let is_old =
-                app.tree_issues.issue(&key).is_some() && app.tree_issues.error(&key).is_some();
-            LINEAR_ROWS + u16::from(is_old)
-        }
-    };
-    let trees = main.height.saturating_sub(LINEAR_ROWS + 2) * 2 / 3;
-    let [trees, linear, keel] = Layout::vertical([
+    let [left, window] = panel_columns(main);
+    // [4] Info is as tall as its fields and [3] Linear takes the
+    // difference, at least room for an issue and a line on why it is old,
+    // so [2] Trees' rows stay put as its cursor moves.
+    let linear = LINEAR_ROWS + 1 + 2;
+    let trees = (main.height.saturating_sub(LINEAR_ROWS + 2) * 2 / 3)
+        .min(main.height.saturating_sub(linear + INFO_ROWS + 2));
+    let [trees, linear, info] = Layout::vertical([
         Constraint::Length(trees),
-        Constraint::Length(linear + 2),
         Constraint::Fill(1),
+        Constraint::Length(INFO_ROWS + 2),
     ])
     .areas(left);
     Some(Windows {
         top: trees,
         usage: None,
         window: Some(window),
-        panels: Some(PanelAreas { linear, keel }),
+        panels: Some(PanelAreas { linear, info }),
     })
 }
 
@@ -3261,7 +3252,7 @@ fn draw_ready(frame: &mut Frame, app: &App, area: Rect, keys: Option<Mode>) {
 /// chat itself, on the right, where it opens in place.
 fn draw_plan(frame: &mut Frame, app: &App, main: Rect, chat: Option<&Chat>) {
     let t = theme();
-    let [left, window] = panel_columns(app, main);
+    let [left, window] = panel_columns(main);
     let [chats, made, ready] = Layout::vertical([
         Constraint::Fill(4),
         Constraint::Fill(3),
@@ -3399,7 +3390,7 @@ fn draw_plan(frame: &mut Frame, app: &App, main: Rect, chat: Option<&Chat>) {
 /// a picker opens over it; the filters cover the whole screen.
 fn draw_issues(frame: &mut Frame, app: &App, main: Rect, footer: Rect, screen: &issues::Screen) {
     let p = palette();
-    let [left, window] = panel_columns(app, main);
+    let [left, window] = panel_columns(main);
     // [2] keeps two thirds of the column whatever [3] shows, so its rows
     // stay put as the cursor moves between projects.
     let [list, project] = Layout::vertical([Constraint::Fill(2), Constraint::Fill(1)]).areas(left);
@@ -3892,7 +3883,7 @@ fn window_areas(area: Rect) -> [Rect; 2] {
 pub fn window_chat_area(app: &App, screen: Rect) -> Option<Rect> {
     let main = screen_rows(app, screen).main;
     if app.is_plan {
-        return Some(plan_window(panel_columns(app, main)[1])[1]);
+        return Some(plan_window(panel_columns(main)[1])[1]);
     }
     let window = windows(app, main).window?;
     Some(window_areas(pane_areas(app, window).0)[1])
@@ -10028,15 +10019,15 @@ mod panels_tests {
         };
         // Down the left in order, the window on the right.
         let trees = row("[2] Trees");
-        let (linear, keel) = (row("[3] Linear"), row("[4] Keel"));
-        assert!(trees < linear && linear < keel);
+        let (linear, info) = (row("[3] Linear"), row("[4] Info"));
+        assert!(trees < linear && linear < info);
         // On a heading the window has no tree, and is still [1].
         assert!(shown[trees].contains("┌ [1] ─"), "{}", shown[trees]);
         assert!(shown[trees].find("[1]").unwrap() > shown[trees].find("[2]").unwrap());
         // [2] holds the table, its trees between it and [3].
         let branch = row("me/help-columns");
         assert!(trees < branch && branch < linear, "{}", shown.join("\n"));
-        assert!(shown[trees + 1].contains("BRANCH"));
+        assert!(shown[trees + 1].contains("AGENT"));
         assert!(shown.last().unwrap().starts_with(" PANEL 2 "));
     }
 
@@ -10081,7 +10072,7 @@ mod panels_tests {
         let mut app = panels();
         app.selected = 1;
         assert_eq!(green(&app), ["[2]"]);
-        app.panel = Panel::Keel;
+        app.panel = Panel::Info;
         assert_eq!(green(&app), ["[4]"]);
         // The window with the keys is green instead, and the bar shows its
         // keys; its height is what the main loop gives it each frame.
@@ -11193,7 +11184,7 @@ mod panels_tests {
         app.open_plan(vec![plan_chat("j1", "plan 1")]);
         let screen = Rect::new(0, 0, 160, 46);
         let chat = window_chat_area(&app, screen).unwrap();
-        let window = panel_columns(&app, screen_rows(&app, screen).main)[1];
+        let window = panel_columns(screen_rows(&app, screen).main)[1];
         assert_eq!(chat.y, window.y + 2, "under the border and the steps");
         assert_eq!(chat.bottom(), window.bottom() - 1);
         assert_eq!((chat.x, chat.right()), (window.x + 1, window.right() - 1));
@@ -11236,7 +11227,7 @@ mod panels_tests {
                 shown.join("\n")
             );
             let rows = panel_rows(&shown, "[3] Linear");
-            assert_eq!(rows.len(), 5, "{width}: {rows:?}");
+            assert!(rows.len() >= 5, "{width}: {rows:?}");
             for (row, shown) in rows.iter().zip([
                 "│ ANB-41 title ",
                 "│ status   In Progress ",
@@ -11275,15 +11266,14 @@ mod panels_tests {
         app.trees[1].branch = Some("me/none".into());
         let rows = panel_rows(&screen(&app, 160, 46), "[3] Linear").join("\n");
         assert!(rows.contains("│ issue    none · I picks one "), "{rows}");
-        // One row of it, which Keel's are the taller by, Trees' as they were.
+        // One row of it or five, every panel as tall as it was.
         let heights = |app: &App| {
             let shown = screen(app, 160, 46);
-            ["[2] Trees", "[3] Linear", "[4] Keel"].map(|title| panel_rows(&shown, title).len())
+            ["[2] Trees", "[3] Linear", "[4] Info"].map(|title| panel_rows(&shown, title).len())
         };
-        let [trees, linear, keel] = heights(&app);
+        let before = heights(&app);
         app.select_tree("4");
-        assert_eq!(linear, 1);
-        assert_eq!(heights(&app), [trees, 5, keel - 4]);
+        assert_eq!(heights(&app), before);
         app.selected = 0;
         let rows = panel_rows(&screen(&app, 160, 46), "[3] Linear").join("\n");
         assert!(rows.contains("pick a tree to see its issue"), "{rows}");
@@ -11492,143 +11482,6 @@ mod panels_tests {
     }
 
     #[test]
-    fn keel_shows_the_run_of_the_tree_under_the_cursor_round_its_current_step() {
-        let mut app = with_run();
-        let shown = screen(&app, 160, 40);
-        assert!(
-            shown.iter().any(|l| l.contains("[4] Keel · tree 4 ")),
-            "{}",
-            shown.join("\n")
-        );
-        let rows = |app: &App, height: u16| panel_rows(&screen(app, 160, height), "[4] Keel");
-        let all = rows(&app, 40);
-        assert!(
-            all[0].contains("│ playbook issue · step 5 of 11 "),
-            "{all:?}"
-        );
-        let at = all
-            .iter()
-            .position(|l| l.contains("▸ Step number 5"))
-            .unwrap();
-        assert!(all[at - 1].contains("✓ Step number 4"), "{all:?}");
-        assert!(all[at - 2].contains("- Step number 3"), "{all:?}");
-        assert!(all[at + 1].contains("○ Step number 6"), "{all:?}");
-        // On the smallest screen the current step is still there.
-        let few = rows(&app, 31).join("\n");
-        assert!(
-            few.contains("5 of 11") && few.contains("▸ Step number 5"),
-            "{few}"
-        );
-        // Its cursor scrolls it.
-        app.panel = Panel::Keel;
-        app.handle_key(ratatui::crossterm::event::KeyEvent::from(
-            ratatui::crossterm::event::KeyCode::Char('G'),
-        ));
-        assert!(rows(&app, 31).join("\n").contains("○ Step number 11"));
-        // What needs looking at.
-        let run = app.runs.values_mut().next().unwrap();
-        run.attention = 2;
-        run.state = "paused".into();
-        run.stale = true;
-        let state = rows(&app, 40)[1].clone();
-        let shown = "│ state    paused · 2 decisions flagged · stale ";
-        assert!(state.contains(shown), "{state}");
-        // Ended, how.
-        let run = app.runs.values_mut().next().unwrap();
-        run.state = "stopped".into();
-        let ended = rows(&app, 40);
-        assert!(
-            ended[0].contains("│ playbook issue · stopped at step 5 of 11 "),
-            "{ended:?}"
-        );
-        let rest = ended[1..].join("");
-        assert!(
-            !rest.contains("Step") && !rest.contains("flagged"),
-            "{ended:?}"
-        );
-        app.runs.values_mut().next().unwrap().state = "done".into();
-        let done = rows(&app, 40)[0].clone();
-        assert!(done.contains("│ playbook issue · done "), "{done}");
-    }
-
-    #[test]
-    fn keel_shows_what_the_agent_does_and_said_where_there_is_no_run() {
-        let mut app = with_run();
-        app.select_tree("2");
-        let rows = panel_rows(&screen(&app, 160, 46), "[4] Keel").join("\n");
-        assert!(rows.contains("│ run      none "), "{rows}");
-        assert!(rows.contains("│ agent    ✓ done "), "{rows}");
-        assert!(rows.contains("│ said     Done: opened PR #31"), "{rows}");
-        // What it said in wide characters is wrapped, not cut.
-        let report = app.reports.iter_mut().find(|r| r.job == "j2").unwrap();
-        report.text = format!("{}終", "長い".repeat(20));
-        let rows = panel_rows(&screen(&app, 120, 46), "[4] Keel").join("\n");
-        assert!(rows.contains('終'), "{rows}");
-        // An action under way on the tree leaves its agent what it is.
-        let path = app.trees[1].path.clone();
-        app.jobs
-            .insert(path, crate::app::JobState::Queued(crate::jobs::Kind::Fix));
-        let rows = panel_rows(&screen(&app, 160, 46), "[4] Keel").join("\n");
-        assert!(rows.contains("│ agent    ○ idle "), "{rows}");
-        // On a heading there is no tree, but on the main checkout's there is.
-        app.selected = 0;
-        let rows = panel_rows(&screen(&app, 160, 46), "[4] Keel").join("\n");
-        assert!(rows.contains("pick a tree to see its run"), "{rows}");
-        let mut main = crate::marks::tests::tree("/code/main", "main", "main", Vec::new());
-        main.is_main = true;
-        main.agents = vec![app.trees[2].agents[0].clone()];
-        app.trees.push(main);
-        app.selected = app
-            .rows()
-            .iter()
-            .position(
-                |r| matches!(r, ListRow::Heading { group: Group::Base(b), .. } if b == "main"),
-            )
-            .unwrap();
-        let rows = panel_rows(&screen(&app, 160, 46), "[4] Keel").join("\n");
-        assert!(rows.contains("working"), "{rows}");
-    }
-
-    #[test]
-    fn a_runs_flags_show_whole_on_the_narrowest_panel_whatever_its_playbook() {
-        let mut app = with_run();
-        let run = app.runs.values_mut().next().unwrap();
-        run.current = Some(10);
-        run.attention = 2;
-        run.stale = true;
-        run.state = "paused".into();
-        for (playbook, shown) in [
-            ("autonomous-run", "playbook autonomous-run · step 10 of 11"),
-            (
-                "a-playbook-named-at-length",
-                "playbook a-playbook-named-a… · step 10 of 11",
-            ),
-        ] {
-            app.runs.values_mut().next().unwrap().playbook = playbook.into();
-            let rows = panel_rows(&screen(&app, 120, 40), "[4] Keel");
-            assert!(rows[0].contains(shown), "{rows:?}");
-            let state = "state    paused · 2 decisions flagged · stale│";
-            assert!(rows[1].contains(state), "{rows:?}");
-        }
-    }
-
-    #[test]
-    fn a_run_with_no_steps_or_past_its_steps_draws() {
-        let mut app = with_run();
-        let run = app.runs.values_mut().next().unwrap();
-        run.steps.clear();
-        run.current = None;
-        let rows = panel_rows(&screen(&app, 120, 31), "[4] Keel").join("\n");
-        assert!(rows.contains("issue") && rows.contains("0 of 0"), "{rows}");
-        // Nor does one past its steps, as keel does not say, go past them.
-        let mut app = with_run();
-        app.runs.values_mut().next().unwrap().current = Some(15);
-        let rows = panel_rows(&screen(&app, 120, 31), "[4] Keel").join("\n");
-        assert!(rows.contains("11 of 11"), "{rows}");
-        assert!(rows.contains("Step number 11"), "{rows}");
-    }
-
-    #[test]
     fn the_free_row_says_how_many_and_that_it_leaves_some_out() {
         let free = |app: &mut App, n: usize| {
             for at in 0..n {
@@ -11693,10 +11546,7 @@ mod panels_tests {
         main.is_main = true;
         app.trees.push(main);
         let trees = panel_rows(&screen(&app, 120, 45), "[2] Trees").join("\n");
-        assert!(
-            trees.contains("checkout     main") && !trees.contains("· m"),
-            "{trees}"
-        );
+        assert!(trees.contains("main  0  · main checkout"), "{trees}");
         // A tree's branch and what waits on it.
         app.trees[0].branch = Some("me/a-branch-far-too-long-for-the-column-it-is-in".into());
         let trees = panel_rows(&screen(&app, 120, 45), "[2] Trees").join("\n");
@@ -12028,7 +11878,7 @@ mod panels_tests {
         assert!(!bar.contains("M merge"), "{bar}");
         app.is_window_focused = false;
         app.marked.clear();
-        app.panel = Panel::Keel;
+        app.panel = Panel::Info;
         let bar = screen(&app, 200, 46).pop().unwrap();
         assert!(bar.starts_with(" PANEL 4 "), "{bar}");
         assert!(
@@ -12038,16 +11888,13 @@ mod panels_tests {
     }
 
     #[test]
-    fn a_wide_screen_has_the_pr_in_a_column_and_the_agent_in_status() {
+    fn a_row_says_where_its_pr_stands_and_never_its_label() {
         let mut app = panels();
         app.ship_plugins = vec![crate::plugin::Plugin::Builtin("github")];
         let ship = app.trees[2].ship.clone().unwrap();
-        // Tree 4's plugin has nothing to say.
         for (tree, stage, label) in [
-            (0, Stage::Idle, "idle"),
             (1, Stage::Merged, "#57 merged"),
             (2, Stage::Approved, "#1234 approved"),
-            (3, Stage::CiFailed, "#1234 ✗ a label too long"),
         ] {
             app.trees[tree].ship = Some(Box::new(crate::ship::Ship {
                 stage,
@@ -12055,60 +11902,13 @@ mod panels_tests {
                 ..*ship.clone()
             }));
         }
-        let cells = |app: &App, width: u16, branch: &str| -> Vec<String> {
-            let rows = panel_rows(&screen(app, width, 46), "[2] Trees");
-            let row = rows.iter().find(|l| l.contains(branch));
-            let row = row.unwrap_or_else(|| panic!("{branch}: {rows:?}"));
-            let cells = row.trim_matches(['│', ' ']).split("  ");
-            let cells = cells.map(|c| c.trim().to_string());
-            cells.filter(|c| !c.is_empty()).collect()
-        };
-        for width in [165, 182, 240] {
-            let rows = panel_rows(&screen(&app, width, 46), "[2] Trees");
-            let at = |title: &str| rows[0].find(title).unwrap_or_else(|| panic!("{rows:?}"));
-            assert!(at("BRANCH") < at("PR ") && at("PR ") < at("PORTS"));
-            let all = rows.join("\n");
-            for label in ["#57 merged", "#1234 approved", "#1234 ✗ a lab…"] {
-                assert!(all.contains(label), "{width} {label}: {all}");
-            }
-            assert!(!all.contains("idle"), "{all}");
-            // The PR said there, STATUS is its agent's, merged or not.
-            let done = cells(&app, width, "me/help-").join(" ");
-            assert!(done.contains("✓ done"), "{width}: {done}");
-        }
-        let mut quiet = crate::marks::tests::tree("/pool/10/app", "10", "me/quiet", Vec::new());
-        quiet.leased_at = Some("2026-01-01T09:00:00-05:00".into());
-        quiet.ship = app.trees[1].ship.clone();
-        app.trees.push(quiet);
-        let merged = cells(&app, 182, "me/quiet").join(" ");
-        assert!(merged.contains("no agent"), "{merged}");
-        app.trees.pop();
-        // The panels have the room it takes, where there is one.
-        let left = |app: &App, width: u16| {
-            let shown = screen(app, width, 46);
-            let title = shown.iter().find(|l| l.contains("[2] ")).unwrap();
-            title.chars().position(|c| c == '┐').unwrap() + 1
-        };
-        assert_eq!([left(&app, 164), left(&app, 165)], [59, 66]);
-        app.is_plan = true;
-        assert_eq!(left(&app, 165), 66, "Plan's as wide");
-        app.is_plan = false;
-        // Below it, and with no PRs to show, as it was.
-        for width in [120, 164] {
+        for width in [120, 165, 240] {
             let rows = panel_rows(&screen(&app, width, 46), "[2] Trees");
             assert!(!rows[0].contains("PR "), "{width}: {rows:?}");
-            assert!(rows.join("\n").contains("✓ merged"), "{width}: {rows:?}");
+            let all = rows.join("\n");
+            assert!(!all.contains("#57") && !all.contains("#1234"), "{all}");
+            assert!(all.contains("✓ merged"), "{width}: {all}");
         }
-        app.ship_plugins.clear();
-        let shown = screen(&app, 182, 46);
-        assert!(!panel_rows(&shown, "[2] Trees")[0].contains("PR "));
-        assert_eq!(left(&app, 165), 59);
-        // Only what is yours to move on is in colour.
-        app.ship_plugins = vec![crate::plugin::Plugin::Builtin("github")];
-        app.trees[2].ship.as_mut().unwrap().stage = Stage::Review;
-        let color = |label: &str| color_of(&app, label);
-        assert_eq!(color("#57 merged"), theme().special);
-        assert_eq!(color("#1234 approved"), theme().muted);
     }
 
     /// The colour `label` is drawn in in the panels, on a wide screen.
@@ -12150,18 +11950,152 @@ mod panels_tests {
     }
 
     #[test]
-    fn keel_is_in_colour_only_for_the_step_under_way_and_its_state() {
+    fn info_is_in_colour_only_for_what_needs_looking_at() {
         let t = theme();
         let mut app = with_run();
         app.runs.values_mut().next().unwrap().attention = 2;
-        for amber in ["▸ Step number 5", "Step number 5", "2 decisions flagged"] {
-            assert_eq!(color_of(&app, amber), t.warning, "{amber}");
+        assert_eq!(color_of(&app, " · 2 decisions flagged"), t.warning);
+        assert_eq!(color_of(&app, "issue playbook"), t.text);
+        assert_eq!(color_of(&app, "run      "), t.muted);
+    }
+
+    /// A run's flags are what needs looking at, so on the narrowest panel a
+    /// long playbook name is cut for them, never they for it.
+    #[test]
+    fn a_runs_flags_show_whole_on_the_narrowest_panel_whatever_its_playbook() {
+        let mut app = with_run();
+        let run = app.runs.values_mut().next().unwrap();
+        run.playbook = "a-playbook-named-at-great-length".into();
+        run.state = "paused".into();
+        run.attention = 2;
+        let info = panel_rows(&screen(&app, 120, 31), "[4] Info");
+        let row = info.iter().find(|l| l.contains("│ run ")).unwrap();
+        assert!(
+            row.contains("run      a-p… · paused · 2 decisions flagged │"),
+            "{info:?}"
+        );
+    }
+
+    /// ANB-164's acceptance: a tree's PR, shared port and unpushed commits
+    /// are in [4] Info, and its row in [2] Trees carries none of them.
+    #[test]
+    fn info_has_the_trees_pr_shared_port_and_unpushed_commits_and_its_row_none() {
+        let mut app = panels();
+        let ship = app.trees[2].ship.clone().unwrap();
+        let tree = &mut app.trees[0];
+        tree.ship = Some(Box::new(crate::ship::Ship {
+            stage: Stage::Review,
+            label: "#81 review".into(),
+            ..*ship
+        }));
+        tree.processes = vec![crate::pool::Process {
+            pid: 1,
+            name: "vite".into(),
+            ports: vec![3000],
+        }];
+        tree.work = Some(Work {
+            unpushed: 2,
+            ..Work::default()
+        });
+        app.apply_shares(vec![crate::phone::Shared {
+            port: 3000,
+            is_public: false,
+            address: "https://box.tail.ts.net:3000".into(),
+        }]);
+        app.select_tree("4");
+        for width in [120, 182] {
+            let shown = screen(&app, width, 46);
+            let info = panel_rows(&shown, "[4] Info").join("\n");
+            for line in [
+                "│ PR       #81 review",
+                "│ ports    :3000 · shared to phone",
+                "│ git      nothing changed · 2 unpushed",
+            ] {
+                assert!(info.contains(line), "{width}: {line}\n{info}");
+            }
+            let rows = panel_rows(&shown, "[2] Trees").join("\n");
+            assert!(rows.contains("me/anb-41-inbox-rail"), "{width}:\n{rows}");
+            for gone in ["#81", "3000", "phone", "⇡2", "2 unpushed"] {
+                assert!(!rows.contains(gone), "{width}: {gone}\n{rows}");
+            }
         }
-        for muted in ["✓ Step number 4", "Step number 4", "Step number 3"] {
-            assert_eq!(color_of(&app, muted), t.muted, "{muted}");
+    }
+
+    /// [4] Info names what a tree has none of yet, rather than leave a gap,
+    /// and on the main checkout's heading is of the checkout itself.
+    #[test]
+    fn info_says_none_for_what_a_tree_lacks_and_is_of_the_checkout_on_its_heading() {
+        let mut app = panels();
+        app.trees[1].work = Some(Work::default());
+        app.select_tree("2");
+        // Every field, on the smallest screen too.
+        for (width, height) in [(120, 31), (160, 46)] {
+            let info = panel_rows(&screen(&app, width, height), "[4] Info").join("\n");
+            for line in [
+                "│ tree     2 · /pool/2/app",
+                "│ PR       none yet",
+                "│ ports    none",
+                "│ git      clean",
+                "│ run      none",
+            ] {
+                assert!(info.contains(line), "{width}x{height}: {line}\n{info}");
+            }
         }
-        for plain in ["Step number 6", "issue · step 5"] {
-            assert_eq!(color_of(&app, plain), t.text, "{plain}");
+        let mut main = crate::marks::tests::tree("/code/main", "main", "main", Vec::new());
+        main.is_main = true;
+        main.work = Some(Work::default());
+        app.trees.push(main);
+        app.behind = 4;
+        app.select_tree("main");
+        assert!(
+            app.main_under_cursor().is_some(),
+            "on the checkout's heading"
+        );
+        let info = panel_rows(&screen(&app, 160, 46), "[4] Info").join("\n");
+        for line in [
+            "│ tree     main checkout · /code/main",
+            "│ branch   main",
+            "│ PR       none ",
+            "│ git      4 behind",
+        ] {
+            assert!(info.contains(line), "{line}\n{info}");
+        }
+    }
+
+    /// [4] Info says what a tree's agent is doing and how full it is, a port
+    /// on the internet, a PR that could not be read, and how a run ended.
+    #[test]
+    fn info_has_the_agent_a_port_on_the_internet_an_unread_pr_and_an_ended_run() {
+        let mut app = with_run();
+        let run = app.runs.values_mut().next().unwrap();
+        run.state = "done".into();
+        let tree = &mut app.trees[0];
+        let agent = &mut tree.agents[0];
+        agent.status = Some(Status::Waiting);
+        agent.context = Some(Context {
+            used: 260_000,
+            window: 1_000_000,
+            parts: Vec::new(),
+        });
+        tree.processes = vec![crate::pool::Process {
+            pid: 1,
+            name: "vite".into(),
+            ports: vec![3000],
+        }];
+        app.apply_shares(vec![crate::phone::Shared {
+            port: 3000,
+            is_public: true,
+            address: "https://box.tail.ts.net:3000".into(),
+        }]);
+        app.ship_error = Some("gh: not logged in".into());
+        let info = panel_rows(&screen(&app, 160, 46), "[4] Info").join("\n");
+        for line in [
+            "│ PR       unknown",
+            "│ ports    :3000 · on the internet",
+            "│ agent    inbox-rail · asks you · 26% of context",
+            "│ run      issue playbook · done",
+        ] {
+            assert!(info.contains(line), "{line}\n{info}");
         }
     }
 
@@ -12180,7 +12114,7 @@ mod panels_tests {
     }
 
     #[test]
-    fn the_main_checkouts_heading_has_its_ports_and_git_under_theirs() {
+    fn the_main_checkouts_heading_has_its_git_under_its_column_in_the_table_alone() {
         let mut app = panels();
         let mut main = crate::marks::tests::tree("/code/main", "main", "main", Vec::new());
         main.is_main = true;
@@ -12214,12 +12148,14 @@ mod panels_tests {
             },
         );
         app.ship_plugins = vec![crate::plugin::Plugin::Builtin("github")];
-        for (width, layout) in [(182, Look::Panels), (120, Look::Panels), (220, Look::Table)] {
-            let (git, value) = under(&mut app, width, layout);
-            assert!(
-                git.is_some() && git == value,
-                "{width} {layout:?}: {git:?} {value:?}"
-            );
+        let (git, value) = under(&mut app, 220, Look::Table);
+        assert!(git.is_some() && git == value, "{git:?} {value:?}");
+        // The panels' rows have no git state, [4] Info having it.
+        for width in [120, 182] {
+            app.look = Look::Panels;
+            app.show_panels(true);
+            let rows = panel_rows(&screen(&app, width, 46), "[2] Trees").join("\n");
+            assert!(rows.contains("main  ") && !rows.contains("⇡3"), "{rows}");
         }
     }
 

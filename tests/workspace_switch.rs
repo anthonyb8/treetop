@@ -395,7 +395,7 @@ fn with_no_layout_set_treetop_opens_on_numbered_panels_and_number_keys_move_the_
         [
             "[2] Trees",
             "[3] Linear",
-            "[4] Keel",
+            "[4] Info",
             "[1] Tree 1 · here-work",
         ]
         .iter()
@@ -578,11 +578,11 @@ esac
     let _ = fs::remove_dir_all(&root);
 }
 
-/// ANB-111: the Keel panel shows the run of the tree under the cursor, and the
-/// next tree's as the cursor moves, with no Enter; a tree's keys there act on
-/// none, and Enter shows the run in the window.
+/// ANB-111, ANB-164: the Info panel shows the run of the tree under the
+/// cursor, and the next tree's as the cursor moves, with no Enter; a tree's
+/// keys there act on none, and Enter shows the tree's info in the window.
 #[test]
-fn the_keel_panel_follows_the_cursor_from_tree_to_tree() {
+fn the_info_panel_follows_the_cursor_from_tree_to_tree() {
     let Workspaces {
         root, mut screen, ..
     } = two_workspaces_with("keel", "", |root| {
@@ -602,24 +602,21 @@ fn the_keel_panel_follows_the_cursor_from_tree_to_tree() {
             "current": 5, "attention": 1, "stale": false }]);
         write_script(&root.join("bin/keel"), &format!("echo '{runs}'\n"));
     });
-    let keel = |text: &str| -> String {
-        let rows = text.lines().skip_while(|l| !l.contains("[4] Keel"));
+    let info = |text: &str| -> String {
+        let rows = text.lines().skip_while(|l| !l.contains("[4] Info"));
         rows.map(|l| l.chars().take(72).collect::<String>() + "\n")
             .collect()
     };
     screen.wait_for("tree 1's run", |text| {
-        let rows = keel(text);
+        let rows = info(text);
         text.contains("[1] Tree 1 · here-work")
-            && rows.contains("[4] Keel · tree 1 ")
-            && rows.contains("playbook issue · step 5 of 11")
-            && rows.contains("state    1 decision flagged")
-            && rows.contains("✓ Step number 4")
-            && rows.contains("▸ Step number 5")
+            && rows.contains("tree     1 · ")
+            && rows.contains("run      issue playbook · 1 decision flagged")
     });
     screen.press("j");
     screen.wait_for("tree 2, with none", |text| {
-        let rows = keel(text);
-        rows.contains("[4] Keel · tree 2 ") && rows.contains("run      none")
+        let rows = info(text);
+        rows.contains("tree     2 · ") && rows.contains("run      none")
     });
     screen.press("k");
     screen.press("4");
@@ -627,9 +624,8 @@ fn the_keel_panel_follows_the_cursor_from_tree_to_tree() {
     for key in ["r", "F", "x", "\r"] {
         screen.press(key);
     }
-    screen.wait_for("the run in the window", |text| {
-        text.contains("keel run · issue · ANB-41")
-            && text.lines().last().unwrap_or("").starts_with(" NORMAL ")
+    screen.wait_for("the info in the window", |text| {
+        text.contains("processes ") && text.lines().last().unwrap_or("").starts_with(" NORMAL ")
     });
     let shown = screen.text();
     assert!(!shown.contains("backburner"), "x put it there:\n{shown}");
@@ -664,7 +660,7 @@ fn w_lists_the_workspaces_and_enter_switches_to_the_one_picked() {
     screen.wait_for("it closed", |text| !text.contains(" Workspaces "));
     // From another panel, whose keys are not what the next workspace opens on.
     screen.press("4");
-    screen.wait_for("Keel with the keys", |text| text.contains("PANEL 4"));
+    screen.wait_for("Info with the keys", |text| text.contains("PANEL 4"));
     screen.press("w");
     screen.wait_for("both again", |text| text.contains(" Workspaces "));
     screen.press("/the");
@@ -1222,7 +1218,7 @@ fn a_message_on_the_bar_gives_way_to_the_keys_at_the_next_one() {
     screen.press("F");
     screen.wait_for("why not", bar_has("nothing has failed on tree 1's PR"));
     screen.press("4");
-    screen.wait_for("[4]'s keys", bar_has("j/k steps"));
+    screen.wait_for("[4]'s keys", bar_has("Enter info"));
     screen.press("\t");
     screen.wait_for("Plan", bar_has("new chat"));
     screen.press("D");

@@ -455,18 +455,18 @@ pub enum Panel {
     #[default]
     Trees,
     Linear,
-    Keel,
+    Info,
 }
 
 impl Panel {
-    pub const ALL: [Panel; 3] = [Panel::Trees, Panel::Linear, Panel::Keel];
+    pub const ALL: [Panel; 3] = [Panel::Trees, Panel::Linear, Panel::Info];
 
     /// Its number key and title.
     pub fn number(self) -> u8 {
         match self {
             Panel::Trees => 2,
             Panel::Linear => 3,
-            Panel::Keel => 4,
+            Panel::Info => 4,
         }
     }
 
@@ -474,7 +474,7 @@ impl Panel {
         match self {
             Panel::Trees => "Trees",
             Panel::Linear => "Linear",
-            Panel::Keel => "Keel",
+            Panel::Info => "Info",
         }
     }
 }
@@ -878,10 +878,6 @@ pub struct App {
     issue_view: Option<(Key, IssueView)>,
     /// The furthest the issue tab scrolls, as last drawn.
     pub issue_rows: std::cell::Cell<u16>,
-    /// In [4] Keel, the step under its cursor, and the tree whose run it is
-    /// of: another tree's starts on its current step, as does the same one's
-    /// once another panel has had the keys.
-    keel_at: Option<(PathBuf, usize)>,
     /// The Plan screen is shown, in the panels layout: Tab goes Trees,
     /// Plan, Issues. Never with `is_issues`.
     pub is_plan: bool,
@@ -1733,19 +1729,6 @@ impl App {
         Outcome::Continue
     }
 
-    /// The step under [4] Keel's cursor, counted from none: the run's current
-    /// one until it is moved, or its last where none is.
-    pub fn keel_step(&self, run: &crate::keel::Run) -> usize {
-        let last = run.steps.len().saturating_sub(1);
-        self.keel_at
-            .as_ref()
-            .filter(|(tree, _)| *tree == run.tree)
-            .map(|(_, at)| *at)
-            .or(run.current.and_then(|at| at.checked_sub(1)))
-            .unwrap_or(last)
-            .min(last)
-    }
-
     /// The issue `tree` works on: the one recorded on it, else the one its
     /// keel run's goal or its branch names.
     pub fn issue_on(&self, tree: &Tree) -> Option<Key> {
@@ -2046,13 +2029,13 @@ impl App {
         Some(Outcome::Continue)
     }
 
-    /// [4] Keel's keys in the panels layout: j, k, g and G move among the
-    /// steps of the run it shows, and Enter shows that run in the window; a
-    /// key that acts on a tree does nothing. None for a key it leaves to the
-    /// rest.
-    fn handle_keel_key(&mut self, key: KeyEvent) -> Option<Outcome> {
+    /// [4] Info's keys in the panels layout: Enter shows the tree's info in
+    /// the window, and the keys that would move a cursor do nothing, as it
+    /// has none; a key that acts on a tree does nothing. None for a key it
+    /// leaves to the rest.
+    fn handle_info_key(&mut self, key: KeyEvent) -> Option<Outcome> {
         if !self.shows_panels()
-            || self.panel != Panel::Keel
+            || self.panel != Panel::Info
             || self.is_window_focused
             || self.is_typing()
         {
@@ -2069,33 +2052,14 @@ impl App {
         if !is_plain(key) {
             return None;
         }
-        // One that has ended shows no steps to move among.
-        let run = self.window_tree().and_then(|tree| self.run_of(tree));
-        let (tree, at, last) = match run.filter(|run| run.holds_tree()) {
-            Some(run) => (
-                run.tree.clone(),
-                self.keel_step(run),
-                run.steps.len().saturating_sub(1),
-            ),
-            None => (PathBuf::new(), 0, 0),
-        };
-        let to = match key.code {
-            KeyCode::Char('j') | KeyCode::Down => (at + 1).min(last),
-            KeyCode::Char('k') | KeyCode::Up => at.saturating_sub(1),
-            KeyCode::Char('g') | KeyCode::Home => 0,
-            KeyCode::Char('G') | KeyCode::End => last,
+        match key.code {
             KeyCode::Enter | KeyCode::Char('l') => {
-                if self.window_tabs().contains(&WindowTab::Run) {
-                    self.tab = WindowTab::Run;
-                    self.focus_window();
-                } else {
-                    self.message = Some("no keel run holds this tree".into());
-                }
-                return Some(Outcome::Continue);
+                self.tab = WindowTab::Info;
+                self.focus_window();
             }
+            KeyCode::Char('j' | 'k' | 'g' | 'G') | KeyCode::Up | KeyCode::Down => {}
             _ => return None,
-        };
-        self.keel_at = Some((tree, to));
+        }
         Some(Outcome::Continue)
     }
 
@@ -5879,9 +5843,6 @@ impl App {
     /// moved it, so what a key acts on is what was picked. An item gone, its
     /// cursor stays in place.
     pub fn hold_cursors(&mut self) {
-        if self.panel != Panel::Keel {
-            self.keel_at = None;
-        }
         let made: Vec<String> = self.made().iter().map(|i| i.id.clone()).collect();
         hold(&mut self.made_at, &mut self.held.made, made);
         let ready: Vec<String> = self.ready_issues().iter().map(|i| i.id.clone()).collect();
@@ -5934,7 +5895,7 @@ impl App {
         if let Some(outcome) = self.handle_linear_key(key) {
             return outcome;
         }
-        if let Some(outcome) = self.handle_keel_key(key) {
+        if let Some(outcome) = self.handle_info_key(key) {
             return outcome;
         }
         if self.view.is_some() && self.has_keys_on(WindowTab::Diff) {
@@ -6447,9 +6408,9 @@ pub(crate) mod tests {
         assert!(app.is_window_focused, "0 is no key of the window's");
         // From the window in Normal a panel number takes them back.
         press(&mut app, KeyCode::Char('4'));
-        assert_eq!((app.panel, app.is_window_focused), (Panel::Keel, false));
+        assert_eq!((app.panel, app.is_window_focused), (Panel::Info, false));
         press(&mut app, KeyCode::Char('0'));
-        assert_eq!((app.panel, app.is_window_focused), (Panel::Keel, false));
+        assert_eq!((app.panel, app.is_window_focused), (Panel::Info, false));
         // Typing a filter keeps its digits.
         press(&mut app, KeyCode::Char('2'));
         press(&mut app, KeyCode::Char('/'));
@@ -6976,8 +6937,8 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_tree_key_on_linear_or_keel_acts_on_no_tree() {
-        for panel in [Panel::Linear, Panel::Keel] {
+    fn a_tree_key_on_linear_or_info_acts_on_no_tree() {
+        for panel in [Panel::Linear, Panel::Info] {
             for key in ['r', 'x', 'z', 'n', 'm', 't', 'D', 'P', 'F', 'M', 'S', ' '] {
                 let mut app = crate::marks::tests::in_panels();
                 app.reselect(Some(app.trees[0].path.clone()));
@@ -9466,60 +9427,21 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn keels_cursor_moves_among_the_steps_and_starts_again_on_another_trees_run() {
-        let mut app = crate::marks::tests::in_panels();
-        let (four, two) = (app.trees[0].path.clone(), app.trees[1].path.clone());
-        for (path, at) in [(&four, Some(5)), (&two, Some(2))] {
-            app.runs.insert(path.clone(), run_at(path, at));
-        }
-        app.reselect(Some(four.clone()));
-        let at = |app: &App| app.keel_step(&app.runs[&app.window_tree().unwrap().path]);
-        assert_eq!(at(&app), 4, "the current one");
-        press(&mut app, KeyCode::Char('4'));
-        let cursor = app.selected;
-        for (key, want) in [
-            ('j', 5),
-            ('k', 4),
-            ('k', 3),
-            ('G', 10),
-            ('j', 10),
-            ('g', 0),
-            ('k', 0),
-        ] {
-            press(&mut app, KeyCode::Char(key));
-            assert_eq!((at(&app), app.selected), (want, cursor), "{key}");
-        }
-        // Once another panel has had the keys, it is on the current one again.
-        for key in ['2', '3'] {
-            press(&mut app, KeyCode::Char(key));
-            assert_eq!(at(&app), 4, "{key}");
-        }
-        press(&mut app, KeyCode::Char('G'));
-        app.reselect(Some(two.clone()));
-        assert_eq!(at(&app), 1);
-        // All done, it is on the last.
-        app.runs.insert(two.clone(), run_at(&two, None));
-        assert_eq!(at(&app), 10);
-        // A run of no steps, and none at all.
-        app.runs.get_mut(&two).unwrap().steps.clear();
-        press(&mut app, KeyCode::Char('j'));
-        assert_eq!(at(&app), 0);
-        app.runs.clear();
-        press(&mut app, KeyCode::Char('j'));
-    }
-
-    #[test]
-    fn enter_on_keel_shows_the_run_in_the_window_and_says_so_where_none_holds_it() {
+    fn info_has_no_cursor_and_enter_shows_the_trees_info_in_the_window() {
         let mut app = crate::marks::tests::in_panels();
         let path = app.trees[0].path.clone();
         app.reselect(Some(path.clone()));
-        app.panel = Panel::Keel;
-        press(&mut app, KeyCode::Enter);
-        assert!(!app.is_window_focused);
-        assert!(app.message.as_deref().unwrap().contains("no keel run"));
         app.runs.insert(path.clone(), run_at(&path, Some(5)));
+        app.tab = WindowTab::Run;
+        app.panel = Panel::Info;
+        // The keys that move a cursor leave [2] Trees' where it is.
+        let cursor = app.selected;
+        for key in [KeyCode::Char('j'), KeyCode::Char('G'), KeyCode::Down] {
+            press(&mut app, key);
+            assert_eq!((app.selected, app.panel), (cursor, Panel::Info), "{key:?}");
+        }
         press(&mut app, KeyCode::Enter);
-        assert!(app.is_window_focused && app.shown_tab() == WindowTab::Run);
+        assert!(app.is_window_focused && app.shown_tab() == WindowTab::Info);
     }
 
     /// Tree 4 of the fixture on ANB-41, In Progress and read, with tree 2 on
