@@ -38,7 +38,8 @@ fn known() -> Vec<String> {
 
 /// The agent a process is, by its `comm` or the file name, less extension, of
 /// its first two arguments. The arguments cover agents run by an interpreter,
-/// whose `comm` is `node` or `python3` and whose script is argv[1].
+/// whose `comm` is `node` or `python3` and whose script is argv[1]. A viewer
+/// of another session, by the argument after the agent's own, is none.
 fn agent_name(comm: &str, args: &[String], known: &[String]) -> Option<String> {
     let stem = |arg: &String| {
         Path::new(arg)
@@ -46,10 +47,19 @@ fn agent_name(comm: &str, args: &[String], known: &[String]) -> Option<String> {
             .and_then(|s| s.to_str())
             .map(str::to_string)
     };
-    std::iter::once(Some(comm.to_string()))
+    let name = std::iter::once(Some(comm.to_string()))
         .chain(args.iter().take(2).map(stem))
         .flatten()
-        .find(|name| known.contains(name))
+        .find(|name| known.contains(name))?;
+    let own = args
+        .iter()
+        .take(2)
+        .position(|arg| stem(arg).as_ref() == Some(&name))
+        .unwrap_or(0);
+    // `claude attach <id>` views a background session from wherever it is
+    // run, and that session is found in the tree it works in.
+    let is_viewer = name == "claude" && args.get(own + 1).is_some_and(|sub| sub == "attach");
+    (!is_viewer).then_some(name)
 }
 
 fn cmdline(pid: u32) -> Vec<String> {
@@ -142,6 +152,27 @@ mod tests {
         assert_eq!(
             agent_name("zsh", &args(&["zsh", "-c", "codex"]), &known),
             None
+        );
+    }
+
+    #[test]
+    fn a_claude_attach_viewer_is_no_agent_however_it_runs() {
+        let known = args(&["claude"]);
+        assert_eq!(
+            agent_name("claude", &args(&["claude", "attach", "e362c744"]), &known),
+            None
+        );
+        assert_eq!(
+            agent_name(
+                "node",
+                &args(&["node", "/bin/claude", "attach", "x"]),
+                &known
+            ),
+            None
+        );
+        assert_eq!(
+            agent_name("claude", &args(&["claude", "--resume", "attach"]), &known).as_deref(),
+            Some("claude")
         );
     }
 
