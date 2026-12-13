@@ -1,7 +1,8 @@
-//! The pool as the phone draws it: the list's groups in the list's order,
-//! with the trees waiting on you lifted out above them, and each tree as a
-//! card carrying what its row shows. Built from the screen's own `App`, so
-//! the marks, order and grouping are the list's, not a second reading.
+//! The pool as the phone draws it: a group per base, as [2] has a board per
+//! base, then Parked, with the trees waiting on you lifted out above them,
+//! and each tree as a card carrying what its row shows. Built from the
+//! screen's own `App`, so the marks and order are the list's, not a second
+//! reading; the phone does not split a base by stage as [2] does.
 
 use crate::marks::Said;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -11,7 +12,6 @@ use serde_json::{Value, json};
 use crate::agents::Status;
 use crate::app::{App, Group};
 use crate::pool::Tree;
-use crate::sidecar::Shelf;
 
 /// The whole Pool screen.
 pub fn pool_json(app: &App, workspace: &str) -> Value {
@@ -19,10 +19,12 @@ pub fn pool_json(app: &App, workspace: &str) -> Value {
     let main = app.trees.iter().find(|t| t.is_main);
     let mut needs_you = Vec::new();
     let mut groups = Vec::new();
-    for base in app.bases_in_use() {
-        let group = Group::Base(base.clone());
+    let bases = bases(app);
+    for base in &bases {
         let mut cards = Vec::new();
-        for tree in members(app, &group) {
+        let in_base =
+            |t: &Tree| !t.is_main && !App::is_parked(t) && app.board_of(t).as_ref() == Some(base);
+        for tree in members(app, in_base) {
             if app.needs_you(tree) {
                 needs_you.push(card(app, tree, now));
             } else {
@@ -30,7 +32,7 @@ pub fn pool_json(app: &App, workspace: &str) -> Value {
             }
         }
         let checkout = main
-            .filter(|m| m.branch.as_deref() == Some(base.as_str()))
+            .filter(|m| m.branch.as_ref() == Some(base))
             .map(|m| json!({ "ports": m.ports(), "git": git(m) }));
         if cards.is_empty() && checkout.is_none() {
             continue;
@@ -41,12 +43,10 @@ pub fn pool_json(app: &App, workspace: &str) -> Value {
             "cards": cards,
         }));
     }
-    let shelf = |group: Group| -> Vec<Value> {
-        members(app, &group)
-            .into_iter()
-            .map(|t| card(app, t, now))
-            .collect()
-    };
+    let parked: Vec<Value> = members(app, |t| app.group_of(t) == Some(Group::Parked))
+        .into_iter()
+        .map(|t| card(app, t, now))
+        .collect();
     json!({
         "workspace": workspace,
         // The listing on show is the last one saved, not yet a live one.
@@ -54,11 +54,28 @@ pub fn pool_json(app: &App, workspace: &str) -> Value {
         "error": app.error,
         "needs_you": needs_you,
         "groups": groups,
-        "backburner": shelf(Group::Backburner),
-        "free": members(app, &Group::Free).len(),
-        "parked": shelf(Group::Parked),
-        "bases": app.bases_in_use(),
+        "free": app.trees.iter().filter(|t| !t.is_held()).count(),
+        "parked": parked,
+        "bases": bases,
     })
+}
+
+/// The bases the phone groups trees under: each one with a board in [2],
+/// and the main checkout's branch, whose group carries the checkout's ports
+/// and git state whether or not an agent works there.
+fn bases(app: &App) -> Vec<String> {
+    let mut bases = app.bases_in_use();
+    let branch = app
+        .trees
+        .iter()
+        .find(|t| t.is_main)
+        .and_then(|t| t.branch.clone());
+    if let Some(branch) = branch.filter(|b| !bases.contains(b)) {
+        bases.push(branch);
+        // The pool's first, as [2]'s boards are, then by name.
+        bases.sort_by_key(|b| (Some(b) != app.base.as_ref(), b.clone()));
+    }
+    bases
 }
 
 /// Seconds since the epoch, which `active_ago` counts back from.
@@ -68,18 +85,16 @@ pub fn now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-/// The trees of `group` in the list's order, folded or not.
-fn members<'a>(app: &'a App, group: &Group) -> Vec<&'a Tree> {
-    let mut trees: Vec<&Tree> = app
-        .trees
-        .iter()
-        .filter(|t| app.group_of(t).as_ref() == Some(group))
-        .collect();
+/// The trees `is_member` takes, in the order of a group in the list,
+/// folded or not.
+fn members(app: &App, is_member: impl Fn(&Tree) -> bool) -> Vec<&Tree> {
+    let mut trees: Vec<&Tree> = app.trees.iter().filter(|t| is_member(t)).collect();
     trees.sort_by_cached_key(|t| app.order_in_group(t));
     trees
 }
 
-/// One tree as a card: what its row in the list says.
+/// One tree as a card: what its row in the list says, its mark, task and
+/// second line as `row`.
 pub fn card(app: &App, tree: &Tree, now: u64) -> Value {
     let agents = App::agents_of(tree);
     let says = app.says(tree);
@@ -98,24 +113,24 @@ pub fn card(app: &App, tree: &Tree, now: u64) -> Value {
         (_, None) if tree.is_held() && app.is_agents_read => "no-agent",
         (_, None) => "none",
     };
-    let more = agents
-        .iter()
-        .skip(1)
-        .filter(|a| a.status != Some(Status::Cold))
-        .count();
-    let ticket = tree.sidecar.as_ref().and_then(|s| s.ticket.clone());
+    let ticket = app.issue_on(tree).map(|key| key.id);
+    let row = crate::marks::row(app, tree);
     json!({
         "tree": tree.name,
         "title": title(tree.branch.as_deref(), ticket.as_deref()),
         "branch": tree.branch,
         "ticket": ticket,
         "mark": mark,
-        "agent": agents.first().map(|a| a.name.clone()),
-        "more": more,
-        "says": says.map(|i| i.report.text.clone()).filter(|t| !t.is_empty()),
+        "row": {
+            "mark": row.mark,
+            "task": row.task,
+            "line": row.line,
+        },
+        "says": says
+            .map(|i| i.report.says(i.state).to_string())
+            .filter(|t| !t.is_empty()),
         "needs_you": app.needs_you(tree),
         "parked": App::is_parked(tree),
-        "backburner": App::shelf_of(tree) == Some(Shelf::Backburner),
         "git": git(tree),
         "ports": tree.ports(),
         "pr": tree.ship.as_ref().map(|s| json!({
@@ -152,22 +167,14 @@ fn git(tree: &Tree) -> Value {
     }
 }
 
-/// What a card is headed with: the ticket and the slug after it, read off
-/// the branch's last segment, as `END-123 fix-login` for
-/// `anthony/END-123-fix-login`; the segment alone when it carries no
-/// ticket; None for a tree on no branch.
+/// What a card is headed with: the issue the tree works on and the slug
+/// after it on the branch's last segment, as `END-123 fix-login` for
+/// `anthony/END-123-fix-login`; the segment alone when the tree works on no
+/// issue; None for a tree on no branch.
 fn title(branch: Option<&str>, ticket: Option<&str>) -> Option<String> {
     let segment = branch?.rsplit('/').next()?;
-    let found;
-    let ticket = match ticket {
-        Some(ticket) => ticket,
-        None => match leading_ticket(segment) {
-            Some(id) => {
-                found = id;
-                &found
-            }
-            None => return Some(segment.to_string()),
-        },
+    let Some(ticket) = ticket else {
+        return Some(segment.to_string());
     };
     let rest = segment
         .get(..ticket.len())
@@ -178,17 +185,6 @@ fn title(branch: Option<&str>, ticket: Option<&str>) -> Option<String> {
         Some(rest) => format!("{ticket} {rest}"),
         None => format!("{ticket} {segment}"),
     })
-}
-
-/// The ticket a branch segment starts with, as Linear names branches,
-/// `anb-14-treetop-mobile` giving `ANB-14`: letters, a dash, digits, then a
-/// dash or the end.
-fn leading_ticket(segment: &str) -> Option<String> {
-    let (team, rest) = segment.split_once('-')?;
-    let digits = rest.split('-').next()?;
-    let is_team = !team.is_empty() && team.chars().all(|c| c.is_ascii_alphabetic());
-    let is_number = !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit());
-    (is_team && is_number).then(|| format!("{}-{digits}", team.to_ascii_uppercase()))
 }
 
 #[cfg(test)]
@@ -220,7 +216,7 @@ pub(super) mod tests {
             (
                 Some("anthonyb8/anb-14-treetop-mobile"),
                 None,
-                Some("ANB-14 treetop-mobile"),
+                Some("anb-14-treetop-mobile"),
             ),
             (Some("v2-release"), None, Some("v2-release")),
             (None, Some("END-1"), None),
@@ -232,6 +228,25 @@ pub(super) mod tests {
                 "{branch:?} {ticket:?}"
             );
         }
+    }
+
+    /// ANB-163: the card names only the issue the tree works on, never one
+    /// its branch happens to name.
+    #[test]
+    fn a_card_is_headed_by_its_trees_issue_not_its_branchs() {
+        let mut app = pool();
+        let twelve = |app: &App| {
+            let tree = app.trees.iter().find(|t| t.name == "12").unwrap();
+            card(app, tree, 0)
+        };
+        assert_eq!(twelve(&app)["title"], "END-131-copy-tweak");
+        assert_eq!(twelve(&app)["ticket"], Value::Null);
+        app.runs = crate::keel::parse(
+            r#"[{"tree":"/pool/12","playbook":"issue","state":"active","issues":["END-131"],
+                 "goal":"Copy","steps":[{"title":"Audit it","state":"doing"}],"current":1}]"#,
+        );
+        assert_eq!(twelve(&app)["title"], "END-131 copy-tweak");
+        assert_eq!(twelve(&app)["ticket"], "END-131");
     }
 
     use std::collections::{BTreeSet, HashMap};
@@ -271,6 +286,7 @@ pub(super) mod tests {
             plugin: Some("claude".into()),
             active_at: Some(active_at),
             answered_at: None,
+            said: None,
             context: None,
             spend: None,
             label: None,
@@ -313,7 +329,8 @@ pub(super) mod tests {
             job: "job-login".into(),
             name: "login".into(),
             state: State::Blocked,
-            text: "Clerk or Supabase?".into(),
+            needs: Some("Clerk or Supabase?".into()),
+            text: "Reading the auth docs.".into(),
             dir: Some(PathBuf::from("/pool/17")),
             updated: UNIX_EPOCH + Duration::from_secs(200),
             steps: Vec::new(),
@@ -335,6 +352,10 @@ pub(super) mod tests {
         assert_eq!(trees(&json["needs_you"]), ["17"]);
         assert_eq!(json["needs_you"][0]["mark"], "waiting");
         assert_eq!(json["needs_you"][0]["says"], "Clerk or Supabase?");
+        assert_eq!(
+            json["needs_you"][0]["row"],
+            json!({"mark": "asks", "task": "login", "line": "asks: Clerk or Supabase?"})
+        );
         let cards = &json["groups"][0]["cards"];
         assert_eq!(trees(cards), ["14", "12", "9"]);
         let marks: Vec<&str> = cards
@@ -346,6 +367,51 @@ pub(super) mod tests {
         // Tree 12's agent sits idle after its turn: done, not just idle.
         assert_eq!(marks, ["busy", "done", "no-agent"]);
         assert_eq!(json["free"], 1);
+    }
+
+    /// ANB-168: a tree a treetop with a Backburner put there reaches the
+    /// phone as parked, under Parked, so it shows an Unpark.
+    #[test]
+    fn a_tree_on_the_old_backburner_is_a_parked_card_under_parked() {
+        let mut app = pool();
+        let record: crate::sidecar::Sidecar =
+            serde_json::from_str(r#"{"version":1,"leased_at":1,"backburner":true}"#).unwrap();
+        app.apply_sidecars(HashMap::from([(PathBuf::from("/pool/9"), record)]));
+        let json = pool_json(&app, "app");
+        let parked = json["parked"].as_array().unwrap();
+        assert_eq!(parked.len(), 1, "{json:#}");
+        assert_eq!(parked[0]["tree"], "9");
+        assert_eq!(parked[0]["parked"], true);
+        let in_groups = json["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|g| g["cards"].as_array().unwrap())
+            .any(|c| c["tree"] == "9");
+        assert!(!in_groups, "{json:#}");
+    }
+
+    #[test]
+    fn the_checkouts_branch_keeps_its_group_with_no_agent_and_no_trees_there() {
+        // ANB-165 gave [2] a board per base and the checkout a row only while
+        // an agent works there; the phone still shows it on its branch.
+        let mut app = pool();
+        app.base = Some("development".into());
+        let mut main = crate::pool::main_tree(std::path::Path::new("/repo"));
+        main.branch = Some("feature/spike".into());
+        let mut trees = app.trees.clone();
+        trees.insert(0, main);
+        app.set_trees(trees);
+        let json = pool_json(&app, "app");
+        let group = json["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|g| g["base"] == "feature/spike")
+            .unwrap_or_else(|| panic!("no group for the checkout's branch: {json:#}"));
+        assert_eq!(group["checkout"]["git"], "unknown");
+        assert!(group["checkout"]["ports"].is_array());
+        assert_eq!(json["bases"], json!(["development", "feature/spike"]));
     }
 
     /// The fields an interface in `web/src/api.ts` declares itself, by
@@ -383,6 +449,7 @@ pub(super) mod tests {
             plugin: None,
             active_at: Some(now() - 5),
             answered_at: None,
+            said: None,
             context: None,
             spend: None,
             label: None,
@@ -426,6 +493,7 @@ pub(super) mod tests {
         assert_eq!(run["holds"], true);
         assert_eq!(keys(&json), declared("Pool"));
         assert_eq!(keys(&json["needs_you"][0]), declared("Card"));
+        assert_eq!(keys(&json["needs_you"][0]["row"]), declared("Row"));
         assert_eq!(keys(&json["groups"][0]), declared("Group"));
         assert_eq!(keys(&json["groups"][0]["cards"][0]["git"]), declared("Git"));
     }

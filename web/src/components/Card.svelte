@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { Card, Mark as MarkKind } from "../api";
+  import type { Card } from "../api";
   import { link } from "../nav.svelte";
   import { ago } from "../time";
   import GitCounts from "./GitCounts.svelte";
@@ -9,20 +9,9 @@
 
   let { card, loud = false }: { card: Card; loud?: boolean } = $props();
 
-  // What a quiet card says under its title when its agent said nothing: the
-  // state its mark draws, not the agent's name over again.
-  const states: Record<MarkKind, string | null> = {
-    waiting: "waiting on you",
-    busy: "working",
-    idle: "idle",
-    cold: "cold",
-    done: "done",
-    failed: "its process died",
-    unknown: null,
-    "no-agent": "no agent",
-    none: null,
-  };
-  let line = $derived(card.says ?? states[card.mark] ?? card.agent ?? card.branch ?? "");
+  // A card is its tree's row in the terminal's list: a mark and the task in
+  // words, and a second line only while it needs you.
+  let row = $derived(card.row);
   let href = $derived(`/trees/${encodeURIComponent(card.tree)}`);
 </script>
 
@@ -30,45 +19,29 @@
   <div class="card loud">
     <a class="open" {href} onclick={link} aria-label="tree {card.tree}">
       <div class="top">
-        <Mark mark={card.mark} />
+        <Mark mark={row.mark} />
         <span class="tree loud-tree mono">{card.tree}</span>
-        <span class="title">{card.title ?? card.branch ?? "no branch"}</span>
+        <span class="title">{row.task}</span>
         {#if card.pr}<PrBadge pr={card.pr} />{/if}
+        {#if row.line}<p class="question {row.mark}">{row.line}</p>{/if}
       </div>
-      {#if card.says}<p class="question">{card.says}</p>{/if}
-      {#if card.run}
-        <p class="run">
-          {card.run.playbook}
-          {card.run.step}{#if card.run.state !== "active"}{" · "}{card.run.state}{/if}{#if card.run.attention}<span
-              class="attention">{" · "}{card.run.attention} need attention</span
-            >{/if}{#if card.run.stale}<span class="stale">{" · stale"}</span>{/if}
-        </p>
-      {/if}
     </a>
     <div class="meta">
       <GitCounts git={card.git} />
       {#each card.ports as port (port)}<PortButton {port} />{/each}
       {#if card.active_ago !== null}<span class="when">{ago(card.active_ago)}</span>{/if}
-      <span class="answer" aria-hidden="true">Answer ›</span>
+      <span class="answer" aria-hidden="true">{row.mark === "asks" ? "Answer" : "Open"} ›</span>
     </div>
   </div>
 {:else}
   <div class="card quiet">
     <a class="open" {href} onclick={link} aria-label="tree {card.tree}">
       <div class="top">
-        <Mark mark={card.mark} />
+        <Mark mark={row.mark} />
         <span class="tree mono">{card.tree}</span>
-        <span class="title">{card.title ?? card.branch ?? "no branch"}</span>
+        <span class="title">{row.task}</span>
+        {#if row.line}<p class="line {row.mark}">{row.line}</p>{/if}
       </div>
-      <p class="line">{line}{#if card.more} <span class="more">+{card.more}</span>{/if}</p>
-      {#if card.run}
-        <p class="run">
-          {card.run.playbook}
-          {card.run.step}{#if card.run.state !== "active"}{" · "}{card.run.state}{/if}{#if card.run.attention}<span
-              class="attention">{" · "}{card.run.attention} need attention</span
-            >{/if}{#if card.run.stale}<span class="stale">{" · stale"}</span>{/if}
-        </p>
-      {/if}
     </a>
     {#if card.active_ago !== null}<span class="when side">{ago(card.active_ago)}</span>{/if}
     <div class="meta side">
@@ -80,21 +53,6 @@
 {/if}
 
 <style>
-  .run {
-    margin: 0;
-    font-size: 13px;
-    color: var(--muted);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .run .attention {
-    color: var(--yellow);
-    font-weight: 600;
-  }
-  .run .stale {
-    color: var(--red);
-  }
   .card {
     position: relative;
     padding: 13px 14px;
@@ -152,11 +110,18 @@
   .loud .open {
     gap: 10px;
   }
+  /* The mark, the number and the task, with the second line under the
+     task, as the terminal's row has it. */
   .top {
-    display: flex;
+    display: grid;
+    grid-template-columns: auto auto minmax(0, 1fr) auto;
     align-items: center;
-    gap: 8px;
+    column-gap: 8px;
+    row-gap: 4px;
     min-width: 0;
+  }
+  .loud .top {
+    row-gap: 10px;
   }
   .tree {
     flex: none;
@@ -168,7 +133,6 @@
     color: var(--fg-strong);
   }
   .title {
-    flex: 1;
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -177,28 +141,35 @@
     font-weight: 500;
     color: var(--fg-strong);
   }
+  /* The whole question, so its choice is never cut off. */
   .question {
+    grid-column: 3 / -1;
     margin: 0;
     font-size: 15px;
     line-height: 1.45;
-    color: var(--fg-strong);
-    display: -webkit-box;
-    -webkit-line-clamp: 3;
-    line-clamp: 3;
-    -webkit-box-orient: vertical;
-    overflow: hidden;
+    overflow-wrap: anywhere;
   }
+  /* The second line, under the task, in the colour of its mark. */
   .line {
+    grid-column: 3 / -1;
     margin: 0;
-    padding-left: 24px;
     font-size: 13px;
-    color: var(--muted);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .more {
-    color: var(--fg);
+  .asks {
+    color: var(--yellow);
+  }
+  .failed {
+    color: var(--red);
+  }
+  .ready {
+    color: var(--green);
+  }
+  /* On a loud card's yellow, a question reads in the card's own colour. */
+  .question.asks {
+    color: var(--fg-strong);
   }
   /* A tree serving many ports wraps them rather than running off the card. */
   .meta {

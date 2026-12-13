@@ -78,7 +78,7 @@ test("a long timeline scrolls below the tree's facts rather than squeezing them"
   expect(box?.height ?? 0).toBeGreaterThan(150);
 });
 
-// A keel session's tree: its run on the card and the screen, its agent
+// A keel session's tree: its run on its screen, its agent
 // labelled, and the return sheet warning that the run is not finished.
 test("a tree with a keel run shows the run and warns before it is returned", async ({ page }) => {
   const run = {
@@ -99,9 +99,6 @@ test("a tree with a keel run shows the run and warns before it is returned", asy
       json: { ...tree17, card, agents: [{ ...tree17.agents[0]!, label: "keel" }] },
     }),
   );
-  await page.goto("/");
-  await expect(page.getByRole("link", { name: "tree 17" })).toContainText("bug-fix 2/6 · 2 need attention");
-  await page.screenshot({ path: "test-results/pool-run.png" });
   await page.goto("/trees/17");
 
   await expect(page.getByRole("region", { name: "Agent" })).toContainText("keel");

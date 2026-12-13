@@ -1,16 +1,17 @@
-//! What each tree's agents came to, for the marks on its row: waiting on
-//! you, finished, or dead, by the reports placed in it and its agents'
-//! running sessions, and its PR's stage where that is worth a mark.
+//! What each tree's row says of it: its mark, the task it works on, and a
+//! second line while it needs you, by what its agents came to, waiting on
+//! you, finished or dead, from the reports placed in it and its agents'
+//! running sessions, by its PR's stage and by its keel run.
 
-use std::collections::HashMap;
-use std::path::PathBuf;
+use serde::Serialize;
 
-use crate::agents::Status;
-use crate::app::App;
+use crate::agents::{Agent, Source, Status};
+use crate::app::{App, JobState};
 use crate::assistant;
+use crate::keel;
 use crate::pool::Tree;
 use crate::reports::{Report, State};
-use crate::ship::Stage;
+use crate::ship::{Ship, Stage};
 
 /// An agent's state as far as its tree's mark goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,54 +85,218 @@ fn judge(reports: &[&Report], tree: &Tree, live: &[Tree]) -> Option<Said> {
     latest.map(|_| Said::Other)
 }
 
-/// The PR stages worth telling you about: its checks failed, or it merged.
-fn pr_kind(stage: Stage) -> Option<Kind> {
-    match stage {
-        Stage::CiFailed | Stage::Failed => Some(Kind::Failed),
-        Stage::Merged => Some(Kind::Merged),
-        _ => None,
-    }
-}
-
-/// What a tree's mark says of it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Kind {
-    NeedsYou,
-    /// Its PR's checks failed.
+/// What a tree's row marks it as: it asks you, it failed, it is ready to
+/// merge or merged, its agent works or plans, or it sits idle. Which wins
+/// is [`state`]'s to say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mark {
+    Asks,
     Failed,
-    /// Its agent's process died.
-    Died,
-    Done,
-    /// Its PR merged.
-    Merged,
+    Ready,
+    Working,
+    Planning,
+    Idle,
 }
 
-/// What each held tree of the pool comes to, by path: its agents' word and
-/// its PR's stage, an ask over a failed PR over a dead agent over what is
-/// done.
-pub fn kinds(app: &App) -> HashMap<PathBuf, Kind> {
-    let mut kinds = HashMap::new();
-    for tree in app.trees.iter().filter(|t| t.is_held()) {
-        let said = match said(app, tree) {
-            Some(Said::NeedsYou) => Some(Kind::NeedsYou),
-            Some(Said::Died) => Some(Kind::Died),
-            Some(Said::Done) => Some(Kind::Done),
-            Some(Said::Other) | None => None,
-        };
-        let pr = tree.ship.as_ref().and_then(|s| pr_kind(s.stage));
-        if let Some(kind) = said.into_iter().chain(pr).min() {
-            kinds.insert(tree.path.clone(), kind);
+impl Mark {
+    pub fn glyph(self) -> &'static str {
+        match self {
+            Mark::Asks => "●",
+            Mark::Failed => "✗",
+            Mark::Ready => "✓",
+            Mark::Working => "◐",
+            Mark::Planning => "◌",
+            Mark::Idle => "○",
         }
     }
-    kinds
+
+    /// The mark in words. A tree ready to merge says so on its second line,
+    /// so a `✓` without one is merged.
+    pub fn word(self) -> &'static str {
+        match self {
+            Mark::Asks => "asks you",
+            Mark::Failed => "failed",
+            Mark::Ready => "merged",
+            Mark::Working => "working",
+            Mark::Planning => "planning",
+            Mark::Idle => "idle",
+        }
+    }
+}
+
+/// A tree's row in [2] Trees and on the phone: its mark, the task it works
+/// on in words, and a second line only while it needs you, saying exactly
+/// what for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Row {
+    pub mark: Mark,
+    pub task: String,
+    /// `asks: <its question>`, `failed: <what failed>` or `ready to merge ·
+    /// <why>`.
+    pub line: Option<String>,
+}
+
+/// `tree`'s row.
+pub fn row(app: &App, tree: &Tree) -> Row {
+    let (mark, line) = state(app, tree);
+    Row {
+        mark,
+        task: task(app, tree),
+        line,
+    }
+}
+
+/// `tree`'s mark and second line. An action treetop runs on it is the
+/// newest word on it; then an ask, by an agent or its PR; a failure, of its
+/// checks or of its agent's process; a merged PR; a busy lead agent working
+/// or, while its keel run is still understanding the task, planning; a PR
+/// approved; else idle, whether its agent finished its turn, stopped or
+/// there is none.
+fn state(app: &App, tree: &Tree) -> (Mark, Option<String>) {
+    match app.jobs.get(&tree.path) {
+        Some(JobState::Queued(_) | JobState::Running(_)) => return (Mark::Working, None),
+        Some(JobState::Failed(kind)) => {
+            return (Mark::Failed, Some(format!("failed: {}", kind.noun())));
+        }
+        Some(JobState::Done(..)) | None => {}
+    }
+    if app.is_handing_off(&tree.path) {
+        return (Mark::Working, None);
+    }
+    let said = said(app, tree);
+    if said == Some(Said::NeedsYou) {
+        return (Mark::Asks, Some(format!("asks: {}", question(app, tree))));
+    }
+    let ship = tree.ship.as_deref();
+    if let Some(ship) = ship {
+        match ship.stage {
+            Stage::Changes => return (Mark::Asks, Some("asks: changes requested".into())),
+            Stage::Gate => return (Mark::Asks, Some(format!("asks: gate · {}", ship.label))),
+            Stage::CiFailed | Stage::Failed => {
+                return (Mark::Failed, Some(format!("failed: {}", failing(ship))));
+            }
+            _ => {}
+        }
+    }
+    if said == Some(Said::Died) {
+        return (Mark::Failed, Some("failed: agent died".into()));
+    }
+    let stage = ship.map(|s| s.stage);
+    if stage == Some(Stage::Merged) {
+        return (Mark::Ready, None);
+    }
+    let lead = App::agents_of(tree).into_iter().next();
+    if lead.is_some_and(|a| a.status == Some(Status::Busy)) {
+        let is_planning = app
+            .run_of(tree)
+            .filter(|run| run.holds_tree())
+            .is_some_and(|run| run.stage == Some(keel::Stage::Understanding));
+        let mark = if is_planning {
+            Mark::Planning
+        } else {
+            Mark::Working
+        };
+        return (mark, None);
+    }
+    // The GitHub plugin calls a PR approved only once no check is failing
+    // or still running.
+    if stage == Some(Stage::Approved) {
+        return (
+            Mark::Ready,
+            Some("ready to merge · approved, checks green".into()),
+        );
+    }
+    (Mark::Idle, None)
+}
+
+/// What a tree that asks you asks, on one line: the question of the newest
+/// report read as blocked, else what an agent waiting at a prompt last
+/// said, else that it waits at one.
+fn question(app: &App, tree: &Tree) -> String {
+    let asked = placed(app, tree)
+        .into_iter()
+        .filter(|r| crate::app::report_state(r, &app.trees) == State::Blocked)
+        .max_by_key(|r| r.updated)
+        .and_then(|r| r.needs.as_deref());
+    let at_prompt = || {
+        App::agents_of(tree)
+            .into_iter()
+            .filter(|a| a.status == Some(Status::Waiting))
+            .find_map(|a| a.said.as_deref())
+    };
+    asked
+        .or_else(at_prompt)
+        .map(one_line)
+        .filter(|q| !q.is_empty())
+        .unwrap_or_else(|| "waiting at a prompt in its chat".into())
+}
+
+/// The checks that failed, as its ship plugin names them, else its label.
+fn failing(ship: &Ship) -> String {
+    if !ship.failing.is_empty() {
+        ship.failing.join(", ")
+    } else if !ship.label.is_empty() {
+        ship.label.clone()
+    } else {
+        "checks".into()
+    }
+}
+
+/// The task `tree` works on, in words: its first issue's title once read,
+/// else the task its keel run or its agent was started with, else its lead
+/// agent's name where it was given one, else its branch.
+pub fn task(app: &App, tree: &Tree) -> String {
+    let issue = app
+        .issue_on(tree)
+        .and_then(|key| app.tree_issues.issue(&key))
+        .map(|issue| issue.title.as_str());
+    let run = app.run_of(tree).map(|run| run.goal.as_str());
+    let started = tree.sidecar.as_deref().and_then(|s| s.task.as_deref());
+    let agents = App::agents_of(tree);
+    let named = agents
+        .first()
+        .filter(|a| !is_default_name(a))
+        .map(|a| a.name.as_str());
+    [issue, run, started, named]
+        .into_iter()
+        .flatten()
+        .map(one_line)
+        .find(|task| !task.is_empty())
+        .unwrap_or_else(|| match &tree.branch {
+            Some(branch) => short_branch(app, branch).to_string(),
+            None => "(detached)".into(),
+        })
+}
+
+/// An agent's name says nothing of its task where it is the one its source
+/// gives every agent: Claude Code's `claude` for a session never named, its
+/// plugin's name, or the program a process was seen running.
+fn is_default_name(agent: &Agent) -> bool {
+    agent.name == "claude"
+        || agent.plugin.as_deref() == Some(agent.name.as_str())
+        || agent.source == Source::Process
+}
+
+/// `text` on one line, its runs of whitespace one space.
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// `branch` without your own prefix, which every one of yours has, so a
+/// narrow row tells them apart.
+fn short_branch<'a>(app: &App, branch: &'a str) -> &'a str {
+    match branch.split_once('/') {
+        Some((user, rest)) if !app.user.is_empty() && user == app.user => rest,
+        _ => branch,
+    }
 }
 
 #[cfg(test)]
 pub mod tests {
     use super::*;
-    use crate::agents::{Agent, Source};
-    use crate::ship::Ship;
     use crate::sidecar::Sidecar;
+    use std::path::PathBuf;
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
     pub fn agent(name: &str, job: &str, status: Status) -> Agent {
@@ -146,6 +311,7 @@ pub mod tests {
             plugin: None,
             active_at: None,
             answered_at: None,
+            said: None,
             context: None,
             label: None,
             spend: None,
@@ -174,6 +340,7 @@ pub mod tests {
             job: job.into(),
             name: job.into(),
             state,
+            needs: (state == State::Blocked).then(|| text.into()),
             text: text.into(),
             dir: Some(PathBuf::from(dir)),
             updated: SystemTime::now() - Duration::from_secs(ago),
@@ -184,8 +351,6 @@ pub mod tests {
     /// A pool with one tree of each kind.
     pub fn app() -> App {
         let mut app = App::new(None);
-        // The table layout, which these trees were drawn in first.
-        app.look = crate::config::Look::Table;
         let mut asking = tree(
             "/pool/4/app",
             "4",
@@ -209,6 +374,7 @@ pub mod tests {
             url: None,
             head: None,
             detail: Vec::new(),
+            failing: Vec::new(),
             plugin: "github".into(),
         }));
         app.trees = vec![
@@ -246,15 +412,15 @@ pub mod tests {
             ),
             report("j9", "/pool/9/app", State::Failed, "", 1_900),
         ]);
+        // Under the cursor, the tree asking you, whose panels the tests read.
+        app.select_tree("4");
         app
     }
 
-    /// `app` in the panels layout, on screen, in `/code/main-app`.
+    /// `app` in `/code/main-app`.
     pub fn in_panels() -> App {
         let mut app = app();
         app.checkout = PathBuf::from("/code/main-app");
-        app.look = crate::config::Look::Panels;
-        app.show_panels(true);
         app
     }
 
@@ -271,10 +437,11 @@ pub mod tests {
     fn listed(app: &App, name: &str) -> (bool, bool) {
         let tree = app.trees.iter().find(|t| t.name == name).unwrap();
         let said = said(app, tree);
-        let pr = tree.ship.as_ref().and_then(|s| pr_kind(s.stage));
+        let pr = tree.ship.as_ref().map(|s| s.stage);
         (
-            matches!(said, Some(Said::NeedsYou | Said::Died)) || pr == Some(Kind::Failed),
-            said == Some(Said::Done) || pr == Some(Kind::Merged),
+            matches!(said, Some(Said::NeedsYou | Said::Died))
+                || matches!(pr, Some(Stage::CiFailed | Stage::Failed)),
+            said == Some(Said::Done) || pr == Some(Stage::Merged),
         )
     }
 
@@ -349,21 +516,6 @@ pub mod tests {
     }
 
     #[test]
-    fn the_table_does_not_mark_a_tree_done_while_its_lead_is_busy() {
-        let mut app = app();
-        let two = app.trees.iter_mut().find(|t| t.name == "2").unwrap();
-        let mut busy = agent("helper", "jx", Status::Busy);
-        busy.active_at = Some(secs_ago(5));
-        two.agents.push(busy);
-        let row = crate::ui::tests::screen_lines(&app, 200, 40)
-            .into_iter()
-            .find(|l| l.contains("me/help-columns"))
-            .unwrap();
-        assert!(!row.contains("✓ helper"), "{row}");
-        assert!(row.contains("helper"), "{row}");
-    }
-
-    #[test]
     fn an_ask_beside_a_newer_done_report_shows_as_needing_you_everywhere() {
         let mut app = app();
         let mut reports = app.reports.clone();
@@ -376,77 +528,57 @@ pub mod tests {
             app.needs_you(four),
             "the header count and the phone count it"
         );
-        let row = crate::ui::tests::screen_lines(&app, 200, 40)
-            .into_iter()
-            .find(|l| l.contains("me/anb-41-inbox-rail"))
-            .unwrap();
-        assert!(row.contains("● inbox-rail"), "{row}");
+        let lines = crate::ui::tests::screen_lines(&app, 200, 40);
+        let at = lines
+            .iter()
+            .position(|l| l.starts_with('│') && l.contains("● inbox-rail"))
+            .unwrap_or_else(|| panic!("{}", lines.join("\n")));
+        assert!(
+            lines[at + 1].contains("asks: Where should the inbox sit?"),
+            "{}",
+            lines[at + 1]
+        );
     }
 
-    #[test]
-    fn the_table_marks_a_tree_as_its_lists_have_it() {
-        let row = |status: Status, tree: &str, branch: &str| {
-            let mut app = app();
-            let t = app.trees.iter_mut().find(|t| t.name == tree).unwrap();
-            t.agents.push(agent("helper", "jx", status));
-            crate::ui::tests::screen_lines(&app, 200, 40)
-                .into_iter()
-                .find(|l| l.contains(branch))
-                .unwrap()
-        };
-        let asking = row(Status::Waiting, "2", "me/help-columns");
-        assert!(asking.contains("● helper"), "{asking}");
-        let over_death = row(Status::Waiting, "9", "me/port-menu");
-        assert!(over_death.contains("● helper"), "{over_death}");
-    }
-
-    #[test]
-    fn the_main_checkouts_heading_marks_what_its_cold_agent_left() {
-        let heading = |state: State| {
-            let mut app = app();
-            let mut main = tree(
-                "/repo/app",
-                "main",
-                "trunk",
-                vec![agent("on-main", "jm", Status::Cold)],
-            );
-            main.is_main = true;
-            main.status = "checkout".into();
-            app.trees.insert(0, main);
-            let mut reports = app.reports.clone();
-            reports.push(report("jm", "/repo/app", state, "Which?", 60));
-            app.apply_reports(reports);
-            crate::ui::tests::screen_lines(&app, 200, 40)
-                .into_iter()
-                .find(|l| l.contains("main checkout"))
-                .unwrap()
-        };
-        let died = heading(State::Failed);
-        assert!(died.contains("✗ on-main"), "{died}");
-        let asking = heading(State::Blocked);
-        assert!(asking.contains("● on-main"), "{asking}");
-    }
-
-    #[test]
-    fn the_main_checkouts_heading_shows_no_cold_agent_with_nothing_to_say() {
+    /// The fixture's pool on `main`, its checkout there holding one stopped
+    /// agent whose last report is `state`; the screen's lines.
+    fn with_cold_agent_in_the_checkout(state: State) -> Vec<String> {
         let mut app = app();
+        app.base = Some("main".into());
         let mut main = tree(
             "/repo/app",
             "main",
-            "trunk",
+            "main",
             vec![agent("on-main", "jm", Status::Cold)],
         );
         main.is_main = true;
         main.status = "checkout".into();
         app.trees.insert(0, main);
         let mut reports = app.reports.clone();
-        reports.push(report("jm", "/repo/app", State::Working, "Building", 60));
+        reports.push(report("jm", "/repo/app", state, "Which?", 60));
         app.apply_reports(reports);
-        let heading = crate::ui::tests::screen_lines(&app, 200, 40)
-            .into_iter()
-            .find(|l| l.contains("main checkout"))
-            .unwrap();
-        assert!(!heading.contains("on-main"), "{heading}");
+        crate::ui::tests::screen_lines(&app, 200, 40)
+    }
+
+    #[test]
+    fn the_main_checkout_is_a_row_only_while_its_cold_agent_needs_you() {
+        for (state, said) in [
+            (State::Failed, Some(("✗ main", "failed: agent died"))),
+            (State::Blocked, Some(("● main", "asks: Which?"))),
+            (State::Working, None),
+            (State::Done, None),
+        ] {
+            let lines = with_cold_agent_in_the_checkout(state);
+            let row = lines.iter().position(|l| l.starts_with("│  main "));
+            match said {
+                Some((mark, why)) => {
+                    let at = row.unwrap_or_else(|| panic!("{state:?}: {}", lines.join("\n")));
+                    assert!(lines[at].contains(mark), "{state:?}: {}", lines[at]);
+                    assert!(lines[at + 1].contains(why), "{state:?}: {}", lines[at + 1]);
+                }
+                None => assert!(row.is_none(), "{state:?}: {}", lines.join("\n")),
+            }
+        }
     }
 
     #[test]
@@ -512,5 +644,129 @@ pub mod tests {
         let four = app.trees.iter_mut().find(|t| t.name == "4").unwrap();
         four.agents.push(agent("tidy", "j4b", Status::Idle));
         assert_eq!(listed(&app, "4"), (true, false));
+    }
+
+    /// ANB-170's acceptance: an agent that asks says its question on a
+    /// second line, and a working agent's row is one line.
+    #[test]
+    fn an_asking_agent_says_its_question_under_its_task_and_a_working_one_is_one_line() {
+        let mut app = app();
+        app.reports.clear();
+        let mut asking = agent("cookie-ttl", "j4", Status::Waiting);
+        asking.said = Some("Extend the cookie TTL,\nor refresh on a 401?".into());
+        app.trees[0].agents = vec![asking];
+        app.trees[2].ship = None;
+        let lines = crate::ui::tests::screen_lines(&app, 200, 40);
+        let at = |text: &str| {
+            lines
+                .iter()
+                .position(|l| l.contains(text))
+                .unwrap_or_else(|| panic!("{text}:\n{}", lines.join("\n")))
+        };
+        let asks = at("● cookie-ttl");
+        assert!(
+            lines[asks + 1].contains("asks: Extend the cookie TTL, or refresh on a 401?"),
+            "{}",
+            lines[asks + 1]
+        );
+        // Under the working tree's row is the next tree's, or nothing.
+        let under = &lines[at("◐ fix-login") + 1];
+        let under = under.split('│').nth(1).unwrap_or("").trim();
+        assert!(
+            under.is_empty() || under.starts_with(|c: char| c.is_ascii_digit()),
+            "{}",
+            lines.join("\n")
+        );
+    }
+
+    #[test]
+    fn a_busy_agent_plans_while_its_run_is_understanding_the_task() {
+        let mut app = app();
+        let seven = |app: &App| row(app, &app.trees[2]).mark;
+        app.trees[2].ship = None;
+        assert_eq!(seven(&app), Mark::Working);
+        let run = |stage: &str| {
+            keel::parse(&format!(
+                r#"[{{"tree":"/pool/7/app","playbook":"issue","state":"active","goal":"g",
+                     "stage":"{stage}","steps":[{{"title":"Audit it","state":"doing"}}],"current":1}}]"#
+            ))
+        };
+        app.runs = run("understanding");
+        assert_eq!(seven(&app), Mark::Planning);
+        app.runs = run("building");
+        assert_eq!(seven(&app), Mark::Working);
+        app.runs = run("understanding");
+        app.trees[2].agents[0].status = Some(Status::Idle);
+        assert_eq!(seven(&app), Mark::Idle, "planning only while it works");
+    }
+
+    #[test]
+    fn a_row_names_its_task_by_issue_then_run_then_start_then_agent_then_branch() {
+        let mut app = app();
+        app.user = "me".into();
+        let task_of_seven = |app: &App| task(app, &app.trees[2]);
+        app.trees[2].agents[0].name = "claude".into();
+        assert_eq!(
+            task_of_seven(&app),
+            "fix-login",
+            "its branch, without your prefix"
+        );
+        app.trees[2].agents[0].name = "login-loop".into();
+        assert_eq!(task_of_seven(&app), "login-loop", "a name it was given");
+        app.trees[2].sidecar = Some(Box::new(Sidecar {
+            task: Some("Fix the login\nredirect loop".into()),
+            ..Sidecar::leased_now()
+        }));
+        assert_eq!(task_of_seven(&app), "Fix the login redirect loop");
+        app.runs = keel::parse(
+            r#"[{"tree":"/pool/7/app","playbook":"issue","state":"active","goal":"Stop the loop",
+                 "issues":["ANB-41"],"steps":[{"title":"Audit it","state":"doing"}],"current":1}]"#,
+        );
+        assert_eq!(
+            task_of_seven(&app),
+            "Stop the loop",
+            "its issue not read yet"
+        );
+        app.tree_issues = crate::tree_issues::tests::one_read();
+        assert_eq!(task_of_seven(&app), "ANB-41 title");
+    }
+
+    /// An action treetop runs on a tree is the newest word on it: at work
+    /// while it is queued or runs, failed with the action's name once it
+    /// fails, and done, what the tree said before.
+    #[test]
+    fn an_action_on_a_tree_marks_its_row_over_what_its_agent_said() {
+        use crate::jobs::Kind as Job;
+        let mut app = app();
+        let four = |app: &App| row(app, &app.trees[0]);
+        let path = app.trees[0].path.clone();
+        for (job, mark, line) in [
+            (JobState::Queued(Job::Return), Mark::Working, None),
+            (JobState::Running(Job::Return), Mark::Working, None),
+            (
+                JobState::Failed(Job::Start),
+                Mark::Failed,
+                Some("failed: agent start"),
+            ),
+            (
+                JobState::Done(Job::Send, std::time::Instant::now()),
+                Mark::Asks,
+                Some("asks: Where should the inbox sit?"),
+            ),
+        ] {
+            app.jobs.insert(path.clone(), job);
+            let four = four(&app);
+            assert_eq!((four.mark, four.line.as_deref()), (mark, line), "{job:?}");
+        }
+    }
+
+    #[test]
+    fn a_failed_pr_names_its_failing_checks() {
+        let mut app = app();
+        let ship = app.trees[2].ship.as_mut().unwrap();
+        ship.failing = vec!["test (ubuntu)".into(), "lint".into()];
+        let seven = row(&app, &app.trees[2]);
+        assert_eq!(seven.mark, Mark::Failed);
+        assert_eq!(seven.line.as_deref(), Some("failed: test (ubuntu), lint"));
     }
 }

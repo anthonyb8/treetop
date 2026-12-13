@@ -2,8 +2,8 @@
 //! tree is cut from and the checkout you work in are never weeks behind. It
 //! only ever fast-forwards, and only a checkout on a branch with an upstream,
 //! with no tracked changes, no commits of its own and no agent busy in it.
-//! Anything else is left as it is and reported as behind, for the GIT column
-//! to show as `⇣N`.
+//! Anything else is left as it is and reported as behind, with why, for the
+//! status line to say.
 
 use std::path::Path;
 use std::process::Command;
@@ -17,15 +17,37 @@ pub enum Standing {
     Current,
     /// Fast-forwarded by this many commits.
     Forwarded(usize),
-    /// This many commits behind, and left there: it has changes or commits
-    /// of its own, or an agent is busy in it.
-    Behind(usize),
+    /// This many commits behind, and left there for the reason it carries.
+    Behind(usize, Reason),
+}
+
+/// Why a checkout behind its upstream is not fast-forwarded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reason {
+    /// Tracked changes, or an untracked file the fast-forward would
+    /// overwrite.
+    Changes,
+    /// Commits of its own that its upstream does not have.
+    Commits,
+    /// An agent mid-turn in it, which a moving tree would confuse.
+    Busy,
+}
+
+impl Reason {
+    /// The reason in words, after "not fast-forwarded: ".
+    pub fn words(self) -> &'static str {
+        match self {
+            Reason::Changes => "it has changes",
+            Reason::Commits => "it has commits of its own",
+            Reason::Busy => "an agent is busy in it",
+        }
+    }
 }
 
 impl Standing {
     pub fn behind(self) -> usize {
         match self {
-            Standing::Behind(n) => n,
+            Standing::Behind(n, _) => n,
             Standing::Current | Standing::Forwarded(_) => 0,
         }
     }
@@ -63,14 +85,20 @@ pub fn catch_up(checkout: &Path, is_busy: bool) -> Standing {
         pool::git(checkout, &["status", "--porcelain", "--untracked-files=no"])
             .is_some_and(|status| status.trim().is_empty())
     };
-    if ahead > 0 || is_busy || !is_clean() {
-        return Standing::Behind(behind);
+    if ahead > 0 {
+        return Standing::Behind(behind, Reason::Commits);
+    }
+    if !is_clean() {
+        return Standing::Behind(behind, Reason::Changes);
+    }
+    if is_busy {
+        return Standing::Behind(behind, Reason::Busy);
     }
     // git itself refuses a fast-forward that would overwrite an untracked
     // file, which leaves the checkout as it was.
     match pool::git(checkout, &["merge", "--ff-only", "--quiet", "@{upstream}"]) {
         Some(_) => Standing::Forwarded(behind),
-        None => Standing::Behind(behind),
+        None => Standing::Behind(behind, Reason::Changes),
     }
 }
 
@@ -140,14 +168,14 @@ mod tests {
         assert!(fetch(&main));
         assert_eq!(
             catch_up(&main, true),
-            Standing::Behind(2),
+            Standing::Behind(2, Reason::Busy),
             "an agent is busy"
         );
 
         fs::write(main.join("a"), "mine").unwrap();
         assert_eq!(
             catch_up(&main, false),
-            Standing::Behind(2),
+            Standing::Behind(2, Reason::Changes),
             "a tracked change"
         );
         assert_eq!(fs::read_to_string(main.join("a")).unwrap(), "mine");
@@ -155,9 +183,24 @@ mod tests {
         run(&main, &["commit", "--quiet", "-am", "mine"]);
         assert_eq!(
             catch_up(&main, false),
-            Standing::Behind(2),
+            Standing::Behind(2, Reason::Commits),
             "a commit of its own"
         );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn an_untracked_file_a_fast_forward_would_overwrite_is_said_as_changes() {
+        let (root, main) = repos("untracked", 0);
+        let other = root.join("other");
+        fs::write(other.join("b"), "theirs").unwrap();
+        run(&other, &["add", "b"]);
+        run(&other, &["commit", "--quiet", "-m", "b"]);
+        run(&other, &["push", "--quiet", "origin", "HEAD:main"]);
+        assert!(fetch(&main));
+        fs::write(main.join("b"), "mine").unwrap();
+        assert_eq!(catch_up(&main, false), Standing::Behind(1, Reason::Changes));
+        assert_eq!(fs::read_to_string(main.join("b")).unwrap(), "mine");
         let _ = fs::remove_dir_all(root);
     }
 }

@@ -171,7 +171,7 @@ impl Prompt {
         }
     }
 
-    /// A new agent in `tree`, which is leased for it if it is free.
+    /// A new agent in `tree`, held or the main checkout, on its branch.
     pub fn start(tree: Tree, user: String) -> Self {
         Prompt {
             user,
@@ -217,7 +217,7 @@ impl Prompt {
     }
 
     /// It starts a new agent in a tree, as `N` and `n` do, so it goes in
-    /// the window under the table rather than a popup.
+    /// the window rather than a popup.
     pub fn starts_agent(&self) -> bool {
         matches!(self.purpose, Purpose::Start { .. }) || self.target() == Some(Target::NewTree)
     }
@@ -226,14 +226,10 @@ impl Prompt {
         matches!(self.purpose, Purpose::Handoff { .. })
     }
 
-    /// The target gets a branch named for it: a new agent's tree does, and
-    /// a free tree leased for one; the assistant's main checkout and a tree
-    /// someone holds keep their own.
+    /// The target gets a branch named for it: a new agent's tree does; the
+    /// main checkout and a tree someone holds keep their own.
     pub fn names_branch(&self) -> bool {
-        match &self.purpose {
-            Purpose::Start { tree } => !tree.is_held() && !tree.is_main,
-            _ => self.target() == Some(Target::NewTree),
-        }
+        self.target() == Some(Target::NewTree)
     }
 
     /// The branch the agent will start on, as the box shows it: the edited
@@ -660,22 +656,6 @@ mod tests {
         assert!(!prompt.names_base());
         prompt.edit(KeyEvent::from(KeyCode::Down));
         assert!(!prompt.is_editing_base);
-    }
-
-    #[test]
-    fn a_free_tree_gets_a_branch_and_a_held_one_keeps_its_own() {
-        let free = crate::pool::stand_in(std::path::PathBuf::from("/p/5/app"));
-        assert!(!free.is_held());
-        let mut prompt = Prompt::start(free.clone(), "anthony".into());
-        type_in(&mut prompt, "Fix login");
-        assert_eq!(prompt.branch_name().as_deref(), Some("anthony/fix-login"));
-        let held = Tree {
-            status: "leased".into(),
-            ..free
-        };
-        let mut prompt = Prompt::start(held, "anthony".into());
-        type_in(&mut prompt, "Fix login");
-        assert_eq!(prompt.branch_name(), None);
     }
 
     fn press(prompt: &mut Prompt, code: KeyCode, times: usize) {

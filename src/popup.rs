@@ -1,5 +1,5 @@
 //! Where a popup sits: the chat, the diff and the compose box float over the
-//! tree table, with a margin of it left showing round the edge, so treetop
+//! board, with a margin of it left showing round the edge, so treetop
 //! stays on screen and a chat never passes for a terminal of its own. The
 //! chat and the diff say what they show in a bar on the first row inside the
 //! border, and the chat's terminal is sized from the rows under it, less

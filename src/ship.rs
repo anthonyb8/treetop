@@ -79,6 +79,9 @@ pub struct Ship {
     /// Lines for the detail pane.
     #[serde(default)]
     pub detail: Vec<String>,
+    /// The names of the checks that failed, which a failed tree's row says.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failing: Vec<String>,
     /// The plugin that said it, filled in by treetop.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub plugin: String,
@@ -412,6 +415,7 @@ mod tests {
             url: None,
             head: None,
             detail: Vec::new(),
+            failing: Vec::new(),
             plugin: plugin.into(),
         }
     }

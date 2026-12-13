@@ -41,7 +41,7 @@ pub fn tree_json(app: &App, tree: &Tree, now: u64) -> Value {
             .collect();
         json!({
             "state": state(item.state),
-            "says": item.report.text,
+            "says": item.report.says(item.state),
             "steps": steps,
         })
     });
@@ -146,6 +146,46 @@ mod tests {
     }
 
     #[test]
+    fn the_phone_says_the_question_only_while_its_agent_still_asks() {
+        let mut app = pool();
+        let mut reports = app.reports.clone();
+        reports[0].needs = Some("Clerk or Supabase?".into());
+        reports[0].text = "Reading the auth docs.".into();
+        app.apply_reports(reports);
+        let seen = |app: &App| {
+            let tree = app.trees.iter().find(|t| t.name == "17").unwrap();
+            let json = tree_json(app, tree, 1000);
+            [
+                json["card"]["mark"].clone(),
+                json["card"]["says"].clone(),
+                json["report"]["state"].clone(),
+                json["report"]["says"].clone(),
+            ]
+        };
+        assert_eq!(
+            seen(&app),
+            [
+                "waiting",
+                "Clerk or Supabase?",
+                "blocked",
+                "Clerk or Supabase?"
+            ]
+        );
+        // A prompt typed to it after its report answered it.
+        let tree = app.trees.iter_mut().find(|t| t.name == "17").unwrap();
+        tree.agents[0].answered_at = Some(201);
+        assert_eq!(
+            seen(&app),
+            [
+                "busy",
+                "Reading the auth docs.",
+                "working",
+                "Reading the auth docs."
+            ]
+        );
+    }
+
+    #[test]
     fn a_tree_has_exactly_the_fields_the_app_reads() {
         let mut app = pool();
         let tree = app.trees.iter_mut().find(|t| t.name == "17").unwrap();
@@ -161,6 +201,7 @@ mod tests {
             url: Some("https://example.com/41".into()),
             head: None,
             detail: vec!["test failed".into()],
+            failing: Vec::new(),
             plugin: "github".into(),
         }));
         let mut reports = app.reports.clone();

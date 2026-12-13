@@ -39,7 +39,6 @@ use crate::phone;
 use crate::pool as treehouse;
 use crate::refresh::{Refresher, Update};
 use crate::ship;
-use crate::sidecar::Shelf;
 use crate::workspaces;
 
 mod assets {
@@ -222,7 +221,7 @@ impl Pool {
                 app.apply_ship(answer);
             }
             Update::Usage(usage) => app.usage = usage,
-            Update::Runs(runs) => app.runs = runs.unwrap_or_default(),
+            Update::Runs(runs) => app.apply_runs(runs.unwrap_or_default()),
             Update::Base(standing) => app.apply_base(standing),
             Update::Release(tag) => app.apply_release(tag),
             Update::CatchUpHookFailed(why) => app.message = Some(why),
@@ -790,11 +789,7 @@ fn tree_route(pool: &Pool, method: &Method, rest: &str, asked: &Asked) -> Reply 
         }
         (Method::Post, "park") => {
             drop(app);
-            actions::shelve(pool, &name, Shelf::Parked, asked.body)
-        }
-        (Method::Post, "backburner") => {
-            drop(app);
-            actions::shelve(pool, &name, Shelf::Backburner, asked.body)
+            actions::park(pool, &name, asked.body)
         }
         (Method::Post, "resume") => {
             drop(app);

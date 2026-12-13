@@ -40,20 +40,29 @@ export interface Pr {
   url: string | null;
 }
 
+/** A tree's mark on its row in the list, as `src/marks.rs` gives it. */
+export type RowMark = "asks" | "failed" | "ready" | "working" | "planning" | "idle";
+
+/** A tree's row in the list: its mark, its task in words, and a second line
+ *  only while it needs you. */
+export interface Row {
+  mark: RowMark;
+  task: string;
+  /** "asks: …", "failed: …" or "ready to merge · …"; null when nothing waits on you. */
+  line: string | null;
+}
+
 export interface Card {
   tree: string;
   title: string | null;
   branch: string | null;
   ticket: string | null;
   mark: Mark;
-  agent: string | null;
-  more: number;
+  row: Row;
   says: string | null;
   needs_you: boolean;
   /** Set aside under Parked. */
   parked: boolean;
-  /** Worked on, but not now: under Backburner. */
-  backburner: boolean;
   /** "unknown" where git could not read a held tree; null for a free one. */
   git: Git | "unknown" | null;
   ports: number[];
@@ -93,8 +102,6 @@ export interface Pool {
   error: string | null;
   needs_you: Card[];
   groups: Group[];
-  /** Held trees worked on, but not now, between the groups and the free trees. */
-  backburner: Card[];
   free: number;
   parked: Card[];
   /** The bases trees are cut from, the pool's own first. */
@@ -423,11 +430,6 @@ export function giveBack(workspace: string | null, tree: string): Promise<void> 
 /** Sets the tree aside under Parked, or brings it back. */
 export function park(workspace: string | null, tree: string, parked: boolean): Promise<void> {
   return post<void>(`/api/trees/${encodeURIComponent(tree)}/park${workspaceQuery(workspace)}`, { parked });
-}
-
-/** Puts the tree on the Backburner, or brings it back. */
-export function backburner(workspace: string | null, tree: string, backburner: boolean): Promise<void> {
-  return post<void>(`/api/trees/${encodeURIComponent(tree)}/backburner${workspaceQuery(workspace)}`, { backburner });
 }
 
 /** Shares a port a tree serves with the phone, and says where to reach it. */

@@ -185,6 +185,7 @@ mod tests {
             plugin: None,
             active_at: None,
             answered_at: None,
+            said: None,
             context: None,
             spend: None,
             label: None,
@@ -206,6 +207,7 @@ mod tests {
             url: None,
             head: None,
             detail: Vec::new(),
+            failing: Vec::new(),
             plugin: "github".into(),
         }));
     }

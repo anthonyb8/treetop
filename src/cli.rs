@@ -237,11 +237,12 @@ fn minutes_since(at: SystemTime, now: SystemTime) -> u64 {
 }
 
 fn report_json(report: &Report, trees: &[Tree], now: SystemTime) -> Value {
+    let state = report_state(report, trees);
     json!({
         "job": report.job,
         "name": report.name,
-        "state": report_state(report, trees).label(),
-        "says": report.text,
+        "state": state.label(),
+        "says": report.says(state),
         "minutes_ago": minutes_since(report.updated, now),
     })
 }
@@ -267,6 +268,7 @@ pub fn status_json(trees: &[Tree], reports: &[Report], ready: &[String], now: Sy
                 json!({
                     "name": a.name,
                     "state": a.status.map(|s| s.label()),
+                    "says": a.said,
                     "job": a.job,
                     "has_chat": a.attach.is_some(),
                 })
@@ -678,6 +680,7 @@ mod tests {
             plugin: None,
             active_at: None,
             answered_at: None,
+            said: None,
             context: None,
             spend: None,
             label: None,
@@ -689,6 +692,7 @@ mod tests {
             job: job.into(),
             name: name.into(),
             state,
+            needs: (state == State::Blocked).then(|| format!("{name} says")),
             text: format!("{name} says"),
             dir: Some(PathBuf::from(dir)),
             updated: SystemTime::UNIX_EPOCH,
@@ -729,6 +733,25 @@ mod tests {
         assert_eq!(status["trees"][1]["agents"], json!([]));
         assert_eq!(status["trees"][1]["reports"], json!([]));
         assert_eq!(status["reports_outside_the_pool"][0]["name"], "old-task");
+    }
+
+    #[test]
+    fn status_says_the_question_while_it_asks_and_its_own_last_message_once_answered() {
+        let (mut trees, mut reports) = pool();
+        reports[0].needs = Some("Postgres or SQLite?".into());
+        trees[0].agents[0].said = Some("Running the migrations.".into());
+        let four = |trees: &[Tree]| {
+            status_json(trees, &reports, &[], SystemTime::UNIX_EPOCH)["trees"][0].clone()
+        };
+        let asking = four(&trees);
+        assert_eq!(asking["reports"][0]["state"], "needs you");
+        assert_eq!(asking["reports"][0]["says"], "Postgres or SQLite?");
+        assert_eq!(asking["agents"][0]["says"], "Running the migrations.");
+        // A prompt typed to it after its report answered it.
+        trees[0].agents[0].answered_at = Some(10);
+        let answered = four(&trees);
+        assert_eq!(answered["reports"][0]["state"], "working");
+        assert_eq!(answered["reports"][0]["says"], "fix-login says");
     }
 
     #[test]

@@ -793,33 +793,6 @@ impl Chats {
         Ok(())
     }
 
-    /// The chat running `command`, on screen or behind it.
-    pub fn running(&self, command: &[String]) -> Option<&Chat> {
-        self.open
-            .iter()
-            .chain(&self.background)
-            .find(|c| c.command == command)
-    }
-
-    /// Starts the chat running `command` behind the screen, where none runs
-    /// yet, so the second window of a double shows it live.
-    pub fn run_behind(
-        &mut self,
-        command: &[String],
-        (rows, cols): (u16, u16),
-        (agent, tree): (String, String),
-        hints: Option<Screen>,
-    ) -> Result<()> {
-        if self.running(command).is_some() {
-            return Ok(());
-        }
-        let mut chat = Chat::open(command, rows, cols, agent, tree)?;
-        chat.hints = hints;
-        self.background.push(chat);
-        self.trim();
-        Ok(())
-    }
-
     /// Leaves the open chat running behind treetop, ending the oldest left
     /// one beyond KEPT.
     pub fn hide(&mut self) {
@@ -1003,7 +976,7 @@ const WHEEL_LINES: usize = 3;
 /// The bytes a terminal sends for a mouse event, when the chat's `mode`
 /// asks for that kind of event, in its `encoding`. Rows are shifted by
 /// the corner of `area`, where the chat is drawn; events outside it, on the
-/// popup's frame or the table round it, are dropped.
+/// popup's frame or the board round it, are dropped.
 /// A chat that has not asked for the mouse gets the wheel as arrow keys,
 /// which scroll most programs, the way terminals do on an alternate screen.
 fn encode_mouse(
@@ -1439,8 +1412,9 @@ mod tests {
         let (here, there) = (Path::new("/repo/here"), Path::new("/repo/there"));
         let mut chats = Chats::default();
         chats
-            .run_behind(&agent, (24, 80), ("claude".into(), "1".into()), None)
+            .show(&agent, (24, 80), "claude".into(), "1".into(), None)
             .unwrap();
+        chats.hide();
         let show = |chats: &mut Chats| {
             chats
                 .show(&shell, (24, 80), SHELL.into(), "1".into(), None)
@@ -1451,14 +1425,18 @@ mod tests {
 
         chats.switch(here, there);
         assert!(chats.open().is_none());
+        let runs = |chats: &Chats, command: &[String]| {
+            chats
+                .open
+                .iter()
+                .chain(&chats.background)
+                .any(|c| c.command == command)
+        };
         assert!(
-            chats.running(&shell).is_none(),
+            !runs(&chats, &shell),
             "another workspace's tree 1 is not this one's"
         );
-        assert!(
-            chats.running(&agent).is_none(),
-            "an agent's chat client ends"
-        );
+        assert!(!runs(&chats, &agent), "an agent's chat client ends");
 
         chats.switch(there, here);
         show(&mut chats);
@@ -1776,18 +1754,15 @@ mod tests {
         let shift_f = |n| Event::Key(key(KeyCode::F(n), KeyModifiers::SHIFT));
         let shipped = Keymap::default();
         assert_eq!(
-            as_high_f(shift_f(1), &shipped),
-            f(13),
-            "F13 as xterm sends it"
-        );
-        assert_eq!(
             as_high_f(shift_f(7), &shipped),
-            f(19),
-            "F19 as GNOME sends it"
+            shift_f(7),
+            "treetop puts nothing on F19"
         );
+        let caps = keymap_ok("to_window = [\"ctrl+q\", \"f19\"]");
+        assert_eq!(as_high_f(shift_f(7), &caps), f(19), "F19 as GNOME sends it");
         let esc = Event::Key(key(KeyCode::Esc, KeyModifiers::NONE));
-        for kept in [f(13), f(1), f(7), esc] {
-            assert_eq!(as_high_f(kept.clone(), &shipped), kept);
+        for kept in [f(19), f(1), f(7), esc] {
+            assert_eq!(as_high_f(kept.clone(), &caps), kept);
         }
         let rebound = keymap_ok("to_window = \"f18\"");
         assert_eq!(
@@ -1800,11 +1775,11 @@ mod tests {
             shift_f(1),
             "F13 is on nothing"
         );
-        let own = keymap_ok("zoom = \"shift+f1\"");
+        let own = keymap_ok("to_window = [\"ctrl+q\", \"f13\"]\npalette = \"shift+f1\"");
         assert_eq!(
             as_high_f(shift_f(1), &own),
             shift_f(1),
-            "Shift+F1 is zoom's"
+            "Shift+F1 is the palette's"
         );
     }
 }

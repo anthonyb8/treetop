@@ -27,12 +27,10 @@ export function card(tree: string, fields: Partial<Card> = {}): Card {
     branch: `me/END-${tree}-work`,
     ticket: `END-${tree}`,
     mark: "busy",
-    agent: "claude",
-    more: 0,
+    row: { mark: "working", task: `END-${tree} work`, line: null },
     says: null,
     needs_you: false,
     parked: false,
-    backburner: false,
     git: { unpushed: 0, staged: 0, unstaged: 0, untracked: 0 },
     ports: [],
     pr: null,
@@ -42,7 +40,7 @@ export function card(tree: string, fields: Partial<Card> = {}): Card {
   };
 }
 
-/** A pool with a tree waiting on you, two working, one on the backburner, one parked, three free. */
+/** A pool with a tree waiting on you, two working, one parked, three free. */
 export const pool: Pool = {
   workspace: "app",
   is_stale: false,
@@ -51,6 +49,11 @@ export const pool: Pool = {
     card("17", {
       title: "END-123 fix-login",
       mark: "waiting",
+      row: {
+        mark: "asks",
+        task: "Fix the login redirect loop",
+        line: "asks: Which auth provider should the login use, Clerk or Supabase?",
+      },
       needs_you: true,
       says: "Which auth provider should the login use, Clerk or Supabase?",
       git: { unpushed: 2, staged: 0, unstaged: 3, untracked: 0 },
@@ -64,15 +67,32 @@ export const pool: Pool = {
       base: "main",
       checkout: { ports: [7777], git: { unpushed: 0, staged: 0, unstaged: 0, untracked: 0 } },
       cards: [
-        card("14", { title: "END-140 rate-limits", says: "running the test suite", ports: [8000] }),
-        card("12", { title: "END-131 copy-tweak", mark: "idle", pr: { label: "merged", stage: "merged", url: null } }),
+        card("14", {
+          title: "END-140 rate-limits",
+          row: { mark: "working", task: "Rate limit the public API", line: null },
+          says: "running the test suite",
+          ports: [8000],
+        }),
+        card("12", {
+          title: "END-131 copy-tweak",
+          mark: "idle",
+          row: { mark: "ready", task: "Tighten the pricing copy", line: null },
+          pr: { label: "merged", stage: "merged", url: null },
+        }),
       ],
     },
   ],
-  backburner: [card("9", { title: "END-147 exports", mark: "idle", backburner: true, active_ago: 7200 })],
   free: 3,
   bases: ["main", "feature/billing"],
-  parked: [card("6", { title: "END-152 invoices", mark: "cold", parked: true, active_ago: 172800 })],
+  parked: [
+    card("6", {
+      title: "END-152 invoices",
+      mark: "cold",
+      row: { mark: "idle", task: "Send invoices as PDFs", line: null },
+      parked: true,
+      active_ago: 172800,
+    }),
+  ],
 };
 
 /** Tree 17 as its screen sees it: blocked on a question, its PR failing. */
