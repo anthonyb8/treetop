@@ -179,7 +179,8 @@ enum Run {
     Action(Action),
     Open(String),
     Issues,
-    Plan,
+    /// A new planning chat for the open workspace.
+    NewPlan,
     /// The compose box for an agent in the main checkout.
     Checkout,
 }
@@ -213,11 +214,15 @@ const TREE_COMMANDS: [(&str, Action); 20] = [
 /// to start one from until it has an agent.
 const CHECKOUT_COMMAND: &str = "New agent in the checkout";
 
+/// The command that starts a planning chat, which no key does.
+const NEW_PLAN_COMMAND: &str = "New planning chat";
+
 /// The commands on the pool, each with the action that does it, or the
 /// fixed key that does.
-const POOL_COMMANDS: [(&str, Hint); 14] = [
+const POOL_COMMANDS: [(&str, Hint); 15] = [
     ("New agent in a fresh tree", Hint::Bound(Action::NewTree)),
     (CHECKOUT_COMMAND, Hint::Fixed("")),
+    (NEW_PLAN_COMMAND, Hint::Fixed("")),
     ("Ask the assistant", Hint::Bound(Action::Ask)),
     ("Open the assistant's chat", Hint::Bound(Action::Assistant)),
     ("Issues", Hint::Fixed("Tab")),
@@ -236,14 +241,14 @@ const POOL_COMMANDS: [(&str, Hint); 14] = [
 ];
 
 /// The same in the panels, where some of those keys do something else: no
-/// double and no zoom, and Tab to Plan.
+/// double and no zoom.
 const PANELS_COMMANDS: [(&str, Hint); 13] = [
     ("New agent in a fresh tree", Hint::Bound(Action::NewTree)),
     (CHECKOUT_COMMAND, Hint::Fixed("")),
+    (NEW_PLAN_COMMAND, Hint::Fixed("")),
     ("Ask the assistant", Hint::Bound(Action::Ask)),
     ("Open the assistant's chat", Hint::Bound(Action::Assistant)),
-    ("Planning chats", Hint::Fixed("Tab")),
-    ("Issues", Hint::Fixed("")),
+    ("Issues", Hint::Fixed("Tab")),
     ("Switch workspace", Hint::Bound(Action::Workspaces)),
     ("Scratch chats", Hint::Bound(Action::Scratches)),
     ("Filter the trees", Hint::Bound(Action::Filter)),
@@ -333,13 +338,16 @@ pub struct Phone {
 pub enum Group {
     /// The trees cut from this base, listed on its board under no heading.
     Base(String),
+    /// The open workspace's planning chats, in no tree, on the pool's base
+    /// board.
+    Planning,
     /// The trees worked on, but not now.
     Backburner,
     /// The trees set aside, not worked on at all.
     Parked,
 }
 
-/// A row of the list: a group's heading, or a tree.
+/// A row of the list: a group's heading, a tree, or a planning chat.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ListRow<'a> {
     Heading {
@@ -351,6 +359,7 @@ pub enum ListRow<'a> {
         is_folded: bool,
     },
     Tree(&'a Tree),
+    Chat(&'a Scratch),
 }
 
 /// The scratch chats `C` lists, under a first line that starts a new one.
@@ -554,8 +563,6 @@ pub enum Outcome {
     },
     /// Write each tree's record, as `Record` does for one.
     Records(Vec<(PathBuf, Sidecar)>),
-    /// Show the Plan screen, its planning chats read again.
-    Plan,
     /// Start a planning chat for the open workspace.
     NewPlan,
     /// Press this key in the window's chat, its dialog's choice.
@@ -585,9 +592,6 @@ pub enum Outcome {
     /// saved.
     Editor,
 }
-
-/// A read of what a planning chat made, or why it could not be.
-pub type MadeRead = Result<Vec<crate::planned::Planned>, String>;
 
 /// How long a project [3] on the Issues screen shows is kept before it is
 /// read again.
@@ -632,16 +636,6 @@ pub struct ShownProject<'a> {
     pub is_read: bool,
     /// Why the last read failed, the project being as read before.
     pub error: Option<&'a str>,
-}
-
-/// Where a planning chat stands, for the Plan screen.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PlanState {
-    Asks,
-    Talking,
-    /// Idle, with issues made from it.
-    Made,
-    Idle,
 }
 
 /// The status list, over the issue it is of, whatever the cursor does.
@@ -874,7 +868,6 @@ pub struct App {
     /// main reads it off the chat's screen each pass.
     pub dialog: Option<Vec<String>>,
     /// What each panel's cursor was on.
-    held: HeldCursors,
     /// The window's chat shows a draft in its input box, as last drawn.
     pub is_draft_shown: bool,
     /// The issues the trees work on, for [3] Linear and the issue tab.
@@ -887,34 +880,11 @@ pub struct App {
     issue_view: Option<(Key, IssueView)>,
     /// The furthest the issue tab scrolls, as last drawn.
     pub issue_rows: std::cell::Cell<u16>,
-    /// The Plan screen is shown, in the panels layout: Tab goes Trees,
-    /// Plan, Issues. Never with `is_issues`.
-    pub is_plan: bool,
-    /// The open workspace's planning chats, as the Plan screen last read
-    /// them, and the one under its cursor.
+    /// The open workspace's planning chats, newest first, which the pool's
+    /// base board lists under Planning.
     pub plan_chats: Vec<crate::scratch::Scratch>,
-    /// What `D` and `S` asked planning chats for, by name, and not yet
-    /// delivered.
-    plan_asks: Vec<(String, crate::scratch::PlanAsk)>,
-    pub plan_at: usize,
-    /// What each planning chat made, by its job, as Linear last said, and
-    /// the issue source that said it, for picking up; or why it could not.
-    pub plan_made: HashMap<String, Vec<crate::planned::Planned>>,
-    pub plan_source: Option<String>,
-    pub plan_error: Option<String>,
-    /// Why a planning chat's issues could not be read, by its job.
-    pub plan_unread: HashMap<String, String>,
-    /// The Plan screen's panel with the keys, 2 to 4, and the issue under
-    /// [3]'s and [4]'s cursors.
-    pub plan_focus: u8,
-    pub made_at: usize,
-    pub ready_at: usize,
-    /// The planning chat to put the cursor on once Plan opens, by job.
-    pub plan_wanted: Option<String>,
     /// The issues being picked up, whose trees are not leased yet.
     pub picking: HashSet<String>,
-    /// The jobs of every planning chat, in any workspace.
-    pub planning: HashSet<String>,
     /// The command palette, while Ctrl+P has it open.
     pub palette: Option<Palette>,
     /// In a double, the side of the window the cursor drives, the one that
@@ -928,8 +898,8 @@ pub struct App {
     /// The cursor was put on its tree, so it stays on it as the list is
     /// first sorted by what its reads find.
     pub is_cursor_held: bool,
-    /// The issue `p` on Plan picked up, whose tree the cursor goes to once
-    /// it is listed, and the tree the cursor was on.
+    /// The issue `p` in [3] on Issues picked up, whose tree the cursor goes
+    /// to once it is listed, and the tree the cursor was on.
     pub picked: Option<(String, Option<PathBuf>)>,
     /// The project [3] on the Issues screen follows, and each it has
     /// shown, as last read; the trees' issues stay in `tree_issues`.
@@ -1035,36 +1005,6 @@ impl issues::Host for App {
 /// Shift, so Shift is no modifier here.
 fn is_plain(key: KeyEvent) -> bool {
     (key.modifiers - KeyModifiers::SHIFT).is_empty()
-}
-
-/// Where a panel's cursor was, and on what.
-#[derive(Debug, Clone, Default)]
-struct Held {
-    at: usize,
-    on: Option<String>,
-}
-
-/// Every panel's cursor, as last held.
-#[derive(Debug, Clone, Default)]
-struct HeldCursors {
-    made: Held,
-    ready: Held,
-}
-
-/// Puts the cursor `at` of a list of `items`, by what tells each apart, back
-/// on the one it was `held` on, unless that has been moved since or is gone.
-fn hold(at: &mut usize, held: &mut Held, items: Vec<String>) {
-    if let Some(on) = held.on.as_ref().filter(|_| *at == held.at)
-        && items.get(*at) != Some(on)
-        && let Some(now) = items.iter().position(|item| item == on)
-    {
-        *at = now;
-    }
-    *at = (*at).min(items.len().saturating_sub(1));
-    *held = Held {
-        at: *at,
-        on: items.into_iter().nth(*at),
-    };
 }
 
 /// `action` does something to the tree under the table's cursor, which the
@@ -1213,15 +1153,24 @@ impl App {
             .or_else(|| bases.into_iter().next())
     }
 
-    /// The trees waiting on you on the boards not shown, which [2]'s title
-    /// counts.
+    /// The trees waiting on you on the boards not shown, and the planning
+    /// chats asking you while the pool's base board is not, which [2]'s
+    /// title counts.
     pub fn waiting_elsewhere(&self) -> usize {
         let board = self.board();
-        self.trees
+        let trees = self
+            .trees
             .iter()
             .filter(|t| self.board_of(t).is_some_and(|b| Some(b) != board))
             .filter(|t| self.needs_you(t))
-            .count()
+            .count();
+        let is_planning_shown = board == self.bases_in_use().into_iter().next();
+        let chats = if is_planning_shown {
+            0
+        } else {
+            self.plans_asking(&self.plan_chats)
+        };
+        trees + chats
     }
 
     /// `b`: the next base's board, the cursor on its first tree.
@@ -1330,26 +1279,25 @@ impl App {
             .any(|field| field.to_lowercase().contains(needle))
     }
 
-    /// The board as it shows: its base's trees, then Backburner and Parked
-    /// under their headings, each holding only this board's. Within a
-    /// group, trees waiting on you come first, then the most recently
-    /// active, and trees with no activity in pool order last. A folded
-    /// group shows its heading alone; a filter opens every group and leaves
-    /// out those it finds nothing in.
+    /// The board as it shows: its base's trees, the planning chats under
+    /// Planning on the pool's base board, then Backburner and Parked under
+    /// their headings, each holding only this board's. Within a group,
+    /// trees waiting on you come first, then the most recently active, and
+    /// trees with no activity in pool order last. A folded group shows its
+    /// heading alone; a filter opens every group and leaves out those it
+    /// finds nothing in.
     pub fn rows(&self) -> Vec<ListRow<'_>> {
-        let Some(board) = self.board() else {
-            return Vec::new();
-        };
+        let board = self.board();
         let needle = self.filter.to_lowercase();
         let shelved = [Group::Backburner, Group::Parked];
         let mut trees: Vec<(Group, &Tree)> = self
             .trees
             .iter()
-            .filter(|t| self.board_of(t).as_ref() == Some(&board))
+            .filter(|t| board.is_some() && self.board_of(t) == board)
             .filter(|t| Self::is_found(t, &needle))
             .map(|t| {
-                let group = self.group_of(t).unwrap_or(Group::Base(board.clone()));
-                (group, t)
+                let base = Group::Base(board.clone().unwrap_or_default());
+                (self.group_of(t).unwrap_or(base), t)
             })
             .collect();
         // The base's own trees, in no group of the shelves, come first.
@@ -1364,6 +1312,27 @@ impl App {
             .filter(|(group, _)| !shelved.contains(group))
             .map(|(_, t)| ListRow::Tree(t))
             .collect();
+        // Planning chats are in no tree, so they show on the board opened
+        // first, with nothing to show them elsewhere until stage groups do.
+        if board == self.bases_in_use().into_iter().next() {
+            let chats: Vec<&Scratch> = self
+                .plan_chats
+                .iter()
+                .filter(|c| c.name.to_lowercase().contains(&needle))
+                .collect();
+            if !chats.is_empty() {
+                let is_folded = needle.is_empty() && self.is_folded(&Group::Planning);
+                rows.push(ListRow::Heading {
+                    group: Group::Planning,
+                    count: chats.len(),
+                    waiting: self.plans_asking(chats.iter().copied()),
+                    is_folded,
+                });
+                if !is_folded {
+                    rows.extend(chats.into_iter().map(ListRow::Chat));
+                }
+            }
+        }
         for group in shelved {
             let members: Vec<&Tree> = trees
                 .iter()
@@ -1402,7 +1371,7 @@ impl App {
             .into_iter()
             .filter_map(|row| match row {
                 ListRow::Tree(tree) => Some(tree),
-                ListRow::Heading { .. } => None,
+                ListRow::Heading { .. } | ListRow::Chat(_) => None,
             })
             .collect()
     }
@@ -1566,10 +1535,6 @@ impl App {
     /// The tree the window under the table shows: the one under the
     /// cursor.
     pub fn window_tree(&self) -> Option<&Tree> {
-        // The Plan screen's window is its planning chat's.
-        if self.is_plan {
-            return None;
-        }
         self.current()
     }
 
@@ -1695,7 +1660,7 @@ impl App {
                 key: self.keymap.hint(*hint),
                 run: match (*label, *hint) {
                     (_, Hint::Bound(action)) => Run::Action(action),
-                    ("Planning chats", _) => Run::Plan,
+                    (NEW_PLAN_COMMAND, _) => Run::NewPlan,
                     (CHECKOUT_COMMAND, _) => Run::Checkout,
                     _ => Run::Issues,
                 },
@@ -1759,7 +1724,7 @@ impl App {
                         // On the tree it names, from whichever panel.
                         Run::Action(action) if self.shows_panels() => self.run_on_trees(action),
                         Run::Action(action) => self.run_action(action),
-                        Run::Plan => Outcome::Plan,
+                        Run::NewPlan => Outcome::NewPlan,
                         Run::Checkout => {
                             self.start_in_checkout();
                             Outcome::Continue
@@ -1824,7 +1789,7 @@ impl App {
 
     /// The issue whose text the issue tab, shown, wants read.
     pub fn wanted_detail(&mut self) -> Option<Key> {
-        if self.shown_tab() != WindowTab::Issue || self.is_issues || self.is_plan {
+        if self.shown_tab() != WindowTab::Issue || self.is_issues {
             return None;
         }
         let key = self.shown_issue()?;
@@ -1975,7 +1940,6 @@ impl App {
             && self.palette.is_none()
             && self.opening.is_none()
             && !self.is_issues
-            && !self.is_plan
             && !self.is_quitting;
         self.is_free() || is_reading_issue
     }
@@ -2214,90 +2178,7 @@ impl App {
         }
     }
 
-    /// Shows the Plan screen with `chats`, the open workspace's planning
-    /// chats.
-    pub fn open_plan(&mut self, chats: Vec<crate::scratch::Scratch>) {
-        if !self.is_plan {
-            self.leave_plan_window();
-        }
-        self.is_plan = true;
-        self.is_issues = false;
-        // On the chat asked for, else the one it was on, wherever it is now.
-        let wanted = self.plan_wanted.take();
-        let is_asked = wanted.is_some();
-        let on = wanted.or_else(|| self.plan_chat().map(|c| c.job.clone()));
-        self.plan_chats = chats;
-        if let Some(at) = self
-            .plan_chats
-            .iter()
-            .position(|c| Some(&c.job) == on.as_ref())
-        {
-            self.plan_at = at;
-            if is_asked {
-                self.plan_focus = 2;
-            }
-        }
-        self.plan_at = self.plan_at.min(self.plan_chats.len().saturating_sub(1));
-    }
-
-    /// What a read of the planning chats found: each chat's issues merged
-    /// into the list as it now stands, by job, so chats started or deleted
-    /// meanwhile are left as they are, and each one's issues as Linear has
-    /// them, or why it could not say; the cursors on [3] and [4] kept on a
-    /// row.
-    pub fn apply_plan_read(
-        &mut self,
-        chats: Vec<crate::scratch::Scratch>,
-        made: Result<(String, HashMap<String, MadeRead>), String>,
-    ) {
-        for chat in chats {
-            if let Some(kept) = self.plan_chats.iter_mut().find(|c| c.job == chat.job) {
-                kept.issues = chat.issues;
-            }
-        }
-        match made {
-            Ok((source, made)) => {
-                self.plan_source = Some(source);
-                self.plan_error = None;
-                self.plan_unread.clear();
-                for (job, read) in made {
-                    match read {
-                        Ok(made) => {
-                            self.plan_made.insert(job, made);
-                        }
-                        // What it last was stays, with why it is old.
-                        Err(why) => {
-                            self.plan_unread.insert(job, why);
-                        }
-                    }
-                }
-            }
-            Err(why) => {
-                self.plan_source = None;
-                self.plan_error = Some(why);
-            }
-        }
-        self.made_at = self.made_at.min(self.made().len().saturating_sub(1));
-        self.ready_at = self
-            .ready_at
-            .min(self.ready_issues().len().saturating_sub(1));
-    }
-
-    /// The planning chat under [2]'s cursor, which [1] shows.
-    pub fn plan_chat(&self) -> Option<&crate::scratch::Scratch> {
-        self.plan_chats
-            .get(self.plan_at.min(self.plan_chats.len().saturating_sub(1)))
-    }
-
-    /// What the planning chat under [2]'s cursor made, as Linear said.
-    pub fn made(&self) -> &[crate::planned::Planned] {
-        self.plan_chats
-            .get(self.plan_at)
-            .and_then(|c| self.plan_made.get(&c.job))
-            .map_or(&[], Vec::as_slice)
-    }
-
-    /// A planned issue can be picked up: not started, in no tree, and
+    /// An issue can be picked up: not started, in no tree, and
     /// nothing blocking it that is not done.
     pub fn is_ready(&self, issue: &crate::planned::Planned) -> bool {
         issue.stage == crate::planned::Stage::NotStarted
@@ -2306,113 +2187,7 @@ impl App {
             && self.tree_of_ticket(&issue.id).is_none()
     }
 
-    /// Every planning chat's issues ready to pick up, in the chats' order.
-    pub fn ready_issues(&self) -> Vec<&crate::planned::Planned> {
-        self.plan_chats
-            .iter()
-            .filter_map(|c| self.plan_made.get(&c.job))
-            .flatten()
-            .filter(|i| self.is_ready(i))
-            .collect()
-    }
-
-    /// The planning chat that made the issue `ticket`, by its record.
-    pub fn planned_in(&self, ticket: &str) -> Option<&crate::scratch::Scratch> {
-        self.plan_chats
-            .iter()
-            .find(|c| c.issues.iter().any(|i| i.eq_ignore_ascii_case(ticket)))
-    }
-
-    /// `I`: the planning chat that made the tree's issue, on Plan, else the
-    /// issue on the Issues screen.
-    fn show_origin(&mut self) -> Outcome {
-        let planned = self
-            .window_tree()
-            .filter(|_| self.shows_panels())
-            .and_then(|t| t.sidecar.as_ref()?.ticket.clone())
-            .and_then(|ticket| self.planned_in(&ticket))
-            .map(|c| c.job.clone());
-        match planned {
-            Some(job) => {
-                self.plan_wanted = Some(job);
-                Outcome::Plan
-            }
-            None => {
-                self.show_issue();
-                Outcome::Continue
-            }
-        }
-    }
-
-    /// The Plan screen's window gives the keys back to its panels.
-    fn leave_plan_window(&mut self) {
-        self.is_window_focused = false;
-        self.is_inserting = false;
-    }
-
-    /// The Plan screen's window in Normal, on its planning chat, as a
-    /// tree's chat tab has it: `insert` or Enter types to it, j, k, d and u
-    /// scroll it, and Esc, `leave` or `to_window` gives the keys back to the
-    /// panels. None for what the screen's own keys take: the panels'
-    /// numbers, `e`, `workspaces` and Tab.
-    fn handle_plan_window_key(&mut self, key: KeyEvent) -> Option<Outcome> {
-        let half = isize::try_from(self.window_rows / 2).map_or(1, |h| h.max(1));
-        match self.keymap.action(Context::Window, &key) {
-            Some(Action::Leave | Action::ToWindow) => {
-                self.leave_plan_window();
-                return Some(Outcome::Continue);
-            }
-            Some(Action::Insert) => {
-                self.insert_in_window();
-                return Some(Outcome::Continue);
-            }
-            Some(Action::Workspaces) => return None,
-            _ => {}
-        }
-        match key.code {
-            KeyCode::Esc => self.leave_plan_window(),
-            KeyCode::Enter => self.insert_in_window(),
-            KeyCode::Char('j') | KeyCode::Down => return Some(Outcome::ScrollChat(1)),
-            KeyCode::Char('k') | KeyCode::Up => return Some(Outcome::ScrollChat(-1)),
-            KeyCode::Char('d') => return Some(Outcome::ScrollChat(half)),
-            KeyCode::Char('u') => return Some(Outcome::ScrollChat(-half)),
-            KeyCode::Char('2'..='4' | 'e') | KeyCode::Tab => return None,
-            _ => {}
-        }
-        Some(Outcome::Continue)
-    }
-
-    /// `p` on the Plan screen: picks the issue under [3]'s or [4]'s cursor
-    /// up as the Issues screen does, a fresh tree and an agent on it, and
-    /// goes to the Trees screen, where it lands; one not ready says why.
-    fn pick_planned(&mut self) -> Outcome {
-        let issue = match self.plan_focus {
-            3 => self.made().get(self.made_at).cloned(),
-            4 => self.ready_issues().get(self.ready_at).map(|i| (*i).clone()),
-            _ => None,
-        };
-        let Some(issue) = issue else {
-            self.message = Some("pick an issue in [3] or [4] to pick it up".into());
-            return Outcome::Continue;
-        };
-        let Some(source) = self.plan_source.clone() else {
-            self.message = Some(
-                self.plan_error
-                    .clone()
-                    .unwrap_or_else(|| "Linear is not read yet".into()),
-            );
-            return Outcome::Continue;
-        };
-        if let Some(why) = self.unpickable(&issue) {
-            self.message = Some(why);
-            return Outcome::Continue;
-        }
-        self.leave_plan_window();
-        self.is_plan = false;
-        self.pick_and_land(issue.id, source)
-    }
-
-    /// Why a planned issue cannot be picked up: what it waits on, or its
+    /// Why an issue cannot be picked up: what it waits on, or its
     /// status; None when it is ready, or in a tree, which picking goes to.
     fn unpickable(&self, issue: &crate::planned::Planned) -> Option<String> {
         if self.tree_of_ticket(&issue.id).is_some() || self.is_ready(issue) {
@@ -2554,8 +2329,8 @@ impl App {
             .unwrap_or_default()
     }
 
-    /// `p` in [3] on the Issues screen: picks issue `id` of `source` up as
-    /// `p` on Plan does, or says why not, for the Issues screen's bar.
+    /// `p` in [3] on the Issues screen: picks issue `id` of `source` up,
+    /// or says why not, for the Issues screen's bar.
     pub fn pick_from_project(&mut self, id: &str, source: String) -> Result<Outcome, String> {
         // A tree's copy of the project carries no blockers, so only [3]'s
         // own read can say an issue is free to pick up.
@@ -2570,7 +2345,7 @@ impl App {
         Ok(self.pick_and_land(issue.id, source))
     }
 
-    /// The tree of the issue Plan picked up, once it is listed, gets the
+    /// The tree of the issue [3] picked up, once it is listed, gets the
     /// cursor, unless you have moved it meanwhile.
     pub fn land_pick(&mut self) {
         let Some((id, at)) = &self.picked else {
@@ -2586,208 +2361,23 @@ impl App {
         }
     }
 
-    /// A planning chat's state, by its report: asking you, talking, or idle.
-    pub fn plan_state(&self, chat: &crate::scratch::Scratch) -> PlanState {
+    /// A planning chat's state, by its report: waiting on you, busy, or
+    /// idle.
+    pub fn plan_state(&self, chat: &Scratch) -> Status {
         let report = self.reports.iter().find(|r| r.job == chat.job);
         match report.map(|r| report_state(r, &self.trees)) {
-            Some(State::Blocked) => PlanState::Asks,
-            Some(State::Working) => PlanState::Talking,
-            _ if !chat.issues.is_empty() => PlanState::Made,
-            _ => PlanState::Idle,
+            Some(State::Blocked) => Status::Waiting,
+            Some(State::Working) => Status::Busy,
+            _ => Status::Idle,
         }
     }
 
-    /// What `D` or `S` asked the planning chat `name` for has been typed to
-    /// it: its record's file, and what to keep there.
-    pub fn plan_delivered(&mut self, name: &str) -> Option<(PathBuf, crate::scratch::PlanAsk)> {
-        let asked = self.take_plan_ask(name)?;
-        let chat = self.plan_chats.iter_mut().find(|c| c.name == name)?;
-        chat.asked = Some(asked);
-        Some((chat.record.clone(), asked))
-    }
-
-    /// What was asked of the planning chat `name` never reached it.
-    pub fn plan_undelivered(&mut self, name: &str) {
-        self.take_plan_ask(name);
-    }
-
-    fn take_plan_ask(&mut self, name: &str) -> Option<crate::scratch::PlanAsk> {
-        let at = self.plan_asks.iter().position(|(n, _)| n == name)?;
-        Some(self.plan_asks.remove(at).1)
-    }
-
-    /// Which of Plan's four steps `chat` is on, from 1: talking, its issues
-    /// drafted, being created, or made, to pick up; past the last once one
-    /// has been picked up.
-    pub fn plan_step(&self, chat: &crate::scratch::Scratch) -> usize {
-        use crate::planned::Stage;
-        use crate::scratch::PlanAsk;
-        if chat.issues.is_empty() {
-            return match chat.asked {
-                None => 1,
-                Some(PlanAsk::Draft) => 2,
-                Some(PlanAsk::Create) => 3,
-            };
-        }
-        let is_started =
-            |i: &crate::planned::Planned| matches!(i.stage, Stage::Going | Stage::Done);
-        let read = self.plan_made.get(&chat.job);
-        let is_picked = chat
-            .issues
-            .iter()
-            .any(|id| self.tree_of_ticket(id).is_some())
-            || read.is_some_and(|made| made.iter().any(is_started));
-        if is_picked { 5 } else { 4 }
-    }
-
-    /// The planning chats asking you, for the Plan screen's count.
-    pub fn plan_asking(&self) -> usize {
-        self.plan_chats
-            .iter()
-            .filter(|c| self.plan_state(c) == PlanState::Asks)
+    /// How many of `chats` ask you.
+    fn plans_asking<'a>(&self, chats: impl IntoIterator<Item = &'a Scratch>) -> usize {
+        chats
+            .into_iter()
+            .filter(|c| self.plan_state(c) == Status::Waiting)
             .count()
-    }
-
-    /// The Plan screen's keys: j and k move among its planning chats,
-    /// `plan_new` starts one for this workspace, Enter or `insert` opens the
-    /// one under the cursor in the window, `plan_draft` asks it to draft its
-    /// plan as issues and `plan_create` to create them in Linear, as `/spec`
-    /// does, `workspaces` lists the workspaces, and Tab goes on to Issues.
-    /// Every other key, the Trees screen's among them, does nothing here, so
-    /// none acts on a tree.
-    fn handle_plan_key(&mut self, key: KeyEvent) -> Outcome {
-        if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
-            return self.quit();
-        }
-        if self.is_help {
-            self.is_help = false;
-            return Outcome::Continue;
-        }
-        // Plan is read before the global keys, which do nothing here.
-        let action = self
-            .keymap
-            .action(Context::Plan, &key)
-            .filter(|action| action.contexts().contains(&Context::Plan));
-        if action == Some(Action::Help) {
-            self.is_help = true;
-            return Outcome::Continue;
-        }
-        if self.is_window_focused
-            && let Some(outcome) = self.handle_plan_window_key(key)
-        {
-            return outcome;
-        }
-        // A planning chat on its way holds the keys until it opens; Esc
-        // leaves it starting, to open from the list.
-        if self.opening.is_some() {
-            if key.code == KeyCode::Esc {
-                self.opening = None;
-            }
-            return Outcome::Continue;
-        }
-        let last = self.plan_chats.len().saturating_sub(1);
-        let chat = self.plan_chats.get(self.plan_at.min(last)).cloned();
-        // A Plan action is on no fixed key, so it is read first, Ctrl and
-        // Alt keys among them.
-        if let Some(action) = action {
-            match action {
-                Action::PickUp => return self.pick_planned(),
-                Action::PlanNew => return Outcome::NewPlan,
-                Action::Workspaces => {
-                    self.leave_plan_window();
-                    return Outcome::Workspaces;
-                }
-                Action::Insert => {
-                    if let Some(chat) = chat {
-                        return Self::typing_to(Outcome::Chat {
-                            command: chat.attach(),
-                            agent: chat.name,
-                            tree: SCRATCH.into(),
-                        });
-                    }
-                }
-                Action::PlanDraft | Action::PlanCreate => {
-                    let Some(chat) = chat else {
-                        self.message =
-                            Some(match self.keymap.says(Action::PlanNew, "starts one") {
-                                Some(says) => format!("no planning chat yet: {says}"),
-                                None => "no planning chat yet".to_string(),
-                            });
-                        return Outcome::Continue;
-                    };
-                    let is_draft = action == Action::PlanDraft;
-                    let at = self.checkout.display().to_string();
-                    let text = if is_draft {
-                        format!(
-                            "Draft what we planned as Linear issues with /spec, from keel's templates, for the repository at {at}; run keel from there. Show me the draft and create nothing yet."
-                        )
-                    } else {
-                        format!(
-                            "If you have shown me a draft, yes: create those issues in Linear as drafted, running keel from {at}. If you have not, show me the draft first and create nothing."
-                        )
-                    };
-                    let to = crate::dispatch::Recipient::of_job(
-                        &chat.name,
-                        SCRATCH.into(),
-                        &chat.job,
-                        true,
-                    );
-                    let asked = if is_draft {
-                        crate::scratch::PlanAsk::Draft
-                    } else {
-                        crate::scratch::PlanAsk::Create
-                    };
-                    self.plan_asks.push((chat.name, asked));
-                    return Outcome::Send { to: vec![to], text };
-                }
-                Action::Quit => return self.quit(),
-                _ => {}
-            }
-            return Outcome::Continue;
-        }
-        if !is_plain(key) {
-            return Outcome::Continue;
-        }
-        match key.code {
-            KeyCode::Tab => {
-                self.leave_plan_window();
-                self.is_plan = false;
-                self.is_issues = true;
-            }
-            KeyCode::Char(c @ '2'..='4') => {
-                self.leave_plan_window();
-                self.plan_focus = c as u8 - b'0';
-            }
-            KeyCode::Char('j' | 'k') | KeyCode::Down | KeyCode::Up => {
-                let down = matches!(key.code, KeyCode::Char('j') | KeyCode::Down);
-                let step = |at: usize, len: usize| {
-                    if down {
-                        (at + 1).min(len.saturating_sub(1))
-                    } else {
-                        at.saturating_sub(1)
-                    }
-                };
-                match self.plan_focus {
-                    3 => self.made_at = step(self.made_at, self.made().len()),
-                    4 => self.ready_at = step(self.ready_at, self.ready_issues().len()),
-                    _ => {
-                        self.plan_at = step(self.plan_at, last + 1);
-                        self.made_at = 0;
-                    }
-                }
-            }
-            KeyCode::Enter | KeyCode::Char('l' | '1') => {
-                if let Some(chat) = chat {
-                    return Outcome::Chat {
-                        command: chat.attach(),
-                        agent: chat.name,
-                        tree: SCRATCH.into(),
-                    };
-                }
-            }
-            _ => {}
-        }
-        Outcome::Continue
     }
 
     /// `M` on an approved PR: types `/merge squash` to the tree's agent,
@@ -3008,10 +2598,6 @@ impl App {
             .map(|t| t.path.clone());
         self.is_panels_shown = is_shown;
         self.reselect(cursor);
-        if !is_shown && self.is_plan {
-            self.leave_plan_window();
-            self.is_plan = false;
-        }
         if is_shown {
             // Set on a screen too small for the panels, which have neither.
             self.zoom = None;
@@ -3232,10 +2818,18 @@ impl App {
         self.reselect(path);
     }
 
-    /// The tree under the cursor; None on a heading.
+    /// The tree under the cursor; None on a heading or a planning chat.
     pub fn current(&self) -> Option<&Tree> {
         match self.rows().get(self.selected) {
             Some(ListRow::Tree(tree)) => Some(tree),
+            _ => None,
+        }
+    }
+
+    /// The planning chat under the cursor.
+    pub fn current_chat(&self) -> Option<&Scratch> {
+        match self.rows().get(self.selected) {
+            Some(ListRow::Chat(chat)) => Some(chat),
             _ => None,
         }
     }
@@ -3677,7 +3271,7 @@ impl App {
                 Action::Insert if is_terminal => {
                     self.is_inserting = self.window_chat().is_some();
                 }
-                Action::Issue if self.shows_panels() => return self.show_origin(),
+                Action::Issue if self.shows_panels() => self.show_issue(),
                 Action::Help if self.shows_panels() => self.is_help = true,
                 _ => {}
             }
@@ -3783,7 +3377,7 @@ impl App {
     pub fn is_inserting(&self) -> bool {
         (self.is_inserting || self.chat_floats())
             && self.is_window_focused
-            && (self.is_plan || matches!(self.shown_tab(), WindowTab::Chat | WindowTab::Shell))
+            && matches!(self.shown_tab(), WindowTab::Chat | WindowTab::Shell)
     }
 
     /// The window cannot show as last drawn, over the Issues screen or on a
@@ -4172,6 +3766,13 @@ impl App {
     /// tree itself, which inside tmux is the pane its agent runs in, or a
     /// window, and outside tmux a shell.
     fn open_agent(&mut self) -> Outcome {
+        if let Some(chat) = self.current_chat() {
+            return Outcome::Chat {
+                command: chat.attach(),
+                agent: chat.name.clone(),
+                tree: SCRATCH.into(),
+            };
+        }
         let Some(tree) = self.current() else {
             return Outcome::Continue;
         };
@@ -4323,7 +3924,6 @@ impl App {
             && self.pending.is_none()
             && !self.is_filtering
             && !self.is_issues
-            && !self.is_plan
             && !self.is_quitting
     }
 
@@ -4397,10 +3997,9 @@ impl App {
         // A chat or shell read in Normal takes the wheel, to scroll it, and
         // a click, to type to it.
         let is_reading = self.is_window_focused
-            && (self.is_plan || matches!(self.shown_tab(), WindowTab::Chat | WindowTab::Shell));
+            && matches!(self.shown_tab(), WindowTab::Chat | WindowTab::Shell);
         (is_reading || self.usage_overflow > 0 || self.shows_panels())
             && !self.is_issues
-            && (!self.is_plan || is_reading)
             && !self.has_keys_on(WindowTab::Diff)
             && !self.has_keys_on(WindowTab::Pr)
             && self.prompt.is_none()
@@ -5893,31 +5492,14 @@ impl App {
         }
     }
 
-    /// Each panel's cursor back on the item it was on, wherever a read has
-    /// moved it, so what a key acts on is what was picked. An item gone, its
-    /// cursor stays in place.
-    pub fn hold_cursors(&mut self) {
-        let made: Vec<String> = self.made().iter().map(|i| i.id.clone()).collect();
-        hold(&mut self.made_at, &mut self.held.made, made);
-        let ready: Vec<String> = self.ready_issues().iter().map(|i| i.id.clone()).collect();
-        hold(&mut self.ready_at, &mut self.held.ready, ready);
-    }
-
     pub fn handle_key(&mut self, key: KeyEvent) -> Outcome {
-        self.hold_cursors();
-        let outcome = self.take_key(key);
-        self.hold_cursors();
-        outcome
-    }
-
-    fn take_key(&mut self, key: KeyEvent) -> Outcome {
         // The palette opens over everything, a diff or a PR with the keys too.
         if self.palette.is_some() {
             return self.handle_palette_key(key);
         }
         // In the panels layout any key moves on from what the bar says, so
         // it shows the keys of what has them again.
-        if (self.shows_panels() || self.is_plan) && !self.is_typing() && !self.is_quitting {
+        if self.shows_panels() && !self.is_typing() && !self.is_quitting {
             self.message = None;
         }
         // The top row's screens, from the window as from the panels.
@@ -5925,23 +5507,17 @@ impl App {
             && is_plain(key)
             && self.shows_panels()
             && self.is_window_focused
-            && !self.is_plan
             && !self.is_typing()
         {
             self.is_window_focused = false;
-            return Outcome::Plan;
+            self.is_issues = true;
+            return Outcome::Continue;
         }
         if let Some(outcome) = self.answer_by_number(key) {
             return outcome;
         }
         if self.statuses.is_some() {
             return self.handle_statuses_key(key);
-        }
-        if self.is_plan && self.picker.is_some() {
-            return self.handle_picker_key(key);
-        }
-        if self.is_plan {
-            return self.handle_plan_key(key);
         }
         if self.focus_by_number(key) {
             return Outcome::Continue;
@@ -6169,8 +5745,6 @@ impl App {
         }
         match key.code {
             KeyCode::Enter | KeyCode::Char('l') => return self.open_agent(),
-            // The panels layout has Plan between Trees and Issues.
-            KeyCode::Tab if self.shows_panels() => return Outcome::Plan,
             KeyCode::Tab => self.is_issues = true,
             KeyCode::Esc if !self.filter.is_empty() => {
                 self.filter.clear();
@@ -6190,16 +5764,12 @@ impl App {
         Outcome::Continue
     }
 
-    /// A palette command's `action`, as its key on the table does, with
-    /// the cursors held as a key holds them.
+    /// A palette command's `action`, as its key on the table does.
     fn run_action(&mut self, action: Action) -> Outcome {
-        self.hold_cursors();
         if !self.is_quitting {
             self.message = None;
         }
-        let outcome = self.act(action);
-        self.hold_cursors();
-        outcome
+        self.act(action)
     }
 
     /// Does `action` as the table does, on the tree under the cursor or
@@ -6238,7 +5808,7 @@ impl App {
                 let opened = self.open_agent();
                 return Self::typing_to(opened);
             }
-            Action::Issue => return self.show_origin(),
+            Action::Issue => self.show_issue(),
             Action::Message => self.open_message(),
             Action::Quit => return self.quit(),
             Action::Update => return self.restart(),
@@ -6504,46 +6074,60 @@ pub(crate) mod tests {
         assert_eq!(shelve(&mut app), [None; 2], "all parked, so all come back");
     }
 
-    fn on_plan() -> App {
+    /// The panels with planning chat `plan 1` for the workspace, which the
+    /// pool's base board lists under Planning.
+    fn with_planning_chat() -> App {
         let mut app = crate::marks::tests::app();
         app.look = crate::config::Look::Panels;
         app.show_panels(true);
-        app.open_plan(vec![crate::scratch::Scratch {
+        app.checkout = PathBuf::from("/code/here");
+        app.plan_chats = vec![crate::scratch::Scratch {
             job: "j1".into(),
             name: "plan 1".into(),
             created: 0,
             record: PathBuf::from("/state/scratch/1.json"),
             checkout: Some(PathBuf::from("/code/here")),
             scratch: false,
-            issues: Vec::new(),
-            asked: None,
-        }]);
-        app.checkout = PathBuf::from("/code/here");
+        }];
         app
     }
 
+    /// The cursor on planning chat `job`'s row.
+    fn select_chat(app: &mut App, job: &str) {
+        app.selected = app
+            .rows()
+            .iter()
+            .position(|r| matches!(r, ListRow::Chat(c) if c.job == job))
+            .expect("the chat is on the board");
+    }
+
     #[test]
-    fn tab_goes_trees_plan_issues_in_the_panels() {
-        // The table layout's Tab, straight to Issues, is
-        // tab_shows_the_issues_screen's.
-        let mut app = on_plan();
-        app.is_plan = false;
-        assert_eq!(press(&mut app, KeyCode::Tab), Outcome::Plan);
-        app.open_plan(Vec::new());
-        assert!(app.is_plan && !app.is_issues);
-        press(&mut app, KeyCode::Tab);
-        assert!(app.is_issues && !app.is_plan, "Plan goes on to Issues");
+    fn tab_goes_from_trees_to_issues_in_the_panels() {
+        // The table layout's Tab is tab_shows_the_issues_screen's.
+        let mut app = crate::marks::tests::in_panels();
+        assert_eq!(press(&mut app, KeyCode::Tab), Outcome::Continue);
+        assert!(app.is_issues);
     }
 
     #[test]
     fn a_planning_chats_report_says_when_it_asks_you() {
-        let mut app = on_plan();
-        assert_eq!(app.plan_state(&app.plan_chats[0]), PlanState::Idle);
-        assert_eq!(app.plan_asking(), 0);
+        let mut app = with_planning_chat();
+        let waiting = |app: &App| {
+            app.rows().iter().find_map(|row| match row {
+                ListRow::Heading {
+                    group: Group::Planning,
+                    waiting,
+                    ..
+                } => Some(*waiting),
+                _ => None,
+            })
+        };
+        assert_eq!(app.plan_state(&app.plan_chats[0]), Status::Idle);
+        assert_eq!(waiting(&app), Some(0));
         for (state, shown, asking) in [
-            (State::Working, PlanState::Talking, 0),
-            (State::Blocked, PlanState::Asks, 1),
-            (State::Done, PlanState::Idle, 0),
+            (State::Working, Status::Busy, 0),
+            (State::Blocked, Status::Waiting, 1),
+            (State::Done, Status::Idle, 0),
         ] {
             app.reports = vec![crate::marks::tests::report(
                 "j1",
@@ -6553,40 +6137,81 @@ pub(crate) mod tests {
                 1,
             )];
             assert_eq!(app.plan_state(&app.plan_chats[0]), shown, "{state:?}");
-            assert_eq!(app.plan_asking(), asking, "{state:?}");
+            assert_eq!(waiting(&app), Some(asking), "{state:?}");
         }
     }
 
     #[test]
-    fn enter_opens_the_planning_chat_and_d_asks_only_for_a_draft() {
-        let mut app = on_plan();
-        assert_eq!(
-            press(&mut app, KeyCode::Enter),
-            Outcome::Chat {
-                command: vec!["claude".into(), "attach".into(), "j1".into()],
-                agent: "plan 1".into(),
-                tree: SCRATCH.into(),
-            }
-        );
-        let Outcome::Send { text, .. } = press(&mut app, KeyCode::Char('D')) else {
-            panic!("D sends");
+    fn enter_or_i_on_a_planning_chats_row_opens_it() {
+        let mut app = with_planning_chat();
+        select_chat(&mut app, "j1");
+        let chat = Outcome::Chat {
+            command: vec!["claude".into(), "attach".into(), "j1".into()],
+            agent: "plan 1".into(),
+            tree: SCRATCH.into(),
         };
-        assert!(
-            text.contains("/spec") && text.contains("/code/here"),
-            "{text}"
+        assert_eq!(app.current(), None, "a chat is no tree");
+        assert_eq!(press(&mut app, KeyCode::Enter), chat);
+        assert_eq!(
+            press(&mut app, KeyCode::Char('i')),
+            App::typing_to(chat),
+            "ready to type to"
         );
-        assert!(text.contains("create nothing yet"), "{text}");
     }
 
+    /// ANB-166: planning chats are in no tree, so they list on the pool's
+    /// base board alone, and one asking you counts in [2]'s title while
+    /// another board shows.
     #[test]
-    fn a_rebound_draft_key_asks_for_a_draft_and_the_one_it_replaced_does_not() {
-        let mut app = on_plan();
-        app.keymap = keymap_ok("plan_draft = \"d\"");
-        assert_eq!(press(&mut app, KeyCode::Char('D')), Outcome::Continue);
-        let Outcome::Send { text, .. } = press(&mut app, KeyCode::Char('d')) else {
-            panic!("d sends");
-        };
-        assert!(text.contains("/spec"), "{text}");
+    fn planning_chats_list_on_the_pools_base_board_and_count_from_another() {
+        let mut app = with_planning_chat();
+        app.base = Some("development".into());
+        let four = app.trees.iter_mut().find(|t| t.name == "4").unwrap();
+        four.sidecar.as_mut().unwrap().base = Some("staging".into());
+        let lists_chat = |app: &App| app.rows().iter().any(|r| matches!(r, ListRow::Chat(_)));
+        assert_eq!(app.board().as_deref(), Some("development"));
+        assert!(lists_chat(&app), "on the pool's base board");
+        let idle = app.waiting_elsewhere();
+        app.reports.push(crate::marks::tests::report(
+            "j1",
+            "/state/scratch",
+            State::Blocked,
+            "Split it in two?",
+            1,
+        ));
+        assert_eq!(app.waiting_elsewhere(), idle, "shown, so not counted");
+        press(&mut app, KeyCode::Char('b'));
+        assert_eq!(app.board().as_deref(), Some("staging"));
+        assert!(!lists_chat(&app), "not on another base's board");
+        app.reports.pop();
+        let idle = app.waiting_elsewhere();
+        app.reports.push(crate::marks::tests::report(
+            "j1",
+            "/state/scratch",
+            State::Blocked,
+            "Split it in two?",
+            1,
+        ));
+        assert_eq!(app.waiting_elsewhere(), idle + 1, "asking, from staging's");
+    }
+
+    /// A planning chat on its way holds the keys, Ctrl+P too, so the
+    /// palette cannot start a second while the first comes up.
+    #[test]
+    fn a_planning_chat_starting_holds_the_palette_so_no_second_one_starts() {
+        let mut app = with_planning_chat();
+        assert_eq!(run_command(&mut app, "new planning"), Outcome::NewPlan);
+        app.opening = Some(Opening {
+            agent: "a planning chat".into(),
+            tree: SCRATCH.into(),
+            key: None,
+            failed: None,
+            leases: false,
+            side: None,
+        });
+        let ctrl_p = KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL);
+        assert_eq!(app.handle_key(ctrl_p), Outcome::Continue);
+        assert!(app.palette.is_none(), "no palette to start another from");
     }
 
     fn planned(
@@ -6602,71 +6227,6 @@ pub(crate) mod tests {
             stage,
             blocked_by: blocked_by.iter().map(|b| b.to_string()).collect(),
         }
-    }
-
-    /// The Plan screen with its chat's issues read: ANB-41 in tree 4, ANB-90
-    /// ready, ANB-91 waiting on ANB-90, ANB-92 done.
-    fn with_made() -> App {
-        use crate::planned::Stage;
-        let mut app = on_plan();
-        app.plan_chats[0].issues = vec![
-            "ANB-41".into(),
-            "ANB-90".into(),
-            "ANB-91".into(),
-            "ANB-92".into(),
-        ];
-        app.apply_plan_read(
-            app.plan_chats.clone(),
-            Ok((
-                "work".into(),
-                [(
-                    "j1".to_string(),
-                    Ok(vec![
-                        planned("ANB-41", Stage::NotStarted, &[]),
-                        planned("ANB-90", Stage::NotStarted, &[]),
-                        planned("ANB-91", Stage::NotStarted, &["ANB-90"]),
-                        planned("ANB-92", Stage::Done, &[]),
-                    ]),
-                )]
-                .into(),
-            )),
-        );
-        app
-    }
-
-    #[test]
-    fn ready_is_not_started_in_no_tree_and_held_up_by_nothing() {
-        let app = with_made();
-        let ready: Vec<&str> = app.ready_issues().iter().map(|i| i.id.as_str()).collect();
-        assert_eq!(ready, ["ANB-90"], "41 is in tree 4, 91 waits, 92 is done");
-    }
-
-    #[test]
-    fn p_picks_a_ready_issue_up_and_goes_to_the_trees_and_says_why_not_for_one_held_up() {
-        let mut app = with_made();
-        press(&mut app, KeyCode::Char('3'));
-        press(&mut app, KeyCode::Char('j'));
-        press(&mut app, KeyCode::Char('j'));
-        assert_eq!(press(&mut app, KeyCode::Char('p')), Outcome::Continue);
-        assert!(app.message.as_deref().unwrap().contains("waits on ANB-90"));
-        assert!(app.is_plan, "still on Plan");
-        press(&mut app, KeyCode::Char('4'));
-        let Outcome::Queue(jobs) = press(&mut app, KeyCode::Char('p')) else {
-            panic!("p picks it up");
-        };
-        assert_eq!(jobs[0].kind, Kind::Start);
-        let launch = jobs[0].launch.as_ref().unwrap();
-        assert!(launch.is_new_tree);
-        let ticket = launch.ticket.as_ref().unwrap();
-        assert_eq!(
-            (ticket.id.as_str(), ticket.source.as_deref()),
-            ("ANB-90", Some("work")),
-            "the ready issue, from the source that read it"
-        );
-        assert!(
-            !app.is_plan,
-            "it goes to the Trees screen, where the tree lands"
-        );
     }
 
     /// An issue of the Issues screen in project `project`, by its id.
@@ -6706,13 +6266,12 @@ pub(crate) mod tests {
         (project, open)
     }
 
-    /// ANB-123: `p` in [3] on Issues refuses an issue waiting on another as
-    /// `p` on Plan does, and picks a ready one up into a fresh tree.
+    /// ANB-123: `p` in [3] on Issues refuses an issue waiting on another,
+    /// and picks a ready one up into a fresh tree.
     #[test]
     fn p_in_the_project_panel_picks_a_ready_issue_up_and_says_what_a_held_up_one_waits_on() {
         use crate::planned::Stage;
-        let mut app = with_made();
-        app.is_plan = false;
+        let mut app = crate::marks::tests::in_panels();
         app.is_issues = true;
         app.follow_project("work", Some(&in_project("ANB-90", "p1")));
         let key = app.wanted_project().expect("[3] wants p1 read");
@@ -6761,8 +6320,7 @@ pub(crate) mod tests {
     /// [3]'s own read lands `p` must not take an issue it shows for ready.
     #[test]
     fn p_in_the_project_panel_waits_for_its_own_read_even_when_a_tree_knows_the_project() {
-        let mut app = with_made();
-        app.is_plan = false;
+        let mut app = crate::marks::tests::in_panels();
         app.is_issues = true;
         app.tree_issues.apply(crate::tree_issues::Read {
             asked: std::time::Instant::now(),
@@ -6792,7 +6350,7 @@ pub(crate) mod tests {
     /// and not before, never twice at once, and a new project at once.
     #[test]
     fn the_project_panel_reads_a_project_once_a_minute_and_a_new_one_at_once() {
-        let mut app = with_made();
+        let mut app = crate::marks::tests::in_panels();
         let p1: ProjectKey = ("work".into(), "p1".into());
         assert_eq!(app.wanted_project(), None, "no issue shown yet");
         app.follow_project("work", Some(&in_project("ANB-90", "p1")));
@@ -6831,93 +6389,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn one_opens_plans_chat_from_each_of_its_panels() {
-        for panel in ['2', '3', '4'] {
-            let mut app = with_made();
-            press(&mut app, KeyCode::Char(panel));
-            let Outcome::Chat { agent, .. } = press(&mut app, KeyCode::Char('1')) else {
-                panic!("1 opens it from {panel}");
-            };
-            assert_eq!(agent, app.plan_chats[0].name);
-            // And each takes the keys back from its window in Normal.
-            app.is_window_focused = true;
-            press(&mut app, KeyCode::Char(panel));
-            assert!(!app.is_window_focused, "{panel}");
-            assert_eq!(app.plan_focus, panel as u8 - b'0');
-            assert_eq!(press(&mut app, KeyCode::Char('0')), Outcome::Continue);
-        }
-    }
-
-    #[test]
-    fn p_waits_for_the_issue_source_and_a_read_keeps_the_cursors_on_a_row() {
-        let mut app = with_made();
-        app.made_at = 3;
-        app.apply_plan_read(
-            Vec::new(),
-            Err("no issue source for this repository".into()),
-        );
-        assert_eq!(app.plan_source, None);
-        press(&mut app, KeyCode::Char('4'));
-        press(&mut app, KeyCode::Char('p'));
-        assert_eq!(
-            app.message.as_deref(),
-            Some("no issue source for this repository")
-        );
-        // A shorter read: the cursor stays on its last row.
-        let mut app = with_made();
-        app.made_at = 3;
-        app.ready_at = 3;
-        app.apply_plan_read(
-            Vec::new(),
-            Ok((
-                "work".into(),
-                [(
-                    "j1".to_string(),
-                    Ok(vec![planned(
-                        "ANB-90",
-                        crate::planned::Stage::NotStarted,
-                        &[],
-                    )]),
-                )]
-                .into(),
-            )),
-        );
-        assert_eq!((app.made_at, app.ready_at), (0, 0));
-        assert_eq!(
-            app.plan_chats[0].issues.len(),
-            4,
-            "a read with no chats leaves theirs"
-        );
-    }
-
-    #[test]
-    fn i_on_a_tree_a_planning_chat_made_opens_that_chat_on_plan() {
-        let mut app = with_made();
-        app.is_plan = false;
-        app.plan_chats.insert(
-            0,
-            crate::scratch::Scratch {
-                job: "j0".into(),
-                name: "plan 0".into(),
-                created: 0,
-                record: PathBuf::from("/state/scratch/0.json"),
-                checkout: None,
-                scratch: false,
-                issues: Vec::new(),
-                asked: None,
-            },
-        );
-        app.reselect(Some(app.trees[0].path.clone()));
-        assert_eq!(press(&mut app, KeyCode::Char('I')), Outcome::Plan);
-        app.open_plan(app.plan_chats.clone());
-        assert_eq!(
-            app.plan_chats[app.plan_at].job, "j1",
-            "the chat that made ANB-41"
-        );
-    }
-
-    #[test]
-    fn the_next_key_clears_a_message_in_every_panel_the_window_and_on_plan() {
+    fn the_next_key_clears_a_message_in_every_panel_and_the_window() {
         for key in ['1', '2', '3', '4', 'j', 'k', ']'] {
             for panel in Panel::ALL {
                 let mut app = crate::marks::tests::in_panels();
@@ -6928,15 +6400,6 @@ pub(crate) mod tests {
                 assert_ne!(app.message.as_deref(), Some("stale"), "{panel:?} {key}");
             }
         }
-        for key in ['2', '4', 'j', 'x'] {
-            for is_window_focused in [false, true] {
-                let mut app = with_made();
-                app.is_window_focused = is_window_focused;
-                app.message = Some("stale".into());
-                press(&mut app, KeyCode::Char(key));
-                assert_eq!(app.message, None, "on Plan {key}");
-            }
-        }
         // Typing to a chat moves on from it too.
         let mut app = crate::marks::tests::in_panels();
         app.reselect(Some(app.trees[0].path.clone()));
@@ -6944,15 +6407,6 @@ pub(crate) mod tests {
         app.message = Some("stale".into());
         app.typed_in_window();
         assert_eq!(app.message, None);
-    }
-
-    #[test]
-    fn the_plan_cursor_stays_on_its_chat_as_others_join_above_it() {
-        let mut app = on_plan();
-        let mut newer = app.plan_chats[0].clone();
-        newer.job = "j2".into();
-        app.open_plan(vec![newer, app.plan_chats[0].clone()]);
-        assert_eq!(app.plan_chat().map(|c| c.job.as_str()), Some("j1"));
     }
 
     #[test]
@@ -7007,13 +6461,12 @@ pub(crate) mod tests {
 
     #[test]
     fn an_issue_being_picked_up_is_neither_ready_nor_picked_up_again() {
-        let mut app = with_made();
-        press(&mut app, KeyCode::Char('4'));
-        let Outcome::Queue(jobs) = press(&mut app, KeyCode::Char('p')) else {
+        let mut app = crate::marks::tests::in_panels();
+        let Outcome::Queue(jobs) = app.pick("ANB-90".into(), "work".into()) else {
             panic!("p picks it up");
         };
-        app.is_plan = true;
-        assert!(app.ready_issues().is_empty());
+        let issue = planned("ANB-90", crate::planned::Stage::NotStarted, &[]);
+        assert!(!app.is_ready(&issue));
         assert_eq!(app.pick("ANB-90".into(), "work".into()), Outcome::Continue);
         assert!(
             app.message
@@ -7055,16 +6508,6 @@ pub(crate) mod tests {
         assert_eq!(app.current().map(|t| t.path.clone()), Some(path));
     }
 
-    #[test]
-    fn plan_gives_way_to_trees_on_a_screen_too_small_for_the_panels() {
-        let mut app = on_plan();
-        app.is_window_focused = true;
-        app.show_panels(false);
-        assert!(!app.is_plan && !app.is_window_focused);
-        app.show_panels(true);
-        assert!(!app.is_plan, "Tab goes there again");
-    }
-
     /// Runs the palette's command answering `query` first.
     fn run_command(app: &mut App, query: &str) -> Outcome {
         app.open_palette();
@@ -7103,9 +6546,13 @@ pub(crate) mod tests {
                 "{panel:?}"
             );
             run_command(&mut app, "issues");
-            assert!(app.is_issues && !app.is_plan, "{panel:?}");
+            assert!(app.is_issues, "{panel:?}");
             let mut app = with();
-            assert_eq!(run_command(&mut app, "planning"), Outcome::Plan);
+            assert_eq!(
+                run_command(&mut app, "new planning"),
+                Outcome::NewPlan,
+                "{panel:?}"
+            );
         }
         // Neither the double nor zoom is offered where there is neither.
         let mut app = crate::marks::tests::in_panels();
@@ -7116,56 +6563,6 @@ pub(crate) mod tests {
                 .iter()
                 .any(|l| l.contains("Zoom") || l.contains("Two windows"))
         );
-    }
-
-    #[test]
-    fn the_help_opens_on_plan_and_any_key_closes_it() {
-        for is_window_focused in [false, true] {
-            let mut app = on_plan();
-            app.is_window_focused = is_window_focused;
-            press(&mut app, KeyCode::Char('?'));
-            assert!(app.is_help);
-            press(&mut app, KeyCode::Char('n'));
-            assert!(!app.is_help && app.is_plan);
-        }
-    }
-
-    #[test]
-    fn plans_cursors_stay_on_theirs_as_others_join_above() {
-        let mut app = with_made();
-        press(&mut app, KeyCode::Char('4'));
-        let mut newer = app.plan_chats[0].clone();
-        newer.job = "j0".into();
-        newer.issues = vec!["ANB-94".into()];
-        app.plan_chats.insert(0, newer);
-        app.plan_at = 1;
-        app.plan_made.insert(
-            "j0".into(),
-            vec![planned("ANB-94", crate::planned::Stage::NotStarted, &[])],
-        );
-        let Outcome::Queue(jobs) = press(&mut app, KeyCode::Char('p')) else {
-            panic!("p picks it up");
-        };
-        let launch = jobs[0].launch.as_ref().unwrap();
-        assert_eq!(launch.ticket.as_ref().unwrap().id, "ANB-90");
-        // The same issue from two chats: j still goes on past it.
-        let mut app = with_made();
-        let mut other = app.plan_chats[0].clone();
-        other.job = "j2".into();
-        app.plan_chats.push(other);
-        let issue = planned("ANB-90", crate::planned::Stage::NotStarted, &[]);
-        app.plan_made.insert("j2".into(), vec![issue]);
-        press(&mut app, KeyCode::Char('4'));
-        press(&mut app, KeyCode::Char('j'));
-        app.hold_cursors();
-        assert_eq!(app.ready_at, 1);
-        // [3], as its issues are read in another order.
-        let mut app = with_made();
-        press(&mut app, KeyCode::Char('3'));
-        press(&mut app, KeyCode::Char('j'));
-        app.plan_made.get_mut("j1").unwrap().reverse();
-        app.hold_cursors();
-        assert_eq!(app.made()[app.made_at].id, "ANB-90");
     }
 
     #[test]
@@ -7198,8 +6595,8 @@ pub(crate) mod tests {
             app.reselect(Some(app.trees[0].path.clone()));
             app.tab = tab;
             app.is_window_focused = true;
-            assert_eq!(press(&mut app, KeyCode::Tab), Outcome::Plan, "{tab:?}");
-            assert!(!app.is_window_focused);
+            assert_eq!(press(&mut app, KeyCode::Tab), Outcome::Continue, "{tab:?}");
+            assert!(app.is_issues && !app.is_window_focused, "{tab:?}");
         }
     }
 
@@ -7248,10 +6645,9 @@ pub(crate) mod tests {
     #[test]
     fn p_lands_on_the_new_tree_once_it_is_listed_unless_the_cursor_has_moved() {
         let picked = || {
-            let mut app = with_made();
+            let mut app = crate::marks::tests::in_panels();
             app.reselect(Some(app.trees[1].path.clone()));
-            press(&mut app, KeyCode::Char('4'));
-            press(&mut app, KeyCode::Char('p'));
+            app.pick_and_land("ANB-90".into(), "work".into());
             app
         };
         let lease = |app: &mut App| {
@@ -7273,97 +6669,6 @@ pub(crate) mod tests {
         let at = app.current().map(|t| t.path.clone());
         lease(&mut app);
         assert_eq!(app.current().map(|t| t.path.clone()), at);
-    }
-
-    #[test]
-    fn i_opens_the_planning_chat_from_the_window_too() {
-        let mut app = with_made();
-        app.is_plan = false;
-        app.reselect(Some(app.trees[0].path.clone()));
-        app.is_window_focused = true;
-        assert_eq!(press(&mut app, KeyCode::Char('I')), Outcome::Plan);
-    }
-
-    #[test]
-    fn ctrl_c_quits_from_the_plan_screen_as_from_any() {
-        let mut app = on_plan();
-        let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
-        assert_eq!(app.handle_key(ctrl_c), Outcome::Quit);
-    }
-
-    #[test]
-    fn a_planning_chats_step_follows_what_reached_it_then_what_it_made() {
-        use crate::scratch::PlanAsk;
-        let mut app = with_made();
-        app.plan_made.clear();
-        app.trees.clear();
-        app.plan_chats[0].issues.clear();
-        let step = |app: &App| app.plan_step(&app.plan_chats[0]);
-        assert_eq!(step(&app), 1);
-        press(&mut app, KeyCode::Char('2'));
-        // Asked, and never delivered.
-        press(&mut app, KeyCode::Char('D'));
-        assert_eq!(step(&app), 1, "not typed to it yet");
-        let name = app.plan_chats[0].name.clone();
-        app.plan_undelivered(&name);
-        assert_eq!(app.plan_delivered(&name), None, "nothing left to deliver");
-        // Delivered, in the order they were asked.
-        press(&mut app, KeyCode::Char('D'));
-        press(&mut app, KeyCode::Char('S'));
-        let mut newer = app.plan_chats[0].clone();
-        (newer.job, newer.name) = ("j2".into(), "plan 2".into());
-        newer.record = "/state/2.json".into();
-        app.plan_chats.push(newer);
-        let record = app.plan_chats[0].record.clone();
-        assert_eq!(app.plan_delivered("plan 2"), None);
-        assert_eq!(app.plan_delivered(&name), Some((record, PlanAsk::Draft)));
-        assert_eq!(step(&app), 2);
-        app.plan_at = 1;
-        press(&mut app, KeyCode::Char('D'));
-        assert!(app.plan_delivered("plan 2").is_some());
-        assert_eq!(app.plan_step(&app.plan_chats[1]), 2, "each has its own");
-        assert_eq!(app.plan_asks.len(), 1, "the first's is still to come");
-        assert!(app.plan_delivered(&name).is_some());
-        assert_eq!(step(&app), 3);
-        // Its issues made, whatever it was asked; then one picked up.
-        app.plan_chats[0].asked = None;
-        app.plan_chats[0].issues = vec!["ANB-90".into()];
-        assert_eq!(step(&app), 4);
-        let job = app.plan_chats[0].job.clone();
-        let made = planned("ANB-90", crate::planned::Stage::Going, &[]);
-        app.plan_made.insert(job, vec![made]);
-        assert_eq!(step(&app), 5);
-        let mut app = with_made();
-        app.plan_made.clear();
-        assert_eq!(app.plan_step(&app.plan_chats[0]), 5, "ANB-41 is in tree 4");
-    }
-
-    #[test]
-    fn n_while_a_planning_chat_starts_starts_no_second_one() {
-        let mut app = on_plan();
-        assert_eq!(press(&mut app, KeyCode::Char('n')), Outcome::NewPlan);
-        app.opening = Some(Opening {
-            agent: "a planning chat".into(),
-            tree: SCRATCH.into(),
-            key: None,
-            failed: None,
-            leases: false,
-            side: None,
-        });
-        assert_ne!(press(&mut app, KeyCode::Char('n')), Outcome::NewPlan);
-    }
-
-    #[test]
-    fn s_creates_only_a_draft_already_shown() {
-        let mut app = on_plan();
-        let Outcome::Send { text, to } = press(&mut app, KeyCode::Char('S')) else {
-            panic!("S sends");
-        };
-        assert_eq!(to[0].job.as_deref(), Some("j1"));
-        assert!(
-            text.contains("show me the draft") && text.contains("/code/here"),
-            "{text}"
-        );
     }
 
     #[test]
@@ -7941,6 +7246,7 @@ pub(crate) mod tests {
             .into_iter()
             .map(|row| match row {
                 ListRow::Tree(tree) => tree.name.clone(),
+                ListRow::Chat(chat) => chat.name.clone(),
                 ListRow::Heading {
                     group,
                     count,
@@ -7949,6 +7255,7 @@ pub(crate) mod tests {
                 } => {
                     let name = match group {
                         Group::Base(base) => base,
+                        Group::Planning => "planning".into(),
                         Group::Backburner => "backburner".into(),
                         Group::Parked => "parked".into(),
                     };
@@ -8311,8 +7618,6 @@ pub(crate) mod tests {
             record: PathBuf::from(format!("/state/scratch/{name}.json")),
             checkout: None,
             scratch: true,
-            issues: Vec::new(),
-            asked: None,
         }
     }
 
@@ -9341,14 +8646,13 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn w_lists_the_workspaces_from_every_panel_and_from_plan_which_takes_the_keys() {
+    fn w_lists_the_workspaces_from_every_panel_and_the_window() {
         let mut app = crate::marks::tests::in_panels();
         app.checkout = PathBuf::from("/repo");
         for panel in Panel::ALL {
             app.panel = panel;
             assert_eq!(press(&mut app, KeyCode::Char('w')), Outcome::Workspaces);
         }
-        app.is_plan = true;
         for is_window_focused in [false, true] {
             app.is_window_focused = is_window_focused;
             assert_eq!(press(&mut app, KeyCode::Char('w')), Outcome::Workspaces);

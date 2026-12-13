@@ -424,66 +424,6 @@ fn with_no_layout_set_treetop_opens_on_numbered_panels_and_number_keys_move_the_
     let _ = fs::remove_dir_all(&root);
 }
 
-/// ANB-113: Plan's steps follow what was typed to the chat, its record keeps
-/// where it is, and with no chats the window explains them.
-#[test]
-fn plans_steps_follow_the_chat_and_are_kept_with_it() {
-    let Workspaces {
-        root, mut screen, ..
-    } = two_workspaces("plan-steps", "");
-    screen.wait_for("the panels", |text| text.contains("[2] Trees"));
-    screen.press("\t");
-    screen.wait_for("the steps explained", |text| {
-        text.contains("No planning chats for here yet.")
-            && text.contains("4 Pick one up            p gives one a fresh tree and an agent")
-    });
-    screen.press("\t\t");
-    screen.wait_for("Trees", |text| text.contains("[2] Trees"));
-    let here = root.join("here").canonicalize().unwrap();
-    let records = root.join("state/treetop/scratch");
-    fs::create_dir_all(&records).unwrap();
-    let record = records.join("1.json");
-    fs::write(
-        &record,
-        serde_json::json!({"job": "j1", "name": "plan 1", "created": 1, "checkout": here})
-            .to_string(),
-    )
-    .unwrap();
-    // A chat with an input box, emptied as each message is sent.
-    write_script(
-        &root.join("bin/claude"),
-        "[ \"$1\" = attach ] || exit 1\n\
-         box() { printf '\\033[2J\\033[H%s\\n❯ \\n\\n\\n\\n\\n%s\\n\\033[2;3H' ────── ──────; }\n\
-         box\nwhile IFS= read -r line; do box; done\n",
-    );
-    screen.press("\t");
-    screen.wait_for("the first step", |text| {
-        text.contains("▸ 1 Talk it through ─ 2 Draft the issues")
-    });
-    for (key, step, kept) in [
-        ("D", "✓ 1 Talk it through ─ ▸ 2 Draft the issues", "draft"),
-        (
-            "S",
-            "✓ 2 Draft the issues ─ ▸ 3 Create them in Linear",
-            "create",
-        ),
-    ] {
-        screen.press(key);
-        screen.wait_for(step, |text| text.contains(step));
-        let record = fs::read_to_string(&record).unwrap();
-        assert!(record.contains(&format!(r#""asked":"{kept}""#)), "{record}");
-    }
-    // Away and back reads its record again.
-    screen.press("\t\t");
-    screen.wait_for("Trees", |text| text.contains("[2] Trees"));
-    screen.press("\t");
-    screen.wait_for("the same step", |text| {
-        text.contains("▸ 3 Create them in Linear")
-    });
-    drop(screen);
-    let _ = fs::remove_dir_all(&root);
-}
-
 /// ANB-112: the Linear panel shows the issue of the tree under the cursor, and
 /// the next tree's as the cursor moves, with no Enter; Enter reads it in the
 /// window and Esc gives the keys back.
@@ -678,11 +618,11 @@ fn w_lists_the_workspaces_and_enter_switches_to_the_one_picked() {
     let _ = fs::remove_dir_all(&root);
 }
 
-/// ANB-106: in the panels layout Tab goes to the Plan screen, where `n`
-/// starts a planning chat for this workspace in no tree, able to read the
-/// repository; one Claude Code will not start says so on the bar, on Plan.
+/// ANB-106, ANB-166: the palette's "New planning chat" starts a planning chat
+/// for this workspace in no tree, able to read the repository; one Claude
+/// Code will not start says so on the bar.
 #[test]
-fn n_on_the_plan_screen_starts_a_planning_chat_that_can_read_the_repository() {
+fn the_palette_starts_a_planning_chat_that_can_read_the_repository() {
     let Workspaces {
         root, mut screen, ..
     } = two_workspaces("plan", "layout = \"panels\"\n");
@@ -697,12 +637,9 @@ fn n_on_the_plan_screen_starts_a_planning_chat_that_can_read_the_repository() {
             asked.display()
         ),
     );
-    screen.press("\t");
-    screen.wait_for("the Plan screen", |text| {
-        text.contains("[2] Planning chats")
-            && text.lines().last().unwrap_or("").starts_with(" PLAN ")
-    });
-    screen.press("n");
+    screen.press("\x10");
+    screen.wait_for("the palette", |text| text.contains("┌ Commands"));
+    screen.press("new planning\r");
     screen.wait_for("the start's failure on the bar", |text| {
         text.lines()
             .last()
@@ -715,141 +652,6 @@ fn n_on_the_plan_screen_starts_a_planning_chat_that_can_read_the_repository() {
             && said.contains(&format!("--add-dir {}", here.display())),
         "{said}"
     );
-    assert!(
-        screen.text().contains("[2] Planning chats"),
-        "still on Plan"
-    );
-    drop(screen);
-    let _ = fs::remove_dir_all(&root);
-}
-
-#[test]
-fn what_a_planning_chat_made_fills_its_bar_and_p_picks_up_the_ready_one_on_trees() {
-    let Workspaces {
-        root, mut screen, ..
-    } = two_workspaces("planned", "layout = \"panels\"\n");
-    screen.wait_on("here");
-    let here = root.join("here").canonicalize().unwrap();
-    // Linear as a ticket plugin: ANB-90 in Backlog, ANB-91 blocked by it.
-    let plugins = root.join("config/treetop/plugins");
-    fs::create_dir_all(&plugins).unwrap();
-    write_script(
-        &plugins.join("tix"),
-        r#"read -r request
-case "$request" in
-*'"describe"'*) echo '{"ok":true,"result":{"protocol":1,"name":"tix","kind":"tickets","ops":["list","get"]}}' ;;
-*'"ANB-90"'*) echo '{"ok":true,"result":{"id":"ANB-90","title":"Read what chats made","state":"Backlog","project":"treetop panels"}}' ;;
-*'"ANB-91"'*) echo '{"ok":true,"result":{"id":"ANB-91","title":"Pick up from Plan","state":"Backlog","project":"treetop panels","links":[{"id":"ANB-90","kind":"blocked by"}]}}' ;;
-*) echo '{"ok":true,"result":{"tickets":[]}}' ;;
-esac
-"#,
-    );
-    fs::write(
-        root.join("config/treetop/config.toml"),
-        format!(
-            "layout = \"panels\"\n[issues.tix]\nplugin = \"tix\"\n[repos.\"{}\"]\nissues = \"tix\"\n",
-            here.display()
-        ),
-    )
-    .unwrap();
-    // A planning chat for this workspace, whose transcript shows
-    // `keel linear create` making both, and a create line it only read.
-    let records = root.join("state/treetop/scratch");
-    fs::create_dir_all(&records).unwrap();
-    fs::write(
-        records.join("1.json"),
-        serde_json::json!({"job": "j1", "name": "plan 1", "created": 1, "checkout": here})
-            .to_string(),
-    )
-    .unwrap();
-    let claude = root.join("home/.claude");
-    fs::create_dir_all(claude.join("jobs/j1")).unwrap();
-    fs::write(claude.join("jobs/j1/state.json"), r#"{"sessionId":"s1"}"#).unwrap();
-    fs::create_dir_all(claude.join("projects/here")).unwrap();
-    let call = |id: &str, command: &str, output: &str| {
-        let used = serde_json::json!({"type": "assistant", "message": {"content": [
-            {"type": "tool_use", "id": id, "name": "Bash", "input": {"command": command}}
-        ]}});
-        let result = serde_json::json!({"type": "user", "message": {"content": [
-            {"type": "tool_result", "tool_use_id": id, "content": output}
-        ]}});
-        format!("{used}\n{result}\n")
-    };
-    let made =
-        |id: &str| format!("{id} https://linear.app/a/issue/{id}/x (team ANB, workspace anb)");
-    fs::write(
-        claude.join("projects/here/s1.jsonl"),
-        call("t1", "cat notes.md", &made("ANB-7"))
-            + &call("t2", "keel linear create --title a", &made("ANB-90"))
-            + &call("t3", "keel linear create --title b", &made("ANB-91")),
-    )
-    .unwrap();
-
-    screen.press("\t");
-    screen.wait_for(
-        "the chat's issues on [2] and the ready one on [3]",
-        |text| {
-            text.contains("project treetop panels")
-                && text.contains("░░░░░░░░░░░░░░░░ 0 done · 0 going · 2")
-                && text.contains("⊘ ANB-90")
-                && text.contains("[4] Ready to pick up 1")
-        },
-    );
-    let shown = screen.text();
-    assert!(
-        !shown.contains("ANB-7 "),
-        "a create line only read: {shown}"
-    );
-    let ready_row = shown
-        .lines()
-        .find(|l| l.contains("Read what chats made") && l.contains("ready"));
-    assert!(ready_row.is_some(), "{shown}");
-    // The record keeps what the transcript showed.
-    let record = fs::read_to_string(records.join("1.json")).unwrap();
-    assert!(
-        record.contains(r#""issues":["ANB-90","ANB-91"]"#),
-        "{record}"
-    );
-
-    // It goes to Trees, leases a fresh tree for it and starts its agent,
-    // and lands on that tree once it is listed.
-    let stub = root.join("bin/treehouse");
-    let said = fs::read_to_string(&stub).unwrap();
-    let before =
-        fs::read_to_string(root.join(format!("cache/treetop/{}.json", cache_key(&here)))).unwrap();
-    let tree = root.join("here-trees/20");
-    let mut trees: serde_json::Value = serde_json::from_str(&before).unwrap();
-    let mut leased = trees[0].clone();
-    leased["name"] = "20".into();
-    leased["branch"] = "anb-90".into();
-    leased["path"] = tree.to_str().unwrap().into();
-    trees.as_array_mut().unwrap().push(leased);
-    let after = trees.to_string();
-    write_script(
-        &stub,
-        &format!(
-            "if [ \"$1\" = get ]; then\n\
-             git -C {here} worktree add -q -b anb-90 {tree} >&2\n\
-             echo '{{\"path\":\"{tree}\",\"lease_id\":\"L1\"}}'; exit 0\nfi\n\
-             if [ -d {tree} ]; then case \"$(git rev-parse --path-format=absolute --git-common-dir)\" in\n\
-             {here}/*) echo '{after}'; exit 0 ;;\nesac; fi\n{rest}",
-            here = here.display(),
-            tree = tree.display(),
-            rest = said.trim_start_matches("#!/bin/sh\n"),
-        ),
-    );
-    write_script(
-        &root.join("bin/claude"),
-        "case \"$1\" in\n--bg) echo 'claude attach new20' ;;\n\
-         agents) echo '[{\"id\":\"new20\"}]' ;;\n*) exit 1 ;;\nesac\n",
-    );
-    screen.press("4");
-    screen.press("p");
-    screen.wait_for("the new tree in the window, on the Trees screen", |text| {
-        text.contains("[2] Trees")
-            && !text.contains("[2] Planning chats")
-            && text.contains("[1] Tree 20 · anb-90 · ANB-90 from plan 1 (I)")
-    });
     drop(screen);
     let _ = fs::remove_dir_all(&root);
 }
@@ -877,82 +679,7 @@ fn a_dialog_open_over_the_panels_has_a_bar_of_its_mode_alone() {
     let _ = fs::remove_dir_all(&root);
 }
 
-/// ANB-106: a planning chat opens in [1] as a tree's chat tab does, with
-/// Normal and Insert, and leaving Plan leaves nothing of it on Trees.
-#[test]
-fn a_planning_chat_opens_in_the_window_with_normal_and_insert() {
-    let Workspaces {
-        root, mut screen, ..
-    } = two_workspaces("plan-chat", "");
-    let here = root.join("here").canonicalize().unwrap();
-    let records = root.join("state/treetop/scratch");
-    fs::create_dir_all(&records).unwrap();
-    for n in [1, 2] {
-        fs::write(
-            records.join(format!("{n}.json")),
-            serde_json::json!({"job": format!("j{n}"), "name": format!("plan {n}"),
-                "created": 10 - n, "checkout": here})
-            .to_string(),
-        )
-        .unwrap();
-    }
-    write_script(
-        &root.join("bin/claude"),
-        "[ \"$1\" = attach ] || exit 1\necho \"chat $2 is open\"\n\
-         while read -r line; do echo \"$2 heard $line\"; done\n",
-    );
-    let bar_is =
-        |mode: &'static str| move |text: &str| text.lines().last().unwrap_or("").starts_with(mode);
-    screen.wait_for("the panels", |text| text.contains("[2] Trees"));
-    screen.press("\t");
-    screen.wait_for("the planning chats", |text| text.contains("plan 1"));
-    // Enter opens it in [1], in Normal: the panels stay, nothing floats.
-    screen.press("\r");
-    screen.wait_for("the chat in [1]", |text| {
-        text.contains("chat j1 is open")
-            && text.contains("┐┌ [1] plan 1 ─")
-            && text.contains("[3] Made from it")
-            && !text.contains("back to treetop")
-    });
-    screen.wait_for("Normal", bar_is(" NORMAL "));
-    screen.press("i");
-    screen.wait_for("Insert", bar_is(" INSERT   Ctrl+Q normal"));
-    // Capitals, digits and Tab are the chat's, not Plan's keys.
-    screen.press("Split 2 S\r");
-    screen.wait_for("what was typed, heard", |text| {
-        text.contains("j1 heard Split 2 S")
-    });
-    screen.press("\x11");
-    screen.wait_for("Normal again", bar_is(" NORMAL "));
-    screen.press("\x1b");
-    screen.wait_for("Plan's own keys", bar_is(" PLAN "));
-    // Another chat under the cursor is another chat in [1].
-    screen.press("j");
-    screen.wait_for("[1] on the other chat", |text| {
-        text.contains("┐┌ [1] plan 2 ─") && !text.contains("chat j1 is open")
-    });
-    screen.press("i");
-    screen.wait_for("its chat, in Insert", |text| {
-        text.contains("chat j2 is open") && bar_is(" INSERT ")(text)
-    });
-    screen.press("\x11");
-    screen.wait_for("Normal in it", bar_is(" NORMAL "));
-    // On to Issues, under the same top row, and back on Trees.
-    screen.press("\t");
-    screen.wait_for("Issues", |text| {
-        text.contains("no issue source for this repository")
-            && text.starts_with("  Trees   Plan   Issues ")
-            && !text.contains("chat j2 is open")
-    });
-    screen.press("\t");
-    screen.wait_for("Trees, the planning chat gone", |text| {
-        text.contains("[2] Trees") && !text.contains("chat j2 is open") && bar_is(" PANEL 2 ")(text)
-    });
-    drop(screen);
-    let _ = fs::remove_dir_all(&root);
-}
-
-/// ANB-122: on the panels Issues is drawn as Trees and Plan are, the list in
+/// ANB-122: on the panels Issues is drawn as Trees is, the list in
 /// [2] and the issue under the cursor whole in [1]; `1` gives [1] the keys
 /// and `2` gives them back, the other digits pick no view,
 /// and p still picks the issue up. ANB-123: [3] under [2] names the project
@@ -999,11 +726,9 @@ esac
     };
     screen.wait_for("the panels", |text| text.contains("[2] Trees"));
     screen.press("\t");
-    screen.wait_for("Plan", |text| text.contains("[2] Planning chats"));
-    screen.press("\t");
     screen.wait_for("Issues on the panels, the first issue in [1]", |text| {
         let row = titles(text);
-        text.starts_with("  Trees   Plan   Issues ")
+        text.starts_with("  Trees   Issues ")
             && row.contains("┌ [2] Issues  tix  · 2 issues ")
             && row.find("[1] ANB-90 Show the rail") > row.find("[2] Issues")
             && text.contains("Draw it as a rail.")
@@ -1124,10 +849,11 @@ esac
     let _ = fs::remove_dir_all(&root);
 }
 
-/// ANB-106: the chat `n` starts is the one that opens, wherever the cursor
-/// was, and what is typed next goes to it.
+/// ANB-106, ANB-166: the chat the palette starts is the one that opens,
+/// whichever planning chat the cursor is on, and what is typed next goes to
+/// it.
 #[test]
-fn n_on_plan_opens_the_chat_it_started_not_the_one_under_the_cursor() {
+fn the_palette_opens_the_planning_chat_it_started_not_the_one_under_the_cursor() {
     let Workspaces {
         root, mut screen, ..
     } = two_workspaces("plan-new", "");
@@ -1151,17 +877,15 @@ fn n_on_plan_opens_the_chat_it_started_not_the_one_under_the_cursor() {
          *) exit 1 ;;\nesac\n",
     );
     screen.wait_for("the panels", |text| text.contains("[2] Trees"));
-    screen.press("\t");
-    screen.wait_for("the planning chats", |text| text.contains("plan 1"));
-    // Down to the last of them, the oldest.
-    screen.press("jj");
-    screen.wait_for("the last chat", |text| text.contains("┌ [1] plan 1 ─"));
-    screen.press("n");
-    screen.wait_for("the new chat, ready to type to", |text| {
-        text.contains("┌ [1] plan 4 ─")
-            && text.contains("chat new4 is open")
-            && text.lines().last().unwrap_or("").starts_with(" INSERT ")
+    screen.wait_for("the planning chats", |text| {
+        text.contains("plan 1") && text.contains("Planning 3")
     });
+    // Down to the last of them, the oldest.
+    screen.press("G");
+    screen.press("\x10");
+    screen.wait_for("the palette", |text| text.contains("┌ Commands"));
+    screen.press("new planning\r");
+    screen.wait_for("the new chat", |text| text.contains("chat new4 is open"));
     screen.press("hello\r");
     screen.wait_for("the new chat hearing it", |text| {
         text.contains("new4 heard hello")
@@ -1205,7 +929,7 @@ fn add_tree(root: &Path, name: &str, number: &str, branch: Option<&str>) {
 }
 
 /// ANB-102: the next key clears what the bar says, so it shows the keys of
-/// what has them again, on Trees and on Plan.
+/// what has them again.
 #[test]
 fn a_message_on_the_bar_gives_way_to_the_keys_at_the_next_one() {
     let Workspaces {
@@ -1219,20 +943,14 @@ fn a_message_on_the_bar_gives_way_to_the_keys_at_the_next_one() {
     screen.wait_for("why not", bar_has("nothing has failed on tree 1's PR"));
     screen.press("4");
     screen.wait_for("[4]'s keys", bar_has("Enter info"));
-    screen.press("\t");
-    screen.wait_for("Plan", bar_has("new chat"));
-    screen.press("D");
-    screen.wait_for("why not", bar_has("no planning chat yet"));
-    screen.press("j");
-    screen.wait_for("Plan's keys", bar_has("draft issues"));
     drop(screen);
     let _ = fs::remove_dir_all(&root);
 }
 
-/// ANB-106: a planning chat left starting with Esc is on Plan's list once it
-/// is up, to open from there.
+/// ANB-106, ANB-166: a planning chat left starting with Esc is on the board
+/// under Planning once it is up, to open from there.
 #[test]
-fn a_planning_chat_left_starting_joins_the_list_on_plan() {
+fn a_planning_chat_left_starting_joins_the_board() {
     let Workspaces {
         root, mut screen, ..
     } = two_workspaces("plan-esc", "");
@@ -1243,20 +961,22 @@ fn a_planning_chat_left_starting_joins_the_list_on_plan() {
          attach) echo \"chat $2 is open\"; exec sleep 600 ;;\n*) exit 1 ;;\nesac\n",
     );
     screen.wait_for("the panels", |text| text.contains("[2] Trees"));
-    screen.press("\t");
-    screen.wait_for("Plan", |text| text.contains("none yet: n starts one"));
-    screen.press("n");
+    screen.press("\x10");
+    screen.wait_for("the palette", |text| text.contains("┌ Commands"));
+    screen.press("new planning\r");
     screen.wait_for("it starting", |text| {
         text.contains("starting") || text.contains("opening")
     });
     screen.press("\x1b");
-    screen.wait_for("it in the list, said so", |text| {
-        text.contains("○ plan 1")
+    screen.wait_for("it on the board, said so", |text| {
+        text.contains("Planning 1")
+            && text.contains("plan 1")
             && text
                 .lines()
                 .last()
-                .is_some_and(|bar| bar.contains("plan 1 is ready; Enter on it opens it"))
+                .is_some_and(|bar| bar.contains("plan 1 is ready; it is on the board"))
     });
+    screen.press("G");
     screen.press("\r");
     screen.wait_for("its chat", |text| text.contains("chat new1 is open"));
     drop(screen);
@@ -1292,8 +1012,9 @@ fn the_palettes_rename_is_of_the_tree_it_names_from_any_panel() {
 }
 
 /// ANB-133: `to_window` rebound in `[keys]` is the key that leaves Insert,
-/// the bar says so, and the Ctrl+Q it took from treetop stays in the chat as
-/// any other key does, as does a window key such as a rebound `next_tab`.
+/// the bar says so, and the Ctrl+Q it took from treetop stays in the
+/// terminal as any other key does, as does a window key such as a rebound
+/// `next_tab`. On tree 1's shell, a terminal in the window as a chat is.
 #[test]
 fn a_rebound_to_window_leaves_insert_and_ctrl_q_stays_in_the_chat() {
     let Workspaces {
@@ -1302,27 +1023,25 @@ fn a_rebound_to_window_leaves_insert_and_ctrl_q_stays_in_the_chat() {
         "rebound-insert",
         "[keys]\nto_window = \"f18\"\nnext_tab = \"L\"\n",
     );
-    let here = root.join("here").canonicalize().unwrap();
-    let records = root.join("state/treetop/scratch");
-    fs::create_dir_all(&records).unwrap();
-    fs::write(
-        records.join("1.json"),
-        serde_json::json!({"job": "j1", "name": "plan 1", "created": 9, "checkout": here})
-            .to_string(),
-    )
-    .unwrap();
     write_script(
-        &root.join("bin/claude"),
-        "[ \"$1\" = attach ] || exit 1\necho \"chat $2 is open\"\n\
-         while read -r line; do echo \"$2 heard $line\"; done\n",
+        &root.join("bin/shell"),
+        "echo \"shell is open\"\nwhile read -r line; do echo \"shell heard $line\"; done\n",
     );
     let bar_is =
         |mode: &'static str| move |text: &str| text.lines().last().unwrap_or("").starts_with(mode);
     screen.wait_for("the panels", |text| text.contains("[2] Trees"));
-    screen.press("\t");
-    screen.wait_for("the planning chats", |text| text.contains("plan 1"));
-    screen.press("\r");
-    screen.wait_for("the chat in [1]", |text| text.contains("chat j1 is open"));
+    // The window on tree 1 steps to its shell tab, which starts its shell.
+    let opened = Instant::now();
+    while !screen.text().contains("shell is open") {
+        assert!(
+            opened.elapsed() < Duration::from_secs(20),
+            "{}",
+            screen.text()
+        );
+        screen.press("L");
+        std::thread::sleep(Duration::from_millis(700));
+    }
+    screen.press("1");
     screen.press("i");
     screen.wait_for("Insert, naming F18", bar_is(" INSERT   F18 normal"));
     // Ctrl+Q is the chat's now, as a key treetop does not take: it leaves
@@ -1330,11 +1049,26 @@ fn a_rebound_to_window_leaves_insert_and_ctrl_q_stays_in_the_chat() {
     // flow control rather than a character.
     screen.press("aL\x11b\r");
     screen.wait_for("still Insert, the line heard", |text| {
-        text.contains("j1 heard aLb") && bar_is(" INSERT ")(text)
+        text.contains("shell heard aLb") && bar_is(" INSERT ")(text)
     });
     // F18, as xterm sends it, Shift+F6, drops to Normal.
     screen.press("\x1b[17;2~");
     screen.wait_for("Normal", bar_is(" NORMAL "));
+    drop(screen);
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// ANB-166: a `[keys]` naming an action the Plan screen had, which stopped
+/// treetop before, opens it, the bar saying what it ignores.
+#[test]
+fn a_retired_action_in_keys_opens_treetop_saying_so_on_the_bar() {
+    let Workspaces { root, screen, .. } =
+        two_workspaces("retired-keys", "[keys]\nplan_new = \"n\"\n");
+    screen.wait_for("the warning on the bar", |text| {
+        text.lines()
+            .last()
+            .is_some_and(|bar| bar.contains("keys.plan_new: treetop no longer has this action"))
+    });
     drop(screen);
     let _ = fs::remove_dir_all(&root);
 }
@@ -1349,8 +1083,6 @@ fn the_issues_screen_follows_a_rebound_key() {
     let bar_has =
         |what: &'static str| move |text: &str| text.lines().last().unwrap_or("").contains(what);
     screen.wait_for("the panels", |text| text.contains("[2] Trees"));
-    screen.press("\t");
-    screen.wait_for("Plan", bar_has("new chat"));
     screen.press("\t");
     screen.wait_for("Issues, naming P", bar_has("P pick up"));
     drop(screen);

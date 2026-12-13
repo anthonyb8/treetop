@@ -73,6 +73,21 @@ fn a_misspelt_action_stops_treetop_before_it_opens() {
     }
 }
 
+/// ANB-166: a `[keys]` written for the Plan screen still lists, saying on
+/// stderr what it ignores, rather than stopping as a misspelt action does.
+#[test]
+fn a_retired_action_is_named_on_stderr_and_the_keys_still_list() {
+    let out = treetop(&config_home("retired", "plan_new = \"n\""), Some("keys"));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("treetop: keys.plan_new: treetop no longer has this action"),
+        "{stderr}"
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(keys_of(&stdout, "trees", "new_agent").as_deref(), Some("n"));
+}
+
 #[test]
 fn init_adds_every_action_commented_out_and_once_only() {
     let home = config_home("init", "");

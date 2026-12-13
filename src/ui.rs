@@ -21,8 +21,7 @@ use ratatui::widgets::{
 use crate::agents::{Agent, Status};
 use crate::app::{
     App, DiffView, Group, Item, JobState, ListRow, LogEntry, Opening, Outcome, Panel, Pending,
-    Phone, Picker, PlanState, PortMenu, Reach, Review, SCRATCH, ScratchMenu, Shipping, WindowTab,
-    Zoom,
+    Phone, Picker, PortMenu, Reach, Review, SCRATCH, ScratchMenu, Shipping, WindowTab, Zoom,
 };
 use crate::assistant;
 use crate::chat::Chat;
@@ -161,9 +160,9 @@ const HELP: [(&str, &[HelpRow]); 7] = [
     ),
 ];
 
-/// The same for the panels layout, whose keys differ: its panels, the
-/// workspaces and Plan in place of the table's windows and zoom.
-const PANELS_HELP: [(&str, &[HelpRow]); 9] = [
+/// The same for the panels layout, whose keys differ: its panels and the
+/// workspaces in place of the table's windows and zoom.
+const PANELS_HELP: [(&str, &[HelpRow]); 8] = [
     (
         "Agents",
         &[
@@ -183,23 +182,10 @@ const PANELS_HELP: [(&str, &[HelpRow]); 9] = [
         ],
     ),
     (
-        "Plan",
-        &[
-            (&[Bound(Action::PlanNew)], "new planning chat"),
-            (
-                &[Bound(Action::PlanDraft), Bound(Action::PlanCreate)],
-                "draft, create issues",
-            ),
-            (&[Bound(Action::PickUp)], "pick an issue up"),
-            (&[Fixed("1")], "its chat"),
-            (&[Fixed("2-4")], "its panels"),
-        ],
-    ),
-    (
         "Screens",
         &[
-            (&[Fixed("Tab")], "Plan, Issues"),
-            (&[Bound(Action::Issue)], "tree's plan, issue"),
+            (&[Fixed("Tab")], "Issues"),
+            (&[Bound(Action::Issue)], "tree's issue"),
             (
                 &[Bound(Action::IssueStatus), Bound(Action::IssueComment)],
                 "status, comment, in [3]",
@@ -394,11 +380,6 @@ pub fn draw(
                 screen.draw(frame, area, &palette(), app);
             }
         }
-        None if app.is_plan => {
-            let rows = screen_rows(app, frame.area());
-            draw_plan(frame, app, rows.main, chat);
-            draw_footer(frame, app, rows.footer, true);
-        }
         None => {
             let rows = screen_rows(app, frame.area());
             let windows = windows(app, rows.main);
@@ -471,7 +452,7 @@ pub fn draw(
             if let Some(area) = windows.window {
                 let screen = frame.area();
                 let (cursor_area, other_area) = pane_areas(app, area);
-                let shown = chat.filter(|c| !floats(app, is_popup_chat(app, c), screen));
+                let shown = chat.filter(|c| !floats(app, is_popup_chat(c), screen));
                 let pane = Pane {
                     is_alone: other_area.is_none() && app.other_window().is_some(),
                     ..cursor_pane(app)
@@ -490,7 +471,7 @@ pub fn draw(
     if let Some(top) = screen_rows(app, frame.area()).top {
         draw_top(frame, app, top);
     }
-    let popup_chat = chat.filter(|c| floats(app, is_popup_chat(app, c), frame.area()));
+    let popup_chat = chat.filter(|c| floats(app, is_popup_chat(c), frame.area()));
     let floating_tab = !app.is_issues
         && floats(app, false, frame.area())
         && (app.has_keys_on(WindowTab::Diff) || app.has_keys_on(WindowTab::Pr));
@@ -1988,6 +1969,7 @@ fn draw_table(frame: &mut Frame, app: &App, area: Rect, fold: bool, compact: boo
                 }
                 Row::new(pick(cells))
             }
+            ListRow::Chat(chat) => Row::new(pick(chat_row(app, chat, compact, room))),
         });
     }
     let widths: Vec<Constraint> = columns.iter().map(|(_, width, _)| *width).collect();
@@ -2018,12 +2000,45 @@ fn window_marks(app: &App, tree: &Tree) -> Span<'static> {
     Span::styled(marks, fg(theme().title))
 }
 
-/// A shelf's heading's words, shortened whole to `room` columns in [2] Trees.
+/// A planning chat's cells, in the full table's column order: what it is
+/// doing under STATUS and its name under BRANCH, as a tree's agent and
+/// branch are; in [2] Trees, both in its AGENT cell `room` wide.
+fn chat_row(
+    app: &App,
+    chat: &crate::scratch::Scratch,
+    compact: bool,
+    room: usize,
+) -> Vec<Cell<'static>> {
+    let status = app.plan_state(chat);
+    let (mark, style) = agent_style(Some(status));
+    let said = Span::styled(format!("{mark} {}", status_words(Some(status))), style);
+    let name = if compact {
+        let left = room.saturating_sub(said.width() + 2);
+        Cell::from(Line::from(vec![
+            said,
+            Span::raw(format!("  {}", fit(&chat.name, left))),
+        ]))
+    } else {
+        Cell::from(Line::from(said))
+    };
+    // The panels' AGENT column holds both; the table's STATUS and BRANCH.
+    let mut cells = vec![Cell::from(""); 6];
+    if compact {
+        cells[5] = name;
+    } else {
+        cells[2] = name;
+        cells[4] = Cell::from(chat.name.clone());
+    }
+    cells
+}
+
+/// A heading's words, shortened whole to `room` columns in [2] Trees.
 fn shelf_words(group: &Group, count: usize, room: usize) -> Option<Cell<'static>> {
     let words = match group {
         Group::Parked => format!("{count} set aside"),
         Group::Backburner => format!("{count} not now"),
-        _ => return None,
+        Group::Planning => format!("Planning {count}"),
+        Group::Base(_) => return None,
     };
     Some(Cell::from(fit(&words, room)).style(fg(theme().muted)))
 }
@@ -2037,6 +2052,7 @@ fn heading_row(group: &Group, count: usize, waiting: usize, is_folded: bool) -> 
     let (label, name) = match group {
         // A board's own trees are under its title, not a heading.
         Group::Base(base) => ("base", format!("{base}  {count}")),
+        Group::Planning => ("planning", format!("{count} chats")),
         Group::Backburner => ("backburner", format!("{count} not now")),
         Group::Parked => ("parked", format!("{count} set aside")),
     };
@@ -2348,7 +2364,7 @@ fn footer_left(app: &App, is_panels: bool, room: usize) -> Line<'static> {
         if !app.is_inserting() && !help.is_empty() {
             keys.push((help, "help"));
         }
-        let on_trees = app.panel == Panel::Trees && !app.is_window_focused && !app.is_plan;
+        let on_trees = app.panel == Panel::Trees && !app.is_window_focused;
         // On a tree, the key that moves its PR on, after the cursor's own.
         let is_one = on_trees && app.marked.is_empty();
         let ship = app.current().and_then(|tree| tree.ship.as_ref());
@@ -2388,7 +2404,6 @@ fn push_keys(spans: &mut Vec<Span<'static>>, keys: &[(impl fmt::Display, &str)],
 /// the keys where the table's would say TABLE.
 fn badge(app: &App, is_panels: bool) -> String {
     match Mode::of(app) {
-        Mode::Table if app.is_plan => " PLAN ".to_string(),
         Mode::Table if is_panels && !app.marked.is_empty() => {
             format!(" {} MARKED ", app.marked.len())
         }
@@ -2423,32 +2438,7 @@ fn panel_keys(app: &App) -> Vec<(String, &'static str)> {
     if app.is_window_focused && app.dialog.is_some() {
         return answer_keys(app);
     }
-    let keys: &[HelpRow] = if app.is_plan && app.plan_focus >= 3 && !app.is_window_focused {
-        &[
-            (&[Fixed("j/k")], "move"),
-            (&[Bound(Action::PickUp)], "pick it up"),
-            (&[Fixed("2-4")], "panels"),
-            (&[Fixed("Tab")], "Issues"),
-        ]
-    } else if app.is_plan && !app.is_window_focused {
-        &[
-            (&[Fixed("j/k")], "move"),
-            (&[Bound(Action::PlanNew)], "new chat"),
-            (&[Fixed("Enter")], "open"),
-            (&[Bound(Action::PlanDraft)], "draft issues"),
-            (&[Bound(Action::PlanCreate)], "create in Linear"),
-            (&[Fixed("2-4")], "panels"),
-            (&[Fixed("Tab")], "Issues"),
-        ]
-    } else if app.is_plan {
-        &[
-            (&[Bound(Action::Insert)], "insert"),
-            (&[Fixed("j/k")], "scroll"),
-            (&[Fixed("Esc")], "back"),
-            (&[Fixed("2-4")], "panels"),
-            (&[Fixed("Tab")], "Issues"),
-        ]
-    } else if app.is_window_focused && app.shown_tab() == WindowTab::Diff {
+    let keys: &[HelpRow] = if app.is_window_focused && app.shown_tab() == WindowTab::Diff {
         &[
             (&[Fixed("j/k")], "scroll"),
             (&[Bound(Action::NextFile), Bound(Action::PrevFile)], "files"),
@@ -2511,6 +2501,15 @@ fn panel_keys(app: &App) -> Vec<(String, &'static str)> {
             Panel::Info => &[
                 (&[Fixed("Enter")], "info"),
                 (&[Fixed("1")], "window"),
+                (&[Fixed("2-4")], "panels"),
+            ],
+            // A planning chat's row: it opens, and is no tree to act on.
+            Panel::Trees if app.current_chat().is_some() => &[
+                (&[Fixed("j/k")], "move"),
+                (&[Fixed("Enter")], "open"),
+                (&[Bound(Action::Insert)], "type to it"),
+                (&[Bound(Action::Workspaces)], "workspaces"),
+                (&[Bound(Action::Filter)], "filter"),
                 (&[Fixed("2-4")], "panels"),
             ],
             Panel::Trees => &[
@@ -2657,7 +2656,7 @@ const LINEAR_ROWS: u16 = 5;
 const INFO_ROWS: u16 = 7;
 
 /// The panels' columns down the left of `main` and their window's on the
-/// right, the same on Trees and Plan.
+/// right, the same on Trees and Issues.
 fn panel_columns(main: Rect) -> [Rect; 2] {
     let columns = (main.width * PANELS_SHARE / 100).clamp(PANELS_MIN_COLUMNS, PANELS_MAX_COLUMNS);
     Layout::horizontal([Constraint::Length(columns), Constraint::Fill(1)]).areas(main)
@@ -2843,123 +2842,7 @@ pub fn usage_overflow(app: &App, screen: Rect) -> u16 {
         .saturating_sub(inner.height)
 }
 
-/// Inside the Plan screen's window: its steps, then its chat.
-fn plan_window(window: Rect) -> [Rect; 2] {
-    let inner = Block::bordered().inner(window);
-    Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(inner)
-}
-
-/// The action that goes on from a Plan step, and what it does.
-type NextStep = Option<(Action, &'static str)>;
-
-/// Plan's steps: what each is called, whole and in short, and the action
-/// that goes on to the next.
-const PLAN_STEPS: [(&str, &str, NextStep); 4] = [
-    (
-        "Talk it through",
-        "Talk",
-        Some((Action::PlanDraft, "drafts them")),
-    ),
-    (
-        "Draft the issues",
-        "Draft",
-        Some((Action::PlanCreate, "creates them")),
-    ),
-    ("Create them in Linear", "Create", None),
-    (
-        "Pick one up",
-        "Pick up",
-        Some((Action::PickUp, "picks one up")),
-    ),
-];
-
-/// Plan's steps on one row of `width`, those before `at` ticked and it picked
-/// out, then the key for what comes next, where `keymap` has it, where there
-/// is room.
-fn plan_steps(at: usize, width: usize, keymap: &Keymap) -> Line<'static> {
-    let t = theme();
-    let row = |is_short: bool| {
-        let mut spans = vec![Span::raw(" ")];
-        for (n, (whole, short, _)) in PLAN_STEPS.iter().enumerate() {
-            if n > 0 {
-                spans.push(Span::styled(" ─ ", fg(t.border)));
-            }
-            let name = format!("{} {}", n + 1, if is_short { short } else { whole });
-            spans.push(match (n + 1).cmp(&at) {
-                std::cmp::Ordering::Less => Span::styled(format!("✓ {name}"), fg(t.success)),
-                std::cmp::Ordering::Equal => Span::styled(
-                    format!("▸ {name}"),
-                    fg(t.warning).add_modifier(Modifier::BOLD),
-                ),
-                std::cmp::Ordering::Greater => Span::styled(name, fg(t.muted)),
-            });
-        }
-        Line::from(spans)
-    };
-    let mut line = row(false);
-    if line.width() > width {
-        line = row(true);
-    }
-    let next = at
-        .checked_sub(1)
-        .and_then(|n| PLAN_STEPS.get(n))
-        .and_then(|(_, _, next)| *next)
-        .map(|(action, does)| (keymap.label(action), does))
-        .filter(|(key, _)| !key.is_empty());
-    if let Some((key, does)) = next
-        && line.width() + 4 + Line::raw(key.as_str()).width() + does.len() <= width
-    {
-        line.push_span(Span::styled(
-            format!("   {key}"),
-            fg(t.info).add_modifier(Modifier::BOLD),
-        ));
-        line.push_span(Span::styled(format!(" {does}"), fg(t.muted)));
-    }
-    line
-}
-
-/// How Plan works, a line a step, for a workspace with no planning chats,
-/// each with its key where `keymap` has it.
-fn plan_explained(workspace: &str, keymap: &Keymap) -> Vec<Line<'static>> {
-    const DOES: [(Action, &str); 4] = [
-        (Action::PlanNew, "starts a chat; say what you want built"),
-        (
-            Action::PlanDraft,
-            "asks it for a draft, and creates nothing",
-        ),
-        (Action::PlanCreate, "creates them as drafted"),
-        (Action::PickUp, "gives one a fresh tree and an agent"),
-    ];
-    let t = theme();
-    let mut lines = vec![
-        Line::styled(
-            format!("No planning chats for {workspace} yet."),
-            fg(t.muted),
-        ),
-        Line::raw(""),
-    ];
-    for (n, ((name, ..), (action, does))) in PLAN_STEPS.iter().zip(DOES).enumerate() {
-        let key = keymap.label(action);
-        let mut spans = vec![
-            Span::styled(format!("{} ", n + 1), fg(t.muted)),
-            Span::styled(
-                format!("{name:<23}"),
-                Style::new().add_modifier(Modifier::BOLD),
-            ),
-        ];
-        if !key.is_empty() {
-            spans.push(Span::styled(
-                format!("{key} "),
-                fg(t.info).add_modifier(Modifier::BOLD),
-            ));
-            spans.push(Span::styled(does, fg(t.muted)));
-        }
-        lines.push(Line::from(spans));
-    }
-    lines
-}
-
-/// A planned issue's mark and colour by where it stands.
+/// An issue's mark and colour by where it stands.
 fn planned_mark(app: &App, issue: &crate::planned::Planned) -> (&'static str, Color) {
     use crate::planned::Stage;
     let t = theme();
@@ -2970,121 +2853,6 @@ fn planned_mark(app: &App, issue: &crate::planned::Planned) -> (&'static str, Co
         Stage::NotStarted if app.tree_of_ticket(&issue.id).is_some() => ("◑", t.warning),
         Stage::NotStarted => ("○", t.muted),
     }
-}
-
-/// [3] Made from it: the project the chat under [2]'s cursor made, under a
-/// bar of its issues done, going and not started, then each with where it
-/// stands: in which tree, ready, waiting on another, or its status, its
-/// cursor kept on screen. Issues made that are not read say so, and why.
-fn draw_made(frame: &mut Frame, app: &App, area: Rect, keys: Option<Mode>) {
-    use crate::planned::Stage;
-    let t = theme();
-    let block = window_block(keys).title(" [3] Made from it ");
-    let body = block.inner(area);
-    frame.render_widget(block, area);
-    let made = app.made();
-    let chat = app.plan_chats.get(app.plan_at);
-    let recorded = chat.map_or(0, |c| c.issues.len());
-    let unread = chat
-        .and_then(|c| app.plan_unread.get(&c.job))
-        .or(app.plan_error.as_ref());
-    if made.is_empty() {
-        let (said, color) = match (recorded, unread) {
-            (0, _) => {
-                let ways: Vec<String> = [
-                    app.keymap.says(Action::PlanDraft, "drafts issues"),
-                    app.keymap.says(Action::PlanCreate, "creates them"),
-                ]
-                .into_iter()
-                .flatten()
-                .collect();
-                let said = if ways.is_empty() {
-                    " nothing yet".to_string()
-                } else {
-                    format!(" nothing yet: {}", ways.join(", "))
-                };
-                (said, t.muted)
-            }
-            (n, Some(why)) => (
-                format!(" {}, not read: {why}", plural(n, "issue")),
-                t.danger,
-            ),
-            (n, None) => (format!(" {}, reading them...", plural(n, "issue")), t.muted),
-        };
-        frame.render_widget(
-            Paragraph::new(Line::styled(said, fg(color))).wrap(Wrap { trim: false }),
-            body,
-        );
-        return;
-    }
-    let is_going = |i: &crate::planned::Planned| {
-        i.stage == Stage::Going
-            || (i.stage == Stage::NotStarted && app.tree_of_ticket(&i.id).is_some())
-    };
-    let counted: Vec<_> = made.iter().filter(|i| i.stage != Stage::Canceled).collect();
-    let done = counted.iter().filter(|i| i.stage == Stage::Done).count();
-    let going = counted.iter().filter(|i| is_going(i)).count();
-    let mut bar = vec![Span::raw(" ")];
-    bar.extend(issue_bar(done, going, counted.len(), 16));
-    let project = made
-        .iter()
-        .find_map(|i| i.project.clone())
-        .unwrap_or_else(|| "its issues".into());
-    let mut head = vec![
-        Line::from(vec![
-            Span::styled(" project ", fg(t.muted)),
-            Span::styled(project, fg(t.special).add_modifier(Modifier::BOLD)),
-        ]),
-        Line::from(bar),
-    ];
-    // What is missing or old, above the rows so it is never scrolled off.
-    if let Some(why) = unread {
-        head.push(Line::styled(format!(" as last read: {why}"), fg(t.danger)));
-    } else if recorded > made.len() {
-        head.push(Line::styled(
-            format!(" {} not found", recorded - made.len()),
-            fg(t.warning),
-        ));
-    }
-    let rows_at = u16::try_from(head.len()).unwrap_or(u16::MAX);
-    let [head_area, rows_area] =
-        Layout::vertical([Constraint::Length(rows_at), Constraint::Fill(1)]).areas(body);
-    frame.render_widget(Paragraph::new(head), head_area);
-    // Ids and titles padded to the longest that fit, so where each stands
-    // reads down one column.
-    let id_width = widest(made.iter().map(|i| i.id.as_str()));
-    const WIDEST_SAID: usize = 12;
-    let room = usize::from(body.width).saturating_sub(3 + id_width + 2 + 2 + WIDEST_SAID);
-    let title_width = widest(made.iter().map(|i| i.title.as_str())).min(room);
-    let rows: Vec<ListItem> = made
-        .iter()
-        .map(|issue| {
-            let (mark, color) = planned_mark(app, issue);
-            let title = fit(&issue.title, title_width);
-            let pad = " ".repeat(title_width.saturating_sub(Span::raw(title.as_str()).width()));
-            let (said, said_color) = match app.tree_of_ticket(&issue.id) {
-                Some(tree) => (format!("tree {}", tree.name), t.info),
-                None if app.picking.contains(&issue.id) => ("starting".into(), t.info),
-                None if app.is_ready(issue) => ("ready".into(), t.success),
-                None => match issue.blocked_by.first() {
-                    Some(by) if issue.stage == Stage::NotStarted => (format!("⊘ {by}"), t.danger),
-                    _ => (issue.state.clone(), t.muted),
-                },
-            };
-            ListItem::new(Line::from(vec![
-                Span::styled(format!(" {mark} "), fg(color).add_modifier(Modifier::BOLD)),
-                Span::styled(format!("{:<id_width$}  ", issue.id), fg(t.muted)),
-                Span::raw(format!("{title}{pad}  ")),
-                Span::styled(said, fg(said_color).add_modifier(Modifier::BOLD)),
-            ]))
-        })
-        .collect();
-    draw_list(
-        frame,
-        rows_area,
-        rows,
-        keys.is_some().then_some(app.made_at),
-    );
 }
 
 /// The widest of `texts`, in columns.
@@ -3100,184 +2868,8 @@ fn draw_list(frame: &mut Frame, area: Rect, rows: Vec<ListItem>, cursor: Option<
     frame.render_stateful_widget(list, area, &mut state);
 }
 
-/// [4] Ready to pick up: every planning chat's issues nothing holds up,
-/// for `p`.
-fn draw_ready(frame: &mut Frame, app: &App, area: Rect, keys: Option<Mode>) {
-    let t = theme();
-    let ready = app.ready_issues();
-    let block = window_block(keys).title(format!(" [4] Ready to pick up {} ", ready.len()));
-    let body = block.inner(area);
-    frame.render_widget(block, area);
-    if ready.is_empty() {
-        frame.render_widget(
-            Paragraph::new(Line::styled(" nothing yet", fg(t.muted))),
-            body,
-        );
-        return;
-    }
-    let id_width = widest(ready.iter().map(|i| i.id.as_str()));
-    let from = |id: &str| {
-        app.planned_in(id)
-            .map(|chat| format!("from {}", chat.name))
-            .unwrap_or_default()
-    };
-    let froms: Vec<String> = ready.iter().map(|i| from(&i.id)).collect();
-    let room = usize::from(body.width)
-        .saturating_sub(1 + id_width + 2 + 2 + widest(froms.iter().map(String::as_str)));
-    let title_width = widest(ready.iter().map(|i| i.title.as_str())).min(room);
-    let rows = ready
-        .iter()
-        .zip(&froms)
-        .map(|(issue, from)| {
-            let title = fit(&issue.title, title_width);
-            let pad = " ".repeat(title_width.saturating_sub(Span::raw(title.as_str()).width()));
-            ListItem::new(Line::from(vec![
-                Span::styled(format!(" {:<id_width$}  ", issue.id), fg(t.muted)),
-                Span::raw(format!("{title}{pad}  ")),
-                Span::styled(from.clone(), fg(t.muted)),
-            ]))
-        })
-        .collect();
-    draw_list(frame, body, rows, keys.is_some().then_some(app.ready_at));
-}
-
-/// The Plan screen: [2] Planning chats, [3] what the chat under the
-/// cursor made and [4] what is ready to pick up down the left, and [1], the
-/// chat itself, on the right, where it opens in place.
-fn draw_plan(frame: &mut Frame, app: &App, main: Rect, chat: Option<&Chat>) {
-    let t = theme();
-    let [left, window] = panel_columns(main);
-    let [chats, made, ready] = Layout::vertical([
-        Constraint::Fill(4),
-        Constraint::Fill(3),
-        Constraint::Fill(2),
-    ])
-    .areas(left);
-    let shown = app.plan_chat();
-    let open = chat.filter(|c| shown.is_some_and(|s| s.attach() == c.command()));
-    let asking = app.plan_asking();
-    let mut title = vec![Span::raw(" [2] Planning chats ")];
-    if asking > 0 {
-        title.push(Span::styled(
-            format!("▲{asking} "),
-            fg(t.warning).add_modifier(Modifier::BOLD),
-        ));
-    }
-    let focused =
-        |n: u8| (!app.is_window_focused && app.plan_focus.max(2) == n).then_some(Mode::Normal);
-    let block = window_block(focused(2)).title(Line::from(title));
-    let body = block.inner(chats);
-    frame.render_widget(block, chats);
-    if app.plan_chats.is_empty() {
-        frame.render_widget(
-            Paragraph::new(Line::styled(
-                match app.keymap.says(Action::PlanNew, "starts one") {
-                    Some(says) => format!(" none yet: {says}"),
-                    None => " none yet".to_string(),
-                },
-                fg(t.muted),
-            )),
-            body,
-        );
-    } else {
-        let rows: Vec<Row> = app
-            .plan_chats
-            .iter()
-            .map(|chat| {
-                let (mark, said, color) = match app.plan_state(chat) {
-                    PlanState::Asks => ("▲", "asks you", t.warning),
-                    PlanState::Talking => ("◆", "talking", t.info),
-                    PlanState::Made => ("●", "made", t.success),
-                    PlanState::Idle => ("○", "idle", t.muted),
-                };
-                let age = reports::age(UNIX_EPOCH + std::time::Duration::from_secs(chat.created));
-                Row::new(vec![
-                    Cell::from(mark).style(fg(color).add_modifier(Modifier::BOLD)),
-                    Cell::from(chat.name.clone()),
-                    Cell::from(said).style(fg(color)),
-                    Cell::from(age).style(fg(t.muted)),
-                ])
-            })
-            .collect();
-        let widths = [
-            Constraint::Length(1),
-            Constraint::Fill(1),
-            Constraint::Length(9),
-            Constraint::Length(4),
-        ];
-        let table = Table::new(rows, widths).row_highlight_style(t.cursor);
-        let mut state =
-            TableState::default().with_selected(Some(app.plan_at.min(app.plan_chats.len() - 1)));
-        frame.render_stateful_widget(table, body, &mut state);
-    }
-    draw_made(frame, app, made, focused(3));
-    draw_ready(frame, app, ready, focused(4));
-    let name = shown.map_or(String::new(), |c| format!("{} ", c.name));
-    let block = window_block(app.is_window_focused.then(|| Mode::of(app))).title(fit(
-        &format!(" [1] {name}"),
-        usize::from(window.width).saturating_sub(2),
-    ));
-    let block = match &app.dialog {
-        Some(choices) if app.is_window_focused => {
-            block.title_bottom(answer_row(choices, window.width, &app.keymap))
-        }
-        _ => block,
-    };
-    let [steps, body] = plan_window(window);
-    frame.render_widget(block, window);
-    if let Some(chat) = shown {
-        let width = usize::from(steps.width);
-        let row = plan_steps(app.plan_step(chat), width, &app.keymap);
-        frame.render_widget(Paragraph::new(row), steps);
-    }
-    // The chat itself once open; until then what it last said.
-    if let Some(chat) = open {
-        if !chat.is_ready() {
-            draw_note(frame, body, &opening_note(&chat.agent));
-            return;
-        }
-        let cursor = draw_screen(chat.screen(), frame.buffer_mut(), body);
-        if let Some(cursor) = cursor.filter(|_| app.is_inserting()) {
-            frame.set_cursor_position(cursor);
-        }
-        return;
-    }
-    let body = Block::new().padding(Padding::horizontal(1)).inner(body);
-    let workspace = crate::workspaces::name(&app.checkout);
-    let lines = match shown {
-        Some(chat) => vec![
-            Line::styled(
-                format!("a planning chat for {workspace}, in no tree"),
-                fg(t.muted),
-            ),
-            Line::raw(""),
-            Line::raw(
-                app.scratch_says(&chat.job)
-                    .unwrap_or_else(|| "nothing said yet".into()),
-            ),
-            Line::raw(""),
-            Line::styled(
-                [
-                    Some("Enter opens it".to_string()),
-                    app.keymap
-                        .says(Action::PlanDraft, "drafts its plan as issues"),
-                    app.keymap
-                        .says(Action::PlanCreate, "creates them in Linear"),
-                ]
-                .into_iter()
-                .flatten()
-                .collect::<Vec<String>>()
-                .join("  ·  "),
-                fg(t.muted),
-            ),
-        ],
-        None => plan_explained(&workspace, &app.keymap),
-    };
-    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), body);
-}
-
 /// The Issues screen on the panels: [2] the list down the left, in the
-/// columns Plan's panels take, [1] the issue under the cursor whole on the
+/// columns Trees' panels take, [1] the issue under the cursor whole on the
 /// right, and treetop's bar with the keys of the one that has them. The
 /// screen draws inside the boxes. The form takes [1], in Insert as a new
 /// agent's does a tree's window, the comment box docks at its bottom, and
@@ -3419,7 +3011,7 @@ fn issues_list_title(screen: &issues::Screen, p: &issues::Palette, width: usize)
 
 /// [3] Project on the Issues screen: the project of the issue in [1], named
 /// in its title, under a bar of its issues done, going and to start, then
-/// each open one with where it stands, as Plan's [3] has them: its tree and
+/// each open one with where it stands: its tree and
 /// agent as [2]'s WORK says them, ready, waiting on another, or not
 /// started. [1]'s issue is marked, and the cursor drawn while [3] has the
 /// keys.
@@ -3495,7 +3087,7 @@ fn draw_project(
         Layout::vertical([Constraint::Length(rows_at), Constraint::Fill(1)]).areas(body);
     frame.render_widget(Paragraph::new(head), head_area);
     // Ids and titles padded to the longest that fit, so where each stands
-    // reads down one column, as on Plan's [3].
+    // reads down one column.
     let id_width = widest(shown.open.iter().map(|i| i.id.as_str()));
     const WIDEST_SAID: usize = 12;
     let room = usize::from(body.width).saturating_sub(3 + id_width + 2 + 2 + WIDEST_SAID);
@@ -3614,32 +3206,18 @@ fn screen_rows(app: &App, screen: Rect) -> ScreenRows {
     }
 }
 
-/// The top row of the panels layout: the screens, the one shown marked and
-/// Plan with how many of its chats ask you.
+/// The top row of the panels layout: the screens, the one shown marked.
 fn draw_top(frame: &mut Frame, app: &App, area: Rect) {
     let t = theme();
-    let shown = if app.is_issues {
-        "Issues"
-    } else if app.is_plan {
-        "Plan"
-    } else {
-        "Trees"
-    };
+    let shown = if app.is_issues { "Issues" } else { "Trees" };
     let mut left = vec![Span::raw(" ")];
-    for name in ["Trees", "Plan", "Issues"] {
-        let asking = if name == "Plan" { app.plan_asking() } else { 0 };
+    for name in ["Trees", "Issues"] {
         let style = if name == shown {
             shown_tab_style()
         } else {
             fg(t.muted)
         };
         left.push(Span::styled(format!(" {name} "), style));
-        if asking > 0 {
-            left.push(Span::styled(
-                format!("▲{asking} "),
-                style.fg(t.warning).add_modifier(Modifier::BOLD),
-            ));
-        }
         left.push(Span::raw(" "));
     }
     frame.render_widget(Paragraph::new(Line::from(left)).style(t.bar), area);
@@ -3746,14 +3324,13 @@ fn window_block(keys: Option<Mode>) -> Block<'static> {
 }
 
 /// A chat that floats in a popup rather than the window: the assistant's
-/// and the scratch chats, which belong to no tree; on the Plan screen its
-/// planning chats are the window's, as a tree's is on Trees.
-pub fn is_popup(app: &App, agent: &str, tree: &str) -> bool {
-    assistant::is_assistant(agent) || tree == SCRATCH && !app.is_plan
+/// and the scratch and planning chats, which belong to no tree.
+pub fn is_popup(agent: &str, tree: &str) -> bool {
+    assistant::is_assistant(agent) || tree == SCRATCH
 }
 
-pub fn is_popup_chat(app: &App, chat: &Chat) -> bool {
-    is_popup(app, &chat.agent, &chat.tree)
+pub fn is_popup_chat(chat: &Chat) -> bool {
+    is_popup(&chat.agent, &chat.tree)
 }
 
 /// A chat drawn in a popup: the assistant's and the scratch ones always,
@@ -3776,9 +3353,6 @@ fn window_areas(area: Rect) -> [Rect; 2] {
 /// sizing its terminal and placing its mouse events.
 pub fn window_chat_area(app: &App, screen: Rect) -> Option<Rect> {
     let main = screen_rows(app, screen).main;
-    if app.is_plan {
-        return Some(plan_window(panel_columns(main)[1])[1]);
-    }
     let window = windows(app, main).window?;
     Some(window_areas(pane_areas(app, window).0)[1])
 }
@@ -4121,19 +3695,7 @@ fn draw_window(frame: &mut Frame, app: &App, area: Rect, pane: &Pane, chat: Opti
         if tree.is_main {
             format!(" {number}{mark}{alone}main checkout · {branch} ")
         } else {
-            // A tree a planning chat's issue went to names the chat, for `I`.
-            let planned = tree
-                .sidecar
-                .as_ref()
-                .and_then(|s| s.ticket.as_deref())
-                .and_then(|ticket| Some((ticket, app.planned_in(ticket)?)))
-                .filter(|_| !number.is_empty())
-                .map(|(ticket, chat)| format!("· {ticket} from {} (I) ", chat.name))
-                .unwrap_or_default();
-            format!(
-                " {number}{mark}{alone}Tree {} · {branch} {planned}",
-                tree.name
-            )
+            format!(" {number}{mark}{alone}Tree {} · {branch} ", tree.name)
         }
     });
     let mode = if pane.is_inserting {
@@ -4141,13 +3703,13 @@ fn draw_window(frame: &mut Frame, app: &App, area: Rect, pane: &Pane, chat: Opti
     } else {
         Mode::Normal
     };
-    // With no tree, on a heading, the panels layout's window keeps its number.
-    let title = title.unwrap_or_else(|| {
-        if number.is_empty() {
-            String::new()
-        } else {
-            format!(" {number}")
-        }
+    // With no tree, on a heading, the panels layout's window keeps its
+    // number; on a planning chat it names the chat too.
+    let planning = app.current_chat().filter(|_| pane.is_cursor);
+    let title = title.unwrap_or_else(|| match planning {
+        Some(chat) => format!(" {number}{} ", chat.name),
+        None if number.is_empty() => String::new(),
+        None => format!(" {number}"),
     });
     let title = fit(&title, usize::from(area.width).saturating_sub(2));
     let mut block = window_block(pane.has_keys.then_some(mode)).title(title);
@@ -4162,18 +3724,29 @@ fn draw_window(frame: &mut Frame, app: &App, area: Rect, pane: &Pane, chat: Opti
     frame.render_widget(block, area);
     let [bar, body] = window_areas(area);
     let Some(tree) = tree else {
-        let text = match app.current_heading() {
-            Some(_) => "a group's heading: Enter folds it or opens it again",
-            None if app.is_loaded => "no trees match",
-            None => "",
+        let muted = |text: &str| Line::styled(text.to_string(), fg(t.muted));
+        let lines = match (planning, app.current_heading()) {
+            // What a planning chat last said, as a tree's window says what
+            // its agent did.
+            (Some(chat), _) => vec![
+                muted(&format!(
+                    "a planning chat for {}, in no tree",
+                    crate::workspaces::name(&app.checkout)
+                )),
+                Line::raw(""),
+                Line::raw(
+                    app.scratch_says(&chat.job)
+                        .unwrap_or_else(|| "nothing said yet".into()),
+                ),
+                Line::raw(""),
+                muted("Enter opens it"),
+            ],
+            (None, Some(_)) => vec![muted("a group's heading: Enter folds it or opens it again")],
+            (None, None) if app.is_loaded => vec![muted("no trees match")],
+            (None, None) => Vec::new(),
         };
         let body = Block::new().padding(Padding::horizontal(1)).inner(body);
-        frame.render_widget(
-            Paragraph::new(text)
-                .style(fg(t.muted))
-                .wrap(Wrap { trim: true }),
-            body,
-        );
+        frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), body);
         return;
     };
     let agent = App::chat_agent(tree);
@@ -4320,16 +3893,11 @@ pub fn click(
     }
     let rows = screen_rows(app, screen);
     let at = Position::new(mouse.column, mouse.row);
-    if !app.is_plan
-        && !app.is_typing()
+    if !app.is_typing()
         && app.palette.is_none()
         && project_area(app, screen).is_some_and(|name| name.contains(at))
     {
         return Some(Outcome::Workspaces);
-    }
-    // The rest of the Plan screen takes the mouse only for its chat.
-    if app.is_plan {
-        return None;
     }
     let windows = windows(app, rows.main);
     // [3] Linear's issue, its status and its project, each on a row.
@@ -10074,14 +9642,12 @@ mod panels_tests {
     }
 
     #[test]
-    fn issues_on_the_panels_are_2_down_the_left_and_the_issue_in_1_in_plans_columns() {
+    fn issues_on_the_panels_are_2_down_the_left_and_the_issue_in_1() {
         let mut app = panels();
-        app.open_plan(Vec::new());
-        let plan = screen(&app, 160, 45).join("\n");
         app.is_issues = true;
         let mut issues = issues_screen(&app, 160, 45);
         let shown = drawn_issues(&app, &issues, 160, 45);
-        assert!(shown.starts_with("  Trees   Plan   Issues "), "{shown}");
+        assert!(shown.starts_with("  Trees   Issues "), "{shown}");
         let title = shown
             .lines()
             .find(|l| l.contains("[2] Issues"))
@@ -10090,8 +9656,8 @@ mod panels_tests {
         assert!(title.contains("[1] END-1 END-1 title"), "{title}");
         assert_eq!(
             window_column(&shown),
-            window_column(&plan),
-            "Plan's columns:\n{shown}"
+            usize::from(panel_columns(Rect::new(0, 0, 160, 45))[1].x),
+            "the panels' columns:\n{shown}"
         );
         assert!(shown.contains("END-1 text"), "{shown}");
         let bar = shown.lines().last().unwrap();
@@ -10321,7 +9887,7 @@ mod panels_tests {
                 "{width}x{height}:\n{shown}"
             );
             assert!(
-                !shown.starts_with("  Trees   Plan "),
+                !shown.starts_with("  Trees   Issues "),
                 "{width}x{height}:\n{shown}"
             );
             let bar = shown.lines().last().unwrap();
@@ -10869,24 +10435,13 @@ mod panels_tests {
             record: std::path::PathBuf::from(format!("/state/scratch/{job}.json")),
             checkout: None,
             scratch: false,
-            issues: Vec::new(),
-            asked: None,
         }
     }
 
     #[test]
-    fn the_plan_screen_lists_its_planning_chats_and_shows_the_one_under_the_cursor() {
+    fn planning_chats_are_rows_under_planning_on_the_board_saying_what_each_does() {
         let mut app = panels();
-        app.checkout = std::path::PathBuf::from("/code/main-app");
-        app.open_plan(Vec::new());
-        let all = screen(&app, 160, 46).join("\n");
-        assert!(
-            all.contains("[2] Planning chats") && all.contains("none yet: n starts one"),
-            "{all}"
-        );
-        assert!(all.contains("No planning chats for main-app yet"), "{all}");
-        assert!(screen(&app, 160, 46).pop().unwrap().starts_with(" PLAN "));
-        app.open_plan(vec![plan_chat("j1", "plan 1"), plan_chat("j2", "plan 2")]);
+        app.plan_chats = vec![plan_chat("j1", "plan 1"), plan_chat("j2", "plan 2")];
         app.reports.push(crate::marks::tests::report(
             "j1",
             "/state/scratch",
@@ -10894,50 +10449,32 @@ mod panels_tests {
             "Split it in two?",
             1,
         ));
+        let rows = panel_rows(&screen(&app, 160, 46), "[2] Trees");
+        let all = rows.join("\n");
+        let at = |text: &str| {
+            rows.iter()
+                .position(|l| l.contains(text))
+                .unwrap_or_else(|| panic!("{text}:\n{all}"))
+        };
+        assert!(at("Planning 2") < at("plan 1"), "{all}");
+        let row = &rows[at("plan 1")];
+        assert!(row.contains("asks you"), "{row}");
+        assert!(rows[at("plan 2")].contains("idle"), "{all}");
+        // The table layout has them too, under STATUS and BRANCH.
+        app.look = Look::Table;
+        app.show_panels(false);
         let shown = screen(&app, 160, 46);
-        let all = shown.join("\n");
-        let row = shown
-            .iter()
-            .find(|l| l.contains("plan 1") && !l.contains("[1]"))
-            .unwrap();
-        assert!(row.contains("▲") && row.contains("asks you"), "{row}");
-        assert!(all.contains("[2] Planning chats ▲1"), "{all}");
-        assert!(
-            all.contains("[1] plan 1") && all.contains("Split it in two?"),
-            "{all}"
-        );
-        assert!(
-            !all.contains("[2] Trees"),
-            "the Trees screen is not drawn:\n{all}"
-        );
-        app.plan_at = 1;
-        let all = screen(&app, 160, 46).join("\n");
-        assert!(
-            all.contains("[1] plan 2") && !all.contains("Split it in two?"),
-            "{all}"
-        );
+        let row = shown.iter().find(|l| l.contains("plan 1")).unwrap();
+        assert!(row.contains("asks you"), "{row}");
+        assert!(shown.iter().any(|l| l.contains("planning")), "{shown:?}");
     }
 
     #[test]
-    fn the_top_row_has_the_screens_with_plans_asks_and_no_count() {
-        let mut app = in_panels();
-        app.plan_chats = vec![plan_chat("j1", "plan 1")];
+    fn the_top_row_has_the_screens_and_no_count() {
+        let app = in_panels();
         let top = screen(&app, 160, 46)[0].clone();
         // Tree 4 asks, 7's PR failed and 9 died: the rows say so, not the top.
-        assert_eq!(top.trim(), "Trees   Plan   Issues");
-        app.reports.push(crate::marks::tests::report(
-            "j1",
-            "/state/scratch",
-            crate::reports::State::Blocked,
-            "Split it in two?",
-            1,
-        ));
-        for is_plan in [false, true] {
-            app.is_plan = is_plan;
-            let top = screen(&app, 160, 46)[0].clone();
-            assert!(top.contains(" Plan ▲1 "), "{top}");
-            assert!(!top.contains("need you"), "{top}");
-        }
+        assert_eq!(top.trim(), "Trees   Issues");
     }
 
     #[test]
@@ -10969,91 +10506,7 @@ mod panels_tests {
             assert!(is_cursors(style), "{style:?}");
             assert!(style.add_modifier.contains(Modifier::BOLD));
         }
-        assert!(!is_cursors(on(0, "Plan")), "{:?}", on(0, "Plan"));
-    }
-
-    #[test]
-    fn plan_shows_its_four_steps_over_the_chat_and_the_key_for_the_next() {
-        use crate::scratch::PlanAsk;
-        let mut app = panels();
-        app.open_plan(vec![plan_chat("j1", "plan 1")]);
-        // The row under the window's title, past the panels.
-        let row = |app: &App, width: u16| -> String {
-            let shown = screen(app, width, 46);
-            let at = shown[1].find("[1]").unwrap();
-            let before = shown[1][..at].chars().count();
-            shown[2].chars().skip(before - 1).collect()
-        };
-        for (asked, steps) in [
-            (
-                None,
-                "▸ 1 Talk it through ─ 2 Draft the issues ─ 3 Create them in Linear \
-                 ─ 4 Pick one up   D drafts them ",
-            ),
-            (
-                Some(PlanAsk::Draft),
-                "✓ 1 Talk it through ─ ▸ 2 Draft the issues ─ 3 Create them in Linear \
-                 ─ 4 Pick one up   S creates them ",
-            ),
-            (
-                Some(PlanAsk::Create),
-                "✓ 1 Talk it through ─ ✓ 2 Draft the issues ─ ▸ 3 Create them in Linear \
-                 ─ 4 Pick one up ",
-            ),
-        ] {
-            app.plan_chats[0].asked = asked;
-            let shown = row(&app, 190);
-            assert!(shown.contains(steps), "{shown}");
-        }
-        app.plan_chats[0].issues = vec!["ANB-90".into()];
-        let shown = row(&app, 190);
-        assert!(
-            shown.contains("✓ 3 Create them in Linear ─ ▸ 4 Pick one up   p picks one up"),
-            "{shown}"
-        );
-        // One picked up: all four done, and no key after the last.
-        app.trees[0].sidecar.as_mut().unwrap().ticket = Some("ANB-90".into());
-        let shown = row(&app, 190);
-        assert!(shown.contains("─ ✓ 4 Pick one up      "), "{shown}");
-        // Short where there is less room, and whole on the smallest screen.
-        app.plan_chats[0].issues.clear();
-        app.plan_chats[0].asked = Some(PlanAsk::Draft);
-        let shown = row(&app, 120);
-        assert!(
-            shown.contains("✓ 1 Talk ─ ▸ 2 Draft ─ 3 Create ─ 4 Pick up   S creates them"),
-            "{shown}"
-        );
-    }
-
-    #[test]
-    fn with_no_planning_chats_plan_explains_its_four_steps() {
-        let mut app = panels();
-        app.checkout = "/code/app".into();
-        app.open_plan(Vec::new());
-        for width in [120, 190] {
-            let shown = screen(&app, width, 31).join("\n");
-            for line in [
-                "No planning chats for app yet.",
-                "1 Talk it through        n starts a chat; say what you want built ",
-                "2 Draft the issues       D asks it for a draft, and creates nothing ",
-                "3 Create them in Linear  S creates them as drafted ",
-                "4 Pick one up            p gives one a fresh tree and an agent ",
-            ] {
-                assert!(shown.contains(line), "{width} {line}:\n{shown}");
-            }
-        }
-    }
-
-    #[test]
-    fn a_planning_chat_runs_under_the_steps() {
-        let mut app = panels();
-        app.open_plan(vec![plan_chat("j1", "plan 1")]);
-        let screen = Rect::new(0, 0, 160, 46);
-        let chat = window_chat_area(&app, screen).unwrap();
-        let window = panel_columns(screen_rows(&app, screen).main)[1];
-        assert_eq!(chat.y, window.y + 2, "under the border and the steps");
-        assert_eq!(chat.bottom(), window.bottom() - 1);
-        assert_eq!((chat.x, chat.right()), (window.x + 1, window.right() - 1));
+        assert!(!is_cursors(on(0, "Issues")), "{:?}", on(0, "Issues"));
     }
 
     /// Tree 4 under the cursor, on ANB-41, In Progress and read.
@@ -11416,9 +10869,6 @@ mod panels_tests {
             let bar = screen(&app, 250, 45).pop().unwrap();
             assert!(bar.contains("? help"), "{bar}");
         }
-        app.open_plan(vec![plan_chat("j1", "plan 1")]);
-        let bar = screen(&app, 250, 45).pop().unwrap();
-        assert!(bar.contains("? help"), "{bar}");
     }
 
     #[test]
@@ -11472,16 +10922,6 @@ mod panels_tests {
     }
 
     #[test]
-    fn a_planning_chats_question_shows_its_choices_too() {
-        let mut app = panels();
-        app.open_plan(vec![plan_chat("j1", "plan 1")]);
-        app.is_window_focused = true;
-        app.dialog = Some(vec!["Left".into(), "Right".into()]);
-        let shown = screen(&app, 160, 46).join("\n");
-        assert!(shown.contains("▲ answer  1  Left   2  Right"), "{shown}");
-    }
-
-    #[test]
     fn branches_are_told_apart_by_what_they_do_not_share() {
         let mut app = panels();
         app.user = "anthonyb8".into();
@@ -11529,16 +10969,6 @@ mod panels_tests {
     }
 
     #[test]
-    fn a_ready_issue_names_the_chat_it_came_from() {
-        let app = with_issues(1, Some(Ok(vec![to_do(100)])));
-        let rows = panel_rows(&screen(&app, 160, 46), "[4] Ready");
-        assert!(
-            rows[0].contains("title 100") && rows[0].contains("from plan 1"),
-            "{rows:?}"
-        );
-    }
-
-    #[test]
     fn the_help_and_the_bar_show_a_rebound_key() {
         let mut app = panels();
         app.keymap = crate::keys::tests::keymap_ok("park = \"Y\"");
@@ -11582,16 +11012,20 @@ mod panels_tests {
             ("2-4", "a panel"),
             ("[ ]", "window tabs"),
             ("w", "workspaces"),
-            ("Tab", "Plan, Issues"),
+            ("Tab", "Issues"),
             ("M", "merge"),
-            ("D S", "draft, create issues"),
         ] {
             assert!(
                 shown.contains(&format!(" {key:<7} {does}")),
                 "{key} {does}:\n{shown}"
             );
         }
-        for gone in ["two windows", "zoom table", "switch workspace"] {
+        for gone in [
+            "two windows",
+            "zoom table",
+            "switch workspace",
+            "draft, create issues",
+        ] {
             assert!(!shown.contains(gone), "{gone}:\n{shown}");
         }
         app.look = Look::Table;
@@ -11913,20 +11347,6 @@ mod panels_tests {
     }
 
     #[test]
-    fn plans_bar_is_of_the_panel_with_the_keys() {
-        let mut app = with_issues(1, None);
-        // The chats have them as Plan opens.
-        for (panel, chats) in [(0, true), (2, true), (3, false), (4, false)] {
-            app.plan_focus = panel;
-            let bar = screen(&app, 182, 46).pop().unwrap();
-            assert_eq!(bar.contains("n new chat"), chats, "{panel}: {bar}");
-            assert_eq!(bar.contains("p pick it up"), !chats, "{panel}: {bar}");
-            let on = green(&app);
-            assert_eq!(on, [format!("[{}]", panel.max(2))], "{panel}");
-        }
-    }
-
-    #[test]
     fn in_insert_the_bar_says_how_to_leave_it_and_offers_no_key_that_would_be_typed() {
         let mut app = panels();
         app.selected = 1;
@@ -11935,162 +11355,5 @@ mod panels_tests {
         let bar = screen(&app, 160, 46).pop().unwrap();
         assert!(bar.starts_with(" INSERT   Ctrl+Q normal"), "{bar}");
         assert!(!bar.contains("2-4") && !bar.contains("Esc"), "{bar}");
-    }
-
-    #[test]
-    fn a_planned_trees_window_names_its_issue_and_chat() {
-        let mut app = panels();
-        let mut chat = plan_chat("j1", "plan 1");
-        chat.issues = vec!["ANB-41".into()];
-        app.plan_chats = vec![chat];
-        app.select_tree("4");
-        let shown = screen(&app, 160, 46).join("\n");
-        assert!(shown.contains("· ANB-41 from plan 1 (I)"), "{shown}");
-    }
-
-    /// The Plan screen on a chat with `n` issues made, read as `read` says.
-    fn with_issues(n: usize, read: Option<crate::app::MadeRead>) -> App {
-        let mut app = panels();
-        let mut chat = plan_chat("j1", "plan 1");
-        chat.issues = (100..100 + n).map(|i| format!("ANB-{i}")).collect();
-        app.open_plan(vec![chat.clone()]);
-        if let Some(read) = read {
-            let made = [("j1".to_string(), read)].into();
-            app.apply_plan_read(vec![chat], Ok(("work".into(), made)));
-        }
-        app
-    }
-
-    fn to_do(id: usize) -> crate::planned::Planned {
-        crate::planned::Planned {
-            id: format!("ANB-{id}"),
-            title: format!("title {id}"),
-            project: None,
-            state: "Todo".into(),
-            stage: crate::planned::Stage::NotStarted,
-            blocked_by: Vec::new(),
-        }
-    }
-
-    #[test]
-    fn issues_that_cannot_be_read_are_said_not_called_nothing() {
-        let said = |app: &App| panel_rows(&screen(app, 160, 46), "[3] Made from it").join("\n");
-        let unread = said(&with_issues(3, Some(Err("work: unavailable".into()))));
-        assert!(
-            unread.contains("3 issues") && unread.contains("work: unavailable"),
-            "{unread}"
-        );
-        let reading = said(&with_issues(3, None));
-        assert!(
-            reading.contains("3 issues") && reading.contains("reading"),
-            "{reading}"
-        );
-        let mut app = with_issues(3, None);
-        app.apply_plan_read(Vec::new(), Err("no issue source".into()));
-        assert!(said(&app).contains("no issue source"), "{}", said(&app));
-        let partly = said(&with_issues(3, Some(Ok(vec![to_do(100)]))));
-        assert!(
-            partly.contains("ANB-100") && partly.contains("2 not found"),
-            "{partly}"
-        );
-        for said in [unread, reading, partly] {
-            assert!(!said.contains("nothing yet"), "{said}");
-        }
-        assert!(said(&with_issues(0, None)).contains("nothing yet"));
-        // A failed read after one that worked keeps what it had, marked old.
-        let mut app = with_issues(1, Some(Ok(vec![to_do(100)])));
-        let failed = [("j1".to_string(), Err("work: unavailable".to_string()))].into();
-        app.apply_plan_read(Vec::new(), Ok(("work".into(), failed)));
-        let old = said(&app);
-        assert!(
-            old.contains("title 100") && old.contains("work: unavailable"),
-            "{old}"
-        );
-    }
-
-    #[test]
-    fn made_and_ready_scroll_to_keep_their_cursor_on_screen() {
-        let mut app = with_issues(30, Some(Ok((100..130).map(to_do).collect())));
-        for (panel, title) in [(3, "[3] Made from it"), (4, "[4] Ready")] {
-            app.plan_focus = panel;
-            app.made_at = 25;
-            app.ready_at = 25;
-            let rows = panel_rows(&screen(&app, 160, 46), title).join("\n");
-            assert!(rows.contains("ANB-125"), "{rows}");
-        }
-    }
-
-    #[test]
-    fn a_chat_with_issues_made_and_nothing_to_say_reads_made() {
-        let rows = panel_rows(&screen(&with_issues(2, None), 160, 46), "[2] Planning");
-        assert!(
-            rows[0].contains("● ") && rows[0].contains("made"),
-            "{rows:?}"
-        );
-        let rows = panel_rows(&screen(&with_issues(0, None), 160, 46), "[2] Planning");
-        assert!(rows[0].contains("idle"), "{rows:?}");
-    }
-
-    #[test]
-    fn made_from_it_shows_the_project_filling_in_and_each_issue_where_it_stands() {
-        use crate::planned::{Planned, Stage};
-        let mut app = panels();
-        let mut chat = plan_chat("j1", "plan 1");
-        chat.issues = vec![
-            "ANB-41".into(),
-            "ANB-90".into(),
-            "ANB-91".into(),
-            "ANB-92".into(),
-            "ANB-93".into(),
-        ];
-        app.open_plan(vec![chat.clone()]);
-        let issue = |id: &str, stage, by: &[&str]| Planned {
-            id: id.into(),
-            title: format!("title of {id}"),
-            project: Some("treetop panels".into()),
-            state: "Backlog".into(),
-            stage,
-            blocked_by: by.iter().map(|b| b.to_string()).collect(),
-        };
-        app.apply_plan_read(
-            vec![chat],
-            Ok((
-                "work".into(),
-                [(
-                    "j1".to_string(),
-                    Ok(vec![
-                        issue("ANB-41", Stage::NotStarted, &[]),
-                        issue("ANB-90", Stage::NotStarted, &[]),
-                        issue("ANB-91", Stage::NotStarted, &["ANB-90"]),
-                        issue("ANB-92", Stage::Done, &[]),
-                        issue("ANB-93", Stage::Canceled, &[]),
-                    ]),
-                )]
-                .into(),
-            )),
-        );
-        let made = panel_rows(&screen(&app, 160, 46), "[3] Made from it");
-        let all = made.join("\n");
-        assert!(made[0].contains("project treetop panels"), "{all}");
-        // 1 of 4 done, 1 going (ANB-41 in tree 4), ANB-93 canceled and left
-        // out: 4 full, 4 half, 8 empty.
-        assert!(
-            made[1].contains("████▓▓▓▓░░░░░░░░ 1 done · 1 going · 4"),
-            "{all}"
-        );
-        let row = |id: &str| {
-            made.iter()
-                .find(|l| l.contains(id))
-                .cloned()
-                .unwrap_or_default()
-        };
-        assert!(row("ANB-41").contains("tree 4"), "{all}");
-        assert!(row("ANB-90").contains("ready"), "{all}");
-        assert!(row("ANB-91").contains("⊘ ANB-90"), "{all}");
-        let ready = panel_rows(&screen(&app, 160, 46), "[4] Ready to pick up");
-        assert!(
-            ready[0].contains("ANB-90") && !ready.join("").contains("ANB-91"),
-            "{ready:?}"
-        );
     }
 }

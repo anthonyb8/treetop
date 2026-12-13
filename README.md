@@ -40,7 +40,7 @@ Pushing a `v*` tag by hand still releases that tag, refused when it does not mat
 Run `treetop` from anywhere inside a pooled repository; run anywhere else, it opens the workspace you used last (see [Workspaces](#workspaces)).
 
 treetop opens on the Trees screen, laid out in numbered panels down the left, with the tree under the cursor in a window on the right, [1]: [2] Trees, which holds the table, [3] Linear and [4] Info.
-Its top row has the three screens, Trees, Plan and Issues, with `▲` and how many planning chats ask you by Plan.
+Its top row has the two screens, Trees and Issues.
 `2` to `4` give a panel the keys, from a panel or the window in Normal, and `1` gives them to the window; the bar names the panel with the keys, such as `PANEL 2`, and shows its keys.
 When the window's agent shows a question with choices, its bottom border offers them on the number keys, and pressing one answers it; a question that has just opened by itself takes no number for a moment.
 [3] Linear shows the issue the tree under the cursor works on, and follows it as it moves: its title, then a row each for its status, its priority with `bug` on one labelled so, who has it, and its project with how many of its issues are done; with no issue it is one row. The issue is the one the tree was picked up from or given with `I`, else the one its keel run's goal or its branch names in the issue source's team. Enter, or a click on it, reads it in the window's issue tab, where `l` goes on to its project and `h` back; `s` (`issue_status`), or a click on its status, changes its status, `c` (`issue_comment`) comments on it and `O` (`open_issue`) opens it in the browser. A change shows at once, and one refused is put back and says why. Every tree's issue is read together, on opening a workspace, after a change here and every five minutes; one that could not be read says so, and why.
@@ -48,16 +48,19 @@ When the window's agent shows a question with choices, its bottom border offers 
 Enter shows the tree's info tab in the window, and the steps of its run are in the run tab.
 [2] Trees names the project whose trees it lists and the base branch whose board it shows in its title, `[2] Trees · app · development`; `w`, or a click on that name, lists the workspaces to switch to another (see [Workspaces](#workspaces)).
 Each base branch the trees were cut from is a board of its own, and `b` (`base`) switches to the next one, the cursor on its first tree; treetop opens on the pool's base.
-Trees waiting on you on another board are counted after the base, `[2] Trees · app · development ▲2`.
-A board's trees come first, then those of its trees on the Backburner or parked; the free trees are not listed, and `N` leases one.
+Trees waiting on you on another board are counted after the base, `[2] Trees · app · development ▲2`, and so are planning chats asking you while the pool's base board is not shown.
+A board's trees come first, then on the pool's base board the workspace's planning chats under Planning, then its trees on the Backburner or parked; the free trees are not listed, and `N` leases one.
 Its table keeps only the `#` and AGENT columns, [4] Info and the window showing the rest.
 AGENT says why each held tree waits, `asks you`, `ci failed` or `agent died`, that it is `done`, or what its agent is doing, then its branch; a shelf's heading's name is in it too.
 In a repository with ship plugins it says `merged` in place of anything but what waits on you, `closed`, `approved`, `changes` or `gate` in place of `done` or of an agent that is not at work, and `in review` or `checks` in place of one that is not at work.
 The bar shows the key that moves the PR of the tree under the cursor on: `F` sends a failure to its agent, `S` shows a ship run waiting on you, and `M` asks an approved PR's agent to `/merge squash` it.
 With trees marked, `z` and `x` park them or put them on the Backburner together, or bring them all back when all are there already, and the bar shows what the marked trees can be given.
 In the panels the PR tab's sections step with `h` and `l` only, and the double, zoom and the Usage column are off; they stay in the table layout (see [Config](#config)).
-Tab goes from Trees to a Plan screen, then to Issues: Plan lists the workspace's planning chats, Claude sessions in no tree that can read the repository, for planning a project before any tree is leased, with ▲ by one asking you. `n` (`plan_new`) starts one, ready to type to, Enter opens the one under the cursor in the window on the right, in Normal, and `i` (`insert`) in Insert, as a tree's chat, and one running shows there by itself; `D` (`plan_draft`) asks it to draft what was planned as Linear issues with `/spec` and show the draft, and `S` (`plan_create`) tells it to create them once you have seen the draft; one that has made issues and is idle reads `made`. `w` (`workspaces`), `?` (`help`) and `q` (`quit`) do on Plan what they do on Trees. A chat started before planning chats existed shows on every workspace's Plan; the scratch chats `C` starts never do. Along the top of its window are Plan's four steps, talk it through, draft the issues, create them in Linear and pick one up, those done ticked and the one the chat is on picked out, with the key for what comes next; each chat keeps its own, and with no chats the window explains them.
-treetop reads each planning chat's transcript for the Linear issues `keel linear create` says it made, and keeps them with the chat: [3] Made from it shows the chat's project under a bar of its issues done, going and not started, each with the tree working on it, `ready`, or the issue it waits on, and [4] Ready to pick up lists every chat's issues nothing holds up. The chats are [2] and the window is [1], on those keys, and `p` (`pick_up`) on an issue picks it up as the Issues screen's `p` does, a fresh tree and an agent on it, and goes to Trees, to that tree once it is listed; there its window names its issue and the chat it came from, and `I` opens the chat on Plan. Linear is read in one request on coming to Plan, after `S` and every 30 seconds while it shows, and issues that could not be read say so, and why.
+A planning chat is a Claude session in no tree that can read the repository, for planning a project before any tree is leased.
+"New planning chat" on Ctrl+P starts one and opens it, ready to type to; type `/keel-spec` into it to turn what was planned into Linear issues.
+Each shows as a row under Planning, its name and whether it `asks you`, is `working` or is `idle`, and Enter or `i` (`insert`) opens it in a popup, as a scratch chat opens.
+A folded Planning heading says how many of its chats ask you.
+A chat started before planning chats existed shows on every workspace's board; the scratch chats `C` starts never do.
 On a screen under 120 columns or 31 rows the table layout shows instead, the table across the top and the window under it, as `layout = "table"` keeps it everywhere (see [Config](#config)).
 
 | Key | Action | Does |
@@ -74,7 +77,7 @@ On a screen under 120 columns or 31 rows the table layout shows instead, the tab
 | `a` `s` `d` `f` | `focus_left` `focus_down` `focus_up` `focus_right` | as Alt+H, J, K and L, unmodified on the left hand: `s` gives the keys to the window and `d` keeps them on the panels or the table; in the table layout, from the table, `a` gives the keys to the left window and `f` to the Usage column where it shows, else to the right window, and with two windows `a` and `f` move between them from a window in Normal too, except `f` on the PR tab, which sends |
 | `[` `]` | `prev_tab` `next_tab` | from a panel, the window in Normal, where `←` `→` do too, or the table in the table layout, step through the window's tabs: chat, shell, diff, PR, issue, run and info |
 | `t` | `go_to_tree` | go to the tree itself, even when its agent has a chat: its tmux pane or a window in it, else a shell there (see [Entering a tree](#entering-a-tree)) |
-| `I` | `issue` | open the issue the tree under the cursor works on, or the planning chat that made it; on a tree with none, pick one from the Issues list to record on it (see [Issues](#issues)) |
+| `I` | `issue` | open the issue the tree under the cursor works on; on a tree with none, pick one from the Issues list to record on it (see [Issues](#issues)) |
 | `n` | `new_agent` | start a new agent in the tree under the cursor: a held one keeps its branch; "New agent in the checkout" on Ctrl+P starts one in the main checkout, for work that needs no tree |
 | `N` | `new_tree` | start a new agent in a fresh tree, on a branch named for the task (see [New agents](#new-agents)) |
 | `m` | `message` | write a message to the agents in the marked trees, or the tree under the cursor |
@@ -101,9 +104,9 @@ On a screen under 120 columns or 31 rows the table layout shows instead, the tab
 | `S` | `ship` | start a ship run of the tree's branch, such as no-mistakes', after a dialog; on a run under way, show it |
 | `b` | `base` | show the next base branch's board of trees |
 |  | `rename` | rename the branch of the tree under the cursor, from Ctrl+P |
-| `w` | `workspaces` | list the workspaces, from the panels, Plan, the table or a window in Normal, to switch to another: the pool of another repository treetop has been opened in |
+| `w` | `workspaces` | list the workspaces, from the panels, the table or a window in Normal, to switch to another: the pool of another repository treetop has been opened in |
 | `C` | `scratches` | scratch chats, tied to no tree: start one, open one, or delete one (see [Scratch chats](#scratch-chats)) |
-| Tab |  | go on to the next screen, Trees, Plan, then Issues, and from Issues back to Trees; in the table layout, to the Issues screen and back (see [Issues](#issues)) |
+| Tab |  | go from Trees to the Issues screen and back (see [Issues](#issues)) |
 | `j` `k`, `g` `G` |  | move; the arrows do nothing on the table |
 | Esc |  | clear the filter, then the marks |
 | `U` | `update` | install a newer treetop release and restart on it, or restart on one installed from outside (see [Install](#install)) |
@@ -234,7 +237,7 @@ A hook is a command and its arguments, run in the tree with `TREETOP_TREE`, `TRE
 `layout = "table"` brings back the layout treetop had before the panels: the table across the top, as tall as its rows up to just under half the screen, and under it the window on the tree under the cursor, which takes four fifths of the screen while it has the keys (see [Agent chats](#agent-chats)).
 The default, `layout = "panels"`, is the one [Use](#use) describes, and a screen under 120 columns or 31 rows gets the table layout whatever the config says.
 The table layout has what the panels leave out: the table's every column, two windows side by side with Ctrl+\\, zoom with Ctrl+F, the Usage column beside the table from 180 columns, the PR tab's sections on `1` to `4`, and the Alt+H, Alt+L, `a` and `f` moves between those windows and the column.
-It has no Linear or Info panel, no issue tab and no Plan screen: Tab goes from Trees straight to Issues and back.
+It has no Linear or Info panel and no issue tab.
 Being a top-level key, it goes above the first `[section]` heading in the file:
 
 ```toml
@@ -383,6 +386,7 @@ Above, `park = "Z"` takes Shift+z from `fold_parked` on the Trees screen, which 
 A key given to a `global` action is taken from every screen.
 
 treetop will not open on a `[keys]` it cannot use, and `treetop keys` will not list one; each names the entry at fault, such as `keys.prak: no such action; treetop keys lists every one`, and exits.
+An entry naming an action treetop no longer has, such as `plan_new`, `plan_draft` or `plan_create` from the Plan screen it once had, is ignored instead: treetop opens, says so on the bar, and `treetop keys` says so before its list.
 It refuses:
 
 - an action with no such name;
@@ -395,7 +399,7 @@ It refuses:
 These keys are fixed, so every screen keeps a way round and a way out whatever is rebound:
 
 - everywhere: movement on `j`, `k`, `g`, `G`, `up`, `down`, `home`, `end`, `pageup` and `pagedown`; `1` to `9`; Enter, Tab, Shift+Tab and Esc, which open, switch screen and go back; and Ctrl+C, which quits;
-- `l`, Enter's other key, on the trees, [3] Linear, Plan, the window, the diff and the PR;
+- `l`, Enter's other key, on the trees, [3] Linear, the window, the diff and the PR;
 - `h`, `left` and `right` in the window, the diff, the PR and on the Issues screen;
 - `d` and `u`, half a page, in the window, the diff and the PR;
 - `space` and `b`, a page, in the diff, and `space` on the Issues screen, where `J` and `K` scroll the issue and `backspace` goes back.
@@ -408,8 +412,8 @@ xterm, and the terminals that copy it, send Shift+F1 to Shift+F12 for F13 to F24
 A chat in Insert sends every key to its agent but `to_window`'s, and in most chats `palette`'s, `zoom`'s and `double`'s too, so a `global` action takes only a key with Ctrl or Alt, or an F key: a plain letter there could never be typed to the agent again, and is refused.
 
 `treetop keys` lists every action a line, as the config leaves it: where it is read, its name, its keys, or `none`, and what it does.
-The first column is one of `global`, read on every screen and from a chat; `trees`, the table or [2] Trees; `linear`, [3] Linear and the window's issue tab; `window`, the window in Normal and the Plan screen's; `diff` and `pr`, the window's diff and PR tabs; `usage`, the Usage column; `issues`; and `plan`.
-An action on more than one is one action, with one name and one set of keys, such as `pick_up` on the Issues screen and on Plan.
+The first column is one of `global`, read on every screen and from a chat; `trees`, the table or [2] Trees; `linear`, [3] Linear and the window's issue tab; `window`, the window in Normal; `diff` and `pr`, the window's diff and PR tabs; `usage`, the Usage column; and `issues`.
+An action on more than one is one action, with one name and one set of keys, such as `issue_status` in [3] Linear and on the Issues screen.
 Run it after editing `[keys]` to see the result, or why it is refused.
 
 An action left on no key can still be run from the command palette, Ctrl+P, where the palette lists it: it offers most of the Trees screen's actions by name, each with the key it is on, such as `fold_parked` above.
@@ -833,10 +837,9 @@ CodeRabbit's comments are read from the markers it leaves in them; one it writes
 
 ## Issues
 
-treetop has three screens, Trees, Plan and Issues; Tab goes through them in that order and from Issues back to Trees, and `treetop issues` opens straight onto Issues.
-Plan is described under [Use](#use); the table layout has none, so there Tab goes between Trees and Issues alone.
+treetop has two screens, Trees and Issues; Tab goes between them, and `treetop issues` opens straight onto Issues.
 The Issues screen shows the repository's issues from its issue source in the config (see [Config](#config)): the list on top, your own open issues first, the most recently updated at the top, and below it the issue under the cursor with its fields, its description rendered from Markdown, and its comments.
-In the panels layout, from 120 by 31, it is drawn as Trees and Plan are: the list is [2] down the left, in the columns ID, PRI, TITLE and WORK under the filter line, and the issue under the cursor is [1] on the right, whole, a row each for its status, labels, project and work above its description and comments.
+In the panels layout, from 120 by 31, it is drawn as Trees is: the list is [2] down the left, in the columns ID, PRI, TITLE and WORK under the filter line, and the issue under the cursor is [1] on the right, whole, a row each for its status, labels, project and work above its description and comments.
 Under [2], [3] Project shows the project of the issue in [1], named in its title: a bar of its issues done, going and to start, then each open one with its tree and agent as WORK says them, `ready`, `⊘` and the issue it waits on, or `not started`, the one in [1] marked.
 It is read in the background as the cursor moves, and read again after a minute; an issue in no project says "not in a project".
 [2]'s title has a tab for each issue source, the one shown in the cursor's grey, then how many issues it lists, and treetop's bar shows the keys of the panel that has them.
@@ -846,7 +849,7 @@ Each issue picked up in a tree shows it in the WORK column, with its agent's sta
 Enter or `→` opens the issue under the cursor on the whole screen, to scroll with j/k, Space and PgUp, g and G, or the mouse wheel; Esc or `←` goes back to the list.
 On the panels Enter or `1` gives [1] the keys instead, its border turning green, and Esc or `2` gives them back to [2].
 `3` gives [3] the keys: j and k move through its issues, Enter shows the one under its cursor in [1], whether or not [2] lists it, and Esc in [1] comes back to [3].
-`p` (`pick_up`) in [3] picks the issue up into a fresh tree as Plan does, and one waiting on another says which.
+`p` (`pick_up`) in [3] picks the issue up into a fresh tree, the cursor going to it on Trees once it is listed, and one waiting on another says which.
 The keys that change an issue work the same from the list and from inside it.
 An open issue lists the issues it is linked to: its parent, its sub-issues, the ones it blocks or is blocked by, related ones and duplicates, and the issues of its team its text mentions.
 Tab moves between those links and the issue's images, and Enter or a click opens the one marked: an issue opens in its place, and Esc goes back along the issues opened, then to the list.

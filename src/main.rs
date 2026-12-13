@@ -93,17 +93,6 @@ const WINDOW_REST: Duration = Duration::from_millis(300);
 /// How long before the second window of a double tries again to start a
 /// chat that would not start.
 const OTHER_RETRY: Duration = Duration::from_secs(5);
-/// How often the Plan screen reads again what its planning chats made,
-/// their transcripts and the issues in Linear, while it is shown.
-const PLAN_READ: Duration = Duration::from_secs(30);
-
-/// What a read of the planning chats found: the chats with the issues their
-/// transcripts showed made, and each one's issues as the workspace's issue
-/// source has them, with its name, or why there is none.
-type PlanRead = (
-    Vec<scratch::Scratch>,
-    Result<(String, std::collections::HashMap<String, app::MadeRead>), String>,
-);
 /// How often the screen is drawn when nothing has changed, for the listing's
 /// age in the summary.
 const REDRAW: Duration = Duration::from_secs(1);
@@ -142,9 +131,6 @@ fn chat_size(term: &Term, app: &App) -> Result<(u16, u16)> {
     })
 }
 
-/// The agent plugin planning chats run as.
-const CLAUDE: &str = "claude";
-
 /// The size of the terminal a popup chat runs in, the assistant's or a
 /// scratch one: its popup, less its sidebar.
 fn popup_size(term: &Term) -> Result<(u16, u16)> {
@@ -159,18 +145,12 @@ fn chat_has_keys(chats: &Chats, app: &App) -> bool {
     app.palette.is_none()
         && chats
             .open()
-            .is_some_and(|chat| ui::is_popup_chat(app, chat) || app.is_inserting())
+            .is_some_and(|chat| ui::is_popup_chat(chat) || app.is_inserting())
 }
 
 /// The chat open is the one the window's tab shows for its tree: its
 /// agent's on the chat tab, whichever agent, and its shell on the shell tab.
 fn is_window_chat(chat: &Chat, app: &App) -> bool {
-    // On the Plan screen, the planning chat under its cursor.
-    if app.is_plan {
-        return app
-            .plan_chat()
-            .is_some_and(|shown| shown.attach() == chat.command());
-    }
     let is_here = app.window_tree().map(|t| t.name.as_str()) == Some(chat.tree.as_str());
     let is_shell = chat.agent == app::SHELL;
     is_here
@@ -192,8 +172,8 @@ fn open_chat(
     agent: String,
     tree: String,
 ) -> Result<()> {
-    let is_popup = ui::is_popup(app, &agent, &tree);
-    if !is_popup && !app.is_plan {
+    let is_popup = ui::is_popup(&agent, &tree);
+    if !is_popup {
         app.select_tree(&tree);
         app.tab = app::WindowTab::Chat;
         if app.window_tree().map(|t| t.name.as_str()) != Some(tree.as_str()) {
@@ -214,7 +194,6 @@ fn open_chat(
         .flat_map(|t| &t.agents)
         .find(|a| a.attach.as_deref() == Some(command))
         .and_then(|a| a.plugin.as_deref())
-        .or(app.is_plan.then_some(CLAUDE))
         .and_then(plugin::screen_of);
     if chats.open().is_some_and(|open| open.command() != command) {
         chats.hide();
@@ -243,12 +222,7 @@ fn show_in_window(
     (command, agent, tree): (Vec<String>, String, String),
 ) -> Result<()> {
     let size = chat_size(term, app)?;
-    let plugin = if app.is_plan {
-        Some(CLAUDE)
-    } else {
-        app.window_plugin()
-    };
-    let hints = plugin.and_then(plugin::screen_of);
+    let hints = app.window_plugin().and_then(plugin::screen_of);
     // A chat that cannot open says so in the window, as an opening note
     // that stays; the next cursor move tries another.
     let _ = chats.show(&command, size, agent, tree, hints);
@@ -313,7 +287,6 @@ fn send(
             continue;
         }
         let agent = recipient.agent.clone();
-        let is_planning = recipient.tree == app::SCRATCH;
         let hints = recipient.plugin.as_deref().and_then(plugin::screen_of);
         if let Err(err) = chats.deliver(
             &recipient.command,
@@ -323,9 +296,6 @@ fn send(
             hints,
         ) {
             app.message = Some(format!("could not reach {agent}: {err:#}"));
-            if is_planning {
-                app.plan_undelivered(&agent);
-            }
         }
     }
     Ok(())
@@ -409,14 +379,6 @@ fn run(
     let mut starting_scratch: Option<mpsc::Receiver<Result<scratch::Scratch, String>>> = None;
     // The chat starting is a planning chat, for where its outcome is said.
     let mut is_planning = false;
-    // The Plan screen's read of what its chats made, off this thread, and
-    // when the last began; each transcript read on from where it stopped.
-    // The planning chat last looked at, when, and whether its session runs.
-    let mut plan_running = (String::new(), Instant::now(), false);
-    let mut was_plan = false;
-    let mut plan_reading: Option<mpsc::Receiver<PlanRead>> = None;
-    let mut plan_read_at: Option<Instant> = None;
-    let transcripts = std::sync::Arc::new(std::sync::Mutex::new(planned::Reader::default()));
     let mut removing_scratch: Vec<mpsc::Receiver<Result<String, String>>> = Vec::new();
     // URLs a configured browser is opening, off this thread, each with
     // whether the Issues screen asked, so its outcome is said there.
@@ -447,7 +409,9 @@ fn run(
                 }
                 Update::Work(work) => app.apply_work(&work),
                 Update::Reports(reports) => {
-                    app.planning = scratch::planning_jobs();
+                    // Read with the reports, so a chat started or deleted
+                    // elsewhere comes and goes on the board.
+                    app.plan_chats = scratch::planning(checkout);
                     app.apply_reports(reports);
                 }
                 Update::Sidecars(sidecars) => app.apply_sidecars(sidecars),
@@ -690,25 +654,15 @@ fn run(
                 Ok(chat) if app.opening.is_none() && !is_planning => {
                     app.message = Some(format!("{} is ready; C opens it", chat.name));
                 }
-                // A planning chat's joins Plan's list, to open from there.
+                // A planning chat's joins the board, to open from there.
                 Ok(chat) if app.opening.is_none() => {
-                    let chats = scratch::planning(checkout);
-                    let said = if app.is_plan {
-                        app.open_plan(chats);
-                        "Enter on it opens it"
-                    } else {
-                        app.plan_chats = chats;
-                        "it is on Plan"
-                    };
-                    app.message = Some(format!("{} is ready; {said}", chat.name));
+                    app.plan_chats = scratch::planning(checkout);
+                    app.message = Some(format!("{} is ready; it is on the board", chat.name));
                 }
                 Ok(chat) => {
                     app.opening = None;
-                    // A planning chat joins the Plan screen's list, and goes
-                    // under its cursor.
-                    if app.is_plan {
-                        app.plan_wanted = Some(chat.job.clone());
-                        app.open_plan(scratch::planning(checkout));
+                    if is_planning {
+                        app.plan_chats = scratch::planning(checkout);
                     }
                     open_chat(
                         term,
@@ -718,10 +672,6 @@ fn run(
                         chat.name,
                         app::SCRATCH.into(),
                     )?;
-                    // A planning chat is ready to type to.
-                    if app.is_plan {
-                        app.insert_in_window();
-                    }
                 }
                 // Said in the list it was asked from, whole, since the bar
                 // would cut it short.
@@ -805,59 +755,6 @@ fn run(
             is_stale = true;
         }
         app.land_pick();
-        // Leaving the Plan screen leaves its chat running, off the screen.
-        if was_plan && !app.is_plan && chats.open().is_some_and(|c| c.tree == app::SCRATCH) {
-            chats.hide();
-            leave_window(app)?;
-            is_stale = true;
-        }
-        was_plan = app.is_plan;
-        // What the planning chats made, while the Plan screen shows.
-        if let Some((chats, made)) = plan_reading.as_ref().and_then(|r| r.try_recv().ok()) {
-            plan_reading = None;
-            is_stale = true;
-            app.apply_plan_read(chats, made);
-        }
-        if app.is_plan
-            && plan_reading.is_none()
-            && plan_read_at.is_none_or(|at| at.elapsed() >= PLAN_READ)
-        {
-            plan_read_at = Some(Instant::now());
-            let (done, result) = mpsc::channel();
-            let mut chats = app.plan_chats.clone();
-            let here = checkout.to_path_buf();
-            let transcripts = std::sync::Arc::clone(&transcripts);
-            std::thread::spawn(move || {
-                for chat in &mut chats {
-                    let Some(path) = agents::claude::job_transcript(&chat.job) else {
-                        continue;
-                    };
-                    let found = transcripts
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .new_ids(&path);
-                    let fresh: Vec<String> = found
-                        .into_iter()
-                        .filter(|id| !chat.issues.contains(id))
-                        .collect();
-                    if !fresh.is_empty() {
-                        chat.issues.extend(fresh);
-                        let _ = scratch::edit(&chat.record, |kept| {
-                            kept.issues.clone_from(&chat.issues);
-                        });
-                    }
-                }
-                let made = tickets::own(&here).map(|backend| {
-                    let made = chats
-                        .iter()
-                        .map(|chat| (chat.job.clone(), planned::read(&*backend, &chat.issues)))
-                        .collect();
-                    (backend.name().to_string(), made)
-                });
-                let _ = done.send((chats, made));
-            });
-            plan_reading = Some(result);
-        }
         // An agent asking you something gets its chat opened once nothing
         // else is on screen, the next as the last one closes.
         match chats.open() {
@@ -887,13 +784,8 @@ fn run(
         // opens it at once. A chat already open on the window's tree stays,
         // whichever of its agents it is and however the listing has it, so
         // one Enter just started is not closed while it comes up.
-        if !chats.open().is_some_and(|c| ui::is_popup_chat(app, c)) {
-            let here = if app.is_plan {
-                app.plan_chat()
-                    .map(|c| (c.record.clone(), app::WindowTab::Chat))
-            } else {
-                app.window_tree().map(|t| (t.path.clone(), app.shown_tab()))
-            };
+        if !chats.open().is_some_and(ui::is_popup_chat) {
+            let here = app.window_tree().map(|t| (t.path.clone(), app.shown_tab()));
             if here != window_wants.0 {
                 window_wants = (here, Instant::now());
                 // A double is kept as the cursor leaves it, for a restart.
@@ -902,28 +794,12 @@ fn run(
                 }
             }
             let is_rested = app.is_window_focused || window_wants.1.elapsed() >= WINDOW_REST;
-            // A planning chat shows once it is rested on and while its
-            // session runs: one that stopped starts again only when asked.
-            let wanted = match app.plan_chat() {
-                Some(_) if app.is_plan && !is_rested => None,
-                Some(shown) if app.is_plan => {
-                    if plan_running.0 != shown.job || plan_running.1.elapsed() >= OTHER_RETRY {
-                        let is_running = agents::claude::running_jobs().contains(&shown.job);
-                        plan_running = (shown.job.clone(), Instant::now(), is_running);
-                    }
-                    plan_running
-                        .2
-                        .then(|| (shown.attach(), shown.name.clone(), app::SCRATCH.into()))
-                }
-                None if app.is_plan => None,
-                _ => app.window_chat(),
-            };
+            let wanted = app.window_chat();
             let is_shown_here = chats.open().is_some_and(|c| is_window_chat(c, app));
-            let is_terminal_tab = app.is_plan
-                || matches!(
-                    app.shown_tab(),
-                    app::WindowTab::Chat | app::WindowTab::Shell
-                );
+            let is_terminal_tab = matches!(
+                app.shown_tab(),
+                app::WindowTab::Chat | app::WindowTab::Shell
+            );
             if app.is_window_focused && is_terminal_tab && wanted.is_none() && !is_shown_here {
                 leave_window(app)?;
             }
@@ -968,21 +844,11 @@ fn run(
             });
             is_stale = true;
         }
-        for (agent, tree) in &pumped.delivered {
-            if tree == app::SCRATCH
-                && let Some((record, asked)) = app.plan_delivered(agent)
-            {
-                let _ = scratch::edit(&record, |kept| kept.asked = Some(asked));
-            }
-        }
         if let Some((agent, tree, why)) = pumped.failed.first() {
             app.message = Some(format!("not sent to {agent} in {tree}: {why}"));
             is_stale = true;
         }
         for (agent, tree, _) in &pumped.failed {
-            if tree == app::SCRATCH {
-                app.plan_undelivered(agent);
-            }
             app.handoff_unsent(agent, tree);
         }
         if let Some((agent, _)) = &pumped.kept {
@@ -990,7 +856,7 @@ fn run(
             app.message = Some(format!("kept in {agent}'s chat; {leave} leaves it"));
         }
         if let Some((agent, tree)) = pumped.ended {
-            if app.is_window_focused || ui::is_popup(app, &agent, &tree) {
+            if app.is_window_focused || ui::is_popup(&agent, &tree) {
                 chat_closed(app, &agent, &tree)?;
             }
             is_stale = true;
@@ -1005,7 +871,7 @@ fn run(
             let screen = Rect::new(0, 0, size.width, size.height);
             if let Some(open) = chats
                 .open_mut()
-                .filter(|c| ui::floats(app, ui::is_popup_chat(app, c), screen))
+                .filter(|c| ui::floats(app, ui::is_popup_chat(c), screen))
             {
                 open.resize(popup_rows, popup_cols);
             }
@@ -1027,7 +893,6 @@ fn run(
                 app,
                 Rect::new(0, 0, size.width, size.height),
             ));
-            app.hold_cursors();
             // The window's chat asking a question, for number keys to answer.
             app.dialog = chats
                 .open()
@@ -1090,7 +955,7 @@ fn run(
             let size = term.size()?;
             let is_popup = ui::floats(
                 app,
-                ui::is_popup_chat(app, open),
+                ui::is_popup_chat(open),
                 Rect::new(0, 0, size.width, size.height),
             );
             let mut is_list_click = false;
@@ -1107,13 +972,10 @@ fn run(
                     // From a tree's chat only: the assistant's and a scratch
                     // chat's popups belong to no tree, and would cover a
                     // command's dialog.
-                    // The Plan screen's has no tree either.
-                    let is_trees = !is_popup && !app.is_plan;
-                    if is(keys::Action::Palette) && is_trees && open.agent != app::SHELL {
+                    if is(keys::Action::Palette) && !is_popup && open.agent != app::SHELL {
                         app.open_palette();
                     } else if is(keys::Action::Zoom)
-                        && !app.is_plan
-                        && !ui::is_popup_chat(app, open)
+                        && !ui::is_popup_chat(open)
                         && open.agent != app::SHELL
                     {
                         app.toggle_zoom(app::Zoom::Windows);
@@ -1121,7 +983,7 @@ fn run(
                         // Ctrl+Q drops Insert to Normal, the window keeping
                         // the keys and the mouse, for the wheel and a click.
                         app.is_inserting = false;
-                    } else if is(keys::Action::ToWindow) && !ui::is_popup_chat(app, open) {
+                    } else if is(keys::Action::ToWindow) && !ui::is_popup_chat(open) {
                         // A tree's chat floating over the Issues screen or a
                         // short terminal has no Normal to drop to on screen.
                         app.cycle_keys();
@@ -1132,7 +994,7 @@ fn run(
                         let (agent, tree) = (open.agent.clone(), open.tree.clone());
                         chats.hide();
                         chat_closed(app, &agent, &tree)?;
-                    } else if is(keys::Action::Double) && !app.is_plan {
+                    } else if is(keys::Action::Double) {
                         let from = open.tree.clone();
                         if let Some(Outcome::Chat {
                             command,
@@ -1296,11 +1158,6 @@ fn run(
             Outcome::Quit => return Ok(Exit::Quit),
             Outcome::Workspaces => app.open_picker(choices()),
             Outcome::Scratches => app.open_scratch_menu(scratch::list()),
-            Outcome::Plan => {
-                app.open_plan(scratch::planning(checkout));
-                // Read at once on coming to Plan.
-                plan_read_at = None;
-            }
             Outcome::NewPlan => {
                 app.opening = Some(Opening {
                     agent: "a planning chat".into(),
@@ -1441,10 +1298,6 @@ fn run(
                 refresher.refresh();
             }
             Outcome::Send { to, text } => {
-                // Plan's `S` makes issues: read for them at the next look.
-                if app.is_plan {
-                    plan_read_at = None;
-                }
                 send(term, app, chats, &worker, to, &text)?;
             }
             Outcome::Editor => {
@@ -1486,7 +1339,8 @@ fn checkout_for(start: &Path, is_screen: bool) -> Result<PathBuf> {
 
 /// Shows the pool of `checkout`, and of each workspace `w` switches to,
 /// until treetop quits, opening on the Issues screen when `is_issues`, its
-/// keys where `keymap` has them. Each switch starts the pool's clocks and
+/// keys where `keymap` has them and `warnings`, what treetop ignored at
+/// startup, on the first bar. Each switch starts the pool's clocks and
 /// worker afresh; ending the old pool's chat clients leaves its agents
 /// running, and its shells keep running for coming back. Returns the
 /// workspace to restart on, when `U` asked for the newer treetop.
@@ -1496,10 +1350,13 @@ fn show(
     mut checkout: PathBuf,
     is_issues: bool,
     keymap: &keys::Keymap,
+    warnings: &[String],
     editor: &mut tree_issues::Editor,
 ) -> Result<Option<PathBuf>> {
     let mut here = Some(start);
     let mut is_issues = is_issues;
+    // Said on the bar of the first workspace shown, not again on a switch.
+    let mut startup = (!warnings.is_empty()).then(|| warnings.join("; "));
     // What was still to be sent in the workspace left, for the bar of the next.
     let mut unsent = None;
     let mut chats = Chats::default();
@@ -1522,7 +1379,7 @@ fn show(
             &app,
             Rect::new(0, 0, size.width, size.height),
         ));
-        // For the planning chats' count on every screen.
+        // For the board's Planning rows before the first reports land.
         app.plan_chats = scratch::planning(&checkout);
         // The panels layout shows one tree, so a double kept from the table
         // waits in its file for it.
@@ -1531,7 +1388,7 @@ fn show(
         {
             app.keep_layout_in(file);
         }
-        app.message = unsent.take();
+        app.message = unsent.take().or_else(|| startup.take());
         app.ship_plugins = ship::plugins(&checkout).0;
         app.is_issues = std::mem::take(&mut is_issues);
         if let Some(mut cached) = cache::read(&checkout) {
@@ -1600,6 +1457,9 @@ fn main() -> Result<()> {
     }
     if args == ["keys"] {
         let keymap = keys::Keymap::load().map_err(anyhow::Error::msg)?;
+        for warning in keymap.warnings() {
+            eprintln!("treetop: {warning}");
+        }
         println!("{}", keymap.table());
         return Ok(());
     }
@@ -1626,6 +1486,9 @@ fn main() -> Result<()> {
     } else {
         keys::Keymap::default()
     };
+    // What the config has that treetop ignores rather than stopping on,
+    // said on the bar once the screen is up.
+    let warnings = keymap.warnings().to_vec();
     let checkout = checkout_for(&start, is_screen)?;
     std::env::set_current_dir(&checkout)?;
     if !is_screen {
@@ -1642,7 +1505,15 @@ fn main() -> Result<()> {
     // Kept across a switch, so a change made just before one still goes, and
     // waited for before quitting.
     let mut editor = tree_issues::Editor::spawn(tickets::named);
-    let result = show(&mut term, start, checkout, is_issues, &keymap, &mut editor);
+    let result = show(
+        &mut term,
+        start,
+        checkout,
+        is_issues,
+        &keymap,
+        &warnings,
+        &mut editor,
+    );
     leave_screen()?;
     for answered in editor.finish() {
         if let Some(why) = answered.failed() {

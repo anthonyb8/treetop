@@ -25,7 +25,7 @@ pub enum Context {
     Trees,
     /// [3] Linear in the panels, and the window's issue tab.
     Linear,
-    /// The window in Normal, and the Plan screen's.
+    /// The window in Normal.
     Window,
     /// The window's diff tab.
     Diff,
@@ -35,13 +35,11 @@ pub enum Context {
     Usage,
     /// The Issues screen.
     Issues,
-    /// The Plan screen.
-    Plan,
 }
 
 impl Context {
     /// Every context, in the order `treetop keys` lists them.
-    pub const ALL: [Context; 9] = [
+    pub const ALL: [Context; 8] = [
         Context::Global,
         Context::Trees,
         Context::Linear,
@@ -50,7 +48,6 @@ impl Context {
         Context::Pr,
         Context::Usage,
         Context::Issues,
-        Context::Plan,
     ];
 
     pub fn name(self) -> &'static str {
@@ -63,7 +60,6 @@ impl Context {
             Context::Pr => "pr",
             Context::Usage => "usage",
             Context::Issues => "issues",
-            Context::Plan => "plan",
         }
     }
 
@@ -144,7 +140,7 @@ actions! {
 
     NewAgent "new_agent" [Trees] ["n"] "New agent in the tree";
     NewTree "new_tree" [Trees] ["N"] "New agent in a fresh tree";
-    Insert "insert" [Trees, Window, Plan] ["i"] "Type to the agent: its chat in Insert";
+    Insert "insert" [Trees, Window] ["i"] "Type to the agent: its chat in Insert";
     Message "message" [Trees] ["m"] "Write to the agents of the marked trees, or this one's";
     Ask "ask" [Trees, Issues] [":"] "Ask the assistant";
     Assistant "assistant" [Trees] ["A"] "Open the assistant's chat";
@@ -165,7 +161,7 @@ actions! {
     FoldParked "fold_parked" [Trees] ["Z"] "Fold Parked, or open it";
     Backburner "backburner" [Trees] ["x"] "Put the tree on the Backburner";
     FoldBackburner "fold_backburner" [Trees] ["X"] "Fold the Backburner, or open it";
-    Issue "issue" [Trees, Window] ["I"] "Open the tree's issue, or the planning chat that made it";
+    Issue "issue" [Trees, Window] ["I"] "Open the tree's issue";
     OpenPort "open_port" [Trees] ["o"] "Open the tree's port in the browser";
     SharePort "share_port" [Trees] ["p"] "Share the tree's port with the phone";
     PublishPort "publish_port" [Trees] ["P"] "Put the tree's port on the internet";
@@ -177,11 +173,11 @@ actions! {
     FocusRight "focus_right" [Trees, Window, Diff] ["f"] "Move the keys right, as keys_right does";
     NextTab "next_tab" [Trees, Window, Diff, Pr, Issues] ["]"] "The window's next tab; on Issues, the next source";
     PrevTab "prev_tab" [Trees, Window, Diff, Pr, Issues] ["["] "The window's last tab; on Issues, the last source";
-    Workspaces "workspaces" [Trees, Window, Diff, Pr, Usage, Plan] ["w"] "Switch workspace";
+    Workspaces "workspaces" [Trees, Window, Diff, Pr, Usage] ["w"] "Switch workspace";
     Scratches "scratches" [Trees] ["C"] "Scratch chats";
     Update "update" [Trees] ["U"] "Restart on the newer treetop";
-    Help "help" [Trees, Window, Usage, Issues, Plan] ["?"] "Every key";
-    Quit "quit" [Trees, Issues, Plan] ["q"] "Quit";
+    Help "help" [Trees, Window, Usage, Issues] ["?"] "Every key";
+    Quit "quit" [Trees, Issues] ["q"] "Quit";
 
     IssueStatus "issue_status" [Linear, Issues] ["s"] "Set the issue's status";
     IssueComment "issue_comment" [Linear, Issues] ["c"] "Comment on the issue";
@@ -211,11 +207,7 @@ actions! {
     IssueMine "issue_mine" [Issues] ["m"] "Mine, or everyone's";
     IssueReload "issue_reload" [Issues] ["r"] "Read the issues again";
     IssueSource "issue_source" [Issues] ["w"] "The next issue source";
-    PickUp "pick_up" [Issues, Plan] ["p"] "Pick the issue up: an agent on it in a fresh tree";
-
-    PlanNew "plan_new" [Plan] ["n"] "New planning chat";
-    PlanDraft "plan_draft" [Plan] ["D"] "Ask the planning chat for a draft of its issues";
-    PlanCreate "plan_create" [Plan] ["S"] "Ask the planning chat to create the drafted issues";
+    PickUp "pick_up" [Issues] ["p"] "Pick the issue up: an agent on it in a fresh tree";
 }
 
 /// Keys no action can take, with what they do and where. Every screen
@@ -245,7 +237,6 @@ const FIXED: [(&[&str], &[Context], &str); 12] = [
         &[
             Context::Trees,
             Context::Linear,
-            Context::Plan,
             Context::Window,
             Context::Diff,
             Context::Pr,
@@ -475,12 +466,19 @@ impl fmt::Display for Key {
     }
 }
 
+/// The names of actions treetop no longer has. A `[keys]` entry naming one
+/// is ignored with a warning rather than stopping treetop, so a config
+/// written for an older treetop still opens.
+const RETIRED: [&str; 3] = ["plan_new", "plan_draft", "plan_create"];
+
 /// Every action's keys: treetop's own, with each action `[keys]` names on
 /// the keys it gives instead.
 #[derive(Debug, Clone)]
 pub struct Keymap {
     /// In `Action::ALL`'s order.
     keys: Vec<(Action, Vec<Key>)>,
+    /// What `[keys]` named that was ignored, and why, to say at startup.
+    warnings: Vec<String>,
 }
 
 impl Keymap {
@@ -498,15 +496,23 @@ impl Keymap {
     /// there is on only the keys it gives. Refused, naming the entry at
     /// fault, for an action or a key there is no such thing as, a key on two
     /// actions where both are read, a fixed key, and `to_window` on none,
-    /// which would leave a chat with no way back to Normal.
+    /// which would leave a chat with no way back to Normal. An entry naming
+    /// a retired action is ignored, with a warning.
     pub fn new(bindings: &BTreeMap<String, Binding>) -> Result<Keymap, String> {
         let mut keys = Vec::new();
         for action in Action::ALL {
             let parsed = action.defaults().iter().map(|text| Key::parse(text));
             keys.push((*action, parsed.collect::<Result<Vec<Key>, String>>()?));
         }
+        let mut warnings = Vec::new();
         for (name, binding) in bindings {
             let entry = |why: String| format!("keys.{name}: {why}");
+            if RETIRED.contains(&name.as_str()) {
+                warnings.push(entry(
+                    "treetop no longer has this action, so it is ignored; delete it".into(),
+                ));
+                continue;
+            }
             let Some(at) = keys.iter().position(|(action, _)| action.name() == name) else {
                 return Err(entry("no such action; treetop keys lists every one".into()));
             };
@@ -534,13 +540,18 @@ impl Keymap {
                     .any(|(by, k)| k == key && by.is_read_with(*action))
             });
         }
-        let keymap = Keymap { keys };
+        let keymap = Keymap { keys, warnings };
         // The entries `[keys]` names are checked last, so a clash names
         // them rather than the treetop key they landed on.
         let mut order: Vec<Action> = Action::ALL.to_vec();
         order.sort_by_key(|action| bindings.contains_key(action.name()));
         keymap.check(&order)?;
         Ok(keymap)
+    }
+
+    /// What `[keys]` named that was ignored, and why, a line each.
+    pub fn warnings(&self) -> &[String] {
+        &self.warnings
     }
 
     /// The keys of `action`.
@@ -999,6 +1010,20 @@ pub(crate) mod tests {
     /// The keymap of `toml`, which treetop takes.
     pub(crate) fn keymap_ok(toml: &str) -> Keymap {
         keymap(toml).unwrap()
+    }
+
+    #[test]
+    fn a_retired_action_in_keys_is_ignored_with_a_warning_rather_than_refused() {
+        let keymap = keymap_ok("plan_new = \"n\"\npark = \"Y\"");
+        assert_eq!(keymap.keys(Action::Park), [key("Y")], "the rest still read");
+        assert_eq!(keymap.keys(Action::NewAgent), [key("n")], "n is not taken");
+        assert_eq!(keymap.warnings().len(), 1);
+        assert!(
+            keymap.warnings()[0].starts_with("keys.plan_new: "),
+            "{:?}",
+            keymap.warnings()
+        );
+        assert!(keymap_ok("park = \"Y\"").warnings().is_empty());
     }
 
     #[test]
