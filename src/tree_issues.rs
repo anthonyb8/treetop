@@ -31,35 +31,6 @@ pub struct Key {
     pub id: String,
 }
 
-/// The repository's own issue source: its name, and the key of the team its
-/// issues are in.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Own {
-    pub name: String,
-    pub team: Option<String>,
-}
-
-/// The first issue of `team` that `text` names, such as ANB-41 in
-/// `me/anb-41-inbox-rail`: the team's key, a dash and a number, with no
-/// letter or digit against either end.
-pub fn id_in(text: &str, team: &str) -> Option<String> {
-    let upper = text.to_ascii_uppercase();
-    let head = format!("{}-", team.to_ascii_uppercase());
-    upper.match_indices(&head).find_map(|(at, _)| {
-        let is_word = |c: char| c.is_alphanumeric();
-        if upper[..at].chars().next_back().is_some_and(is_word) {
-            return None;
-        }
-        let rest = &upper[at + head.len()..];
-        let end = rest
-            .find(|c: char| !c.is_ascii_digit())
-            .unwrap_or(rest.len());
-        let number: u64 = rest[..end].parse().ok()?;
-        let is_ended = !rest[end..].chars().next().is_some_and(is_word);
-        (number > 0 && is_ended).then(|| format!("{head}{number}"))
-    })
-}
-
 /// `id` as its source writes it: a team's key and a number, such as
 /// `anb-41`, in capitals, and any other as it is.
 fn tidy(id: &str) -> String {
@@ -288,8 +259,8 @@ struct Pending {
 /// The trees' issues as last read, with the changes made here since.
 #[derive(Default)]
 pub struct TreeIssues {
-    /// The repository's own source; None without one.
-    pub own: Option<Own>,
+    /// The name of the repository's own source; None without one.
+    pub own: Option<String>,
     issues: HashMap<Key, Issue>,
     /// Issues asked for that their source does not have.
     missing: HashSet<Key>,
@@ -317,31 +288,15 @@ pub struct TreeIssues {
 }
 
 impl TreeIssues {
-    /// The issue the tree works on whose record says `ticket` of `source`,
-    /// whose keel run's goal is `goal`, and on `branch`: the one recorded,
-    /// else the first the goal or the branch names of the own source's team,
-    /// unless the source has never had it.
-    pub fn on(
-        &self,
-        ticket: Option<&str>,
-        source: Option<&str>,
-        goal: Option<&str>,
-        branch: Option<&str>,
-    ) -> Option<Key> {
-        if let Some(id) = ticket {
-            let source = source
-                .filter(|s| self.own.as_ref().is_none_or(|own| own.name != **s))
-                .map(str::to_string);
-            let id = tidy(id);
-            return Some(Key { source, id });
-        }
-        let team = self.own.as_ref()?.team.as_deref()?;
-        [goal, branch]
-            .into_iter()
-            .flatten()
-            .filter_map(|text| id_in(text, team))
-            .map(|id| Key { source: None, id })
-            .find(|key| !self.missing.contains(key) || self.issues.contains_key(key))
+    /// The issue recorded on a tree as `ticket` of `source`: the own source
+    /// by name is the own source.
+    pub fn on(&self, ticket: Option<&str>, source: Option<&str>) -> Option<Key> {
+        let id = ticket?;
+        let source = source
+            .filter(|s| self.own.as_deref() != Some(*s))
+            .map(str::to_string);
+        let id = tidy(id);
+        Some(Key { source, id })
     }
 
     pub fn issue(&self, key: &Key) -> Option<&Issue> {
@@ -697,13 +652,10 @@ pub mod tests {
         }
     }
 
-    /// ANB-41, In Progress, read from a source of team ANB.
+    /// ANB-41, In Progress, read from the own source, anb.
     pub fn one_read() -> TreeIssues {
         let mut all = TreeIssues {
-            own: Some(Own {
-                name: "anb".into(),
-                team: Some("ANB".into()),
-            }),
+            own: Some("anb".into()),
             ..TreeIssues::default()
         };
         let issues = vec![issue("ANB-41", "In Progress")];
@@ -716,59 +668,24 @@ pub mod tests {
     }
 
     #[test]
-    fn an_issue_is_named_by_its_teams_key_alone_with_nothing_against_it() {
-        for (text, id) in [
-            ("me/anb-109-one-line", Some("ANB-109")),
-            ("ANB-41 Show the inbox", Some("ANB-41")),
-            ("anb-7", Some("ANB-7")),
-            ("xanb-7 then anb-8", Some("ANB-8")),
-            ("anb-7x", None),
-            ("release-0.1.87", None),
-            ("utf-8-fix", None),
-            ("anb-0", None),
-            ("anb-", None),
-            ("é-anb-5", Some("ANB-5")),
-        ] {
-            assert_eq!(id_in(text, "anb").as_deref(), id, "{text}");
-        }
-    }
-
-    #[test]
-    fn a_tree_is_on_its_recorded_issue_else_its_goals_else_its_branchs() {
-        let mut all = one_read();
-        let on = |all: &TreeIssues, ticket, source, goal, branch| {
-            all.on(ticket, source, goal, branch)
-                .map(|key| (key.source, key.id))
-        };
-        let (goal, branch) = (Some("ANB-7 Help"), Some("me/anb-8-x"));
+    fn a_tree_is_on_the_issue_recorded_on_it_of_its_source() {
+        let all = one_read();
+        let on = |ticket, source| all.on(ticket, source).map(|key| (key.source, key.id));
         assert_eq!(
-            on(&all, Some("anb-41"), Some("anb"), goal, branch),
+            on(Some("anb-41"), Some("anb")),
             Some((None, "ANB-41".into())),
             "the own source by name is the own source"
         );
         assert_eq!(
-            on(&all, Some("END-1"), Some("work"), None, None),
+            on(Some("END-1"), Some("work")),
             Some((Some("work".into()), "END-1".into()))
         );
         assert_eq!(
-            on(&all, Some("fix-login"), Some("files"), None, None),
+            on(Some("fix-login"), Some("files")),
             Some((Some("files".into()), "fix-login".into())),
             "an id that is no team's number is asked for as it was recorded"
         );
-        assert_eq!(
-            on(&all, None, None, goal, branch),
-            Some((None, "ANB-7".into()))
-        );
-        // Linear has none so named, so the branch's is tried.
-        all.apply(found(&["ANB-7"], Vec::new(), Instant::now()));
-        assert_eq!(
-            on(&all, None, None, goal, branch),
-            Some((None, "ANB-8".into()))
-        );
-        assert_eq!(on(&all, None, None, None, Some("main")), None);
-        // Without a team to tell an issue by, only a record names one.
-        all.own = None;
-        assert_eq!(on(&all, None, None, goal, branch), None);
+        assert_eq!(on(None, None), None);
     }
 
     #[test]
@@ -879,10 +796,12 @@ pub mod tests {
     fn an_issue_its_source_did_not_have_is_asked_for_again_when_old() {
         let mut all = one_read();
         all.apply(found(&["ANB-41", "ANB-9"], Vec::new(), Instant::now()));
-        let on = |all: &TreeIssues, branch| all.on(None, None, None, Some(branch));
-        assert_eq!(on(&all, "me/anb-9"), None, "one it never had is no issue");
+        assert_eq!(
+            all.error(&key("ANB-9")),
+            Some("the issue source does not have it")
+        );
         // One read before may be back, and shows as it was, and why.
-        assert_eq!(on(&all, "me/anb-41"), Some(key("ANB-41")));
+        assert!(all.issue(&key("ANB-41")).is_some());
         assert!(all.error(&key("ANB-41")).is_some());
         let none = HashSet::new();
         assert!(all.wanted(&none).is_some());
@@ -897,7 +816,8 @@ pub mod tests {
             vec![issue("ANB-9", "Todo")],
             Instant::now(),
         ));
-        assert_eq!(on(&all, "me/anb-9"), Some(key("ANB-9")));
+        assert!(all.issue(&key("ANB-9")).is_some());
+        assert_eq!(all.error(&key("ANB-9")), None);
     }
 
     #[test]

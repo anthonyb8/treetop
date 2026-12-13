@@ -351,7 +351,7 @@ fn run(
     // read is a few `gh` calls and the popup stays live meanwhile.
     let (prs_done, prs) = std::sync::mpsc::channel();
     // The Issues screen, made the first time it is shown.
-    app.tree_issues.own = tickets::own_team(checkout);
+    app.tree_issues.own = tickets::own_name(checkout);
     let (issue_reads_done, issue_reads) = std::sync::mpsc::channel();
     let mut issues: Option<issues::Screen> = None;
     let mut was_issues = false;

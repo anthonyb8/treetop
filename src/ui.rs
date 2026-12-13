@@ -9363,17 +9363,26 @@ mod panels_tests {
             assert!(row.contains(shown), "{shown}: {rows:?}");
         }
         // Moving on, the next tree's, at once.
-        app.trees[1].sidecar = None;
-        app.trees[1].branch = Some("me/anb-9-next".into());
+        app.trees[1].sidecar = Some(Box::new(crate::sidecar::Sidecar {
+            ticket: Some("ANB-9".into()),
+            ..crate::sidecar::Sidecar::leased_now()
+        }));
         app.select_tree("2");
         let rows = panel_rows(&screen(&app, 160, 46), "[3] Linear").join("\n");
         assert!(
             rows.contains("ANB-9 reading…") && !rows.contains("41"),
             "{rows}"
         );
-        app.trees[1].branch = Some("me/none".into());
+        // With no run and nothing recorded, the issue its branch names is
+        // not its issue.
+        app.trees[1].sidecar = None;
+        app.trees[1].branch = Some("me/anb-41-inbox".into());
+        assert!(app.run_of(&app.trees[1]).is_none());
         let rows = panel_rows(&screen(&app, 160, 46), "[3] Linear").join("\n");
-        assert!(rows.contains("│ issue    none · I picks one "), "{rows}");
+        assert!(
+            rows.contains("│ issue    none · I picks one ") && !rows.contains("41"),
+            "{rows}"
+        );
         // One row of it or five, every panel as tall as it was.
         let heights = |app: &App| {
             let shown = screen(app, 160, 46);

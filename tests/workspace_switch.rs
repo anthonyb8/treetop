@@ -431,16 +431,18 @@ fn with_no_layout_set_treetop_opens_on_numbered_panels_and_number_keys_move_the_
     let _ = fs::remove_dir_all(&root);
 }
 
-/// ANB-112: the Linear panel shows the issue of the tree under the cursor, and
-/// the next tree's as the cursor moves, with no Enter; Enter reads it in the
-/// window and Esc gives the keys back.
+/// ANB-112, ANB-163: the Linear panel shows the issue of the tree under the
+/// cursor, and the next tree's as the cursor moves, with no Enter; a tree
+/// with no run and nothing recorded has none, whatever its branch names,
+/// until `I` picks one; Enter reads it in the window and Esc gives the keys
+/// back.
 #[test]
 fn the_linear_panel_follows_the_cursor_and_its_issue_is_read_in_the_window() {
     let Workspaces {
         root, mut screen, ..
     } = two_workspaces_with("linear", "", |root| {
         add_tree(root, "here", "2", Some("me/anb-91-second"));
-        add_tree(root, "here", "3", Some("here-third"));
+        add_tree(root, "here", "3", Some("me/anb-41-inbox"));
         // Linear as a ticket plugin, which can be read and not changed.
         let plugins = root.join("config/treetop/plugins");
         fs::create_dir_all(&plugins).unwrap();
@@ -451,7 +453,8 @@ case "$request" in
 *'"describe"'*) echo '{"ok":true,"result":{"protocol":1,"name":"tix","kind":"tickets","ops":["list","get"]}}' ;;
 *'"ANB-90"'*) echo '{"ok":true,"result":{"id":"ANB-90","title":"Show the rail","state":"In Progress","project":"Inbox","labels":["Bug"],"description":"Draw it as a rail."}}' ;;
 *'"ANB-91"'*) echo '{"ok":true,"result":{"id":"ANB-91","title":"Keep the rail","state":"Todo"}}' ;;
-*) echo '{"ok":true,"result":{"tickets":[]}}' ;;
+*'"ANB-41"'*) echo '{"ok":true,"result":{"id":"ANB-41","title":"Fold the inbox","state":"Todo"}}' ;;
+*) echo '{"ok":true,"result":{"tickets":[{"id":"ANB-41","title":"Fold the inbox","state":"Todo"}]}}' ;;
 esac
 "#,
         );
@@ -464,19 +467,22 @@ esac
             ),
         )
         .unwrap();
-        // Tree 1 was picked up from an issue; tree 2's branch names one.
-        let git_dir = Command::new("git")
-            .args(["rev-parse", "--path-format=absolute", "--git-dir"])
-            .current_dir(root.join("here-trees/1"))
-            .output()
+        // Trees 1 and 2 were each picked up from an issue; tree 3 was not,
+        // though its branch names ANB-41, which Linear has.
+        for (tree, ticket) in [("1", "ANB-90"), ("2", "ANB-91")] {
+            let git_dir = Command::new("git")
+                .args(["rev-parse", "--path-format=absolute", "--git-dir"])
+                .current_dir(root.join(format!("here-trees/{tree}")))
+                .output()
+                .unwrap();
+            let git_dir = PathBuf::from(String::from_utf8(git_dir.stdout).unwrap().trim());
+            fs::write(
+                git_dir.join("treetop.json"),
+                serde_json::json!({ "version": 1, "ticket": ticket, "source": "tix", "leased_at": 1 })
+                    .to_string(),
+            )
             .unwrap();
-        let git_dir = PathBuf::from(String::from_utf8(git_dir.stdout).unwrap().trim());
-        fs::write(
-            git_dir.join("treetop.json"),
-            serde_json::json!({ "version": 1, "ticket": "ANB-90", "source": "tix", "leased_at": 1 })
-                .to_string(),
-        )
-        .unwrap();
+        }
     });
     let linear = |text: &str| -> String {
         let rows = text.lines().skip_while(|l| !l.contains("[3] Linear"));
@@ -495,12 +501,30 @@ esac
             && rows.contains("Inbox")
     });
     // Back and forth, each at once: no key but the cursor's.
-    for (tree, has) in [("2", "Keep the rail"), ("3", "issue    none")] {
+    for (tree, has) in [("2", "Keep the rail"), ("3", "issue    none · I picks one")] {
         screen.press("j");
         screen.wait_for(tree, |text| {
             text.contains(&format!("[1] Tree {tree} ·")) && linear(text).contains(has)
         });
     }
+    // Tree 3's branch names ANB-41, which is not its issue.
+    let shown = screen.text();
+    assert!(
+        linear(&shown).contains("issue    none · I picks one") && !linear(&shown).contains("41"),
+        "{shown}"
+    );
+    // I picks one from the Issues list, and [3] shows it at once.
+    screen.press("I");
+    screen.wait_for("the Issues list to choose tree 3's issue from", |text| {
+        text.contains("the issue tree 3 works on") && text.contains("Fold the inbox")
+    });
+    screen.press("\r");
+    screen.wait_for("ANB-41 on tree 3", |text| {
+        let rows = linear(text);
+        text.contains("[1] Tree 3 ·")
+            && rows.contains("[3] Linear · ANB-41 ")
+            && rows.contains("Fold the inbox")
+    });
     screen.press("kk");
     screen.press("3");
     screen.press("\r");

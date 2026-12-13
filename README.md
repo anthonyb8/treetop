@@ -44,7 +44,7 @@ Its top row has the two screens, Trees and Issues.
 `2` to `4` give a panel the keys, from a panel or the window in Normal, and `1` gives them to the window; the bar names the panel with the keys, such as `PANEL 2`, then `^P menu` and `? keys`, which list what there is to do and every key.
 When the window's agent shows a question with choices, its bottom border offers them on the number keys, and pressing one answers it; a question that has just opened by itself takes no number for a moment.
 [3] Linear shows the issue the tree under the cursor works on, and follows it as it moves: its title, then a row each for its status, its priority with `bug` on one labelled so, who has it, and its project with how many of its issues are done; with no issue it is one row.
-The issue is the first the tree works on: its [keel run](#keel-runs)'s issues, in the order they joined it, then the one the tree was picked up from or given with `I`, else the one its keel run's goal or its branch names in the issue source's team.
+The issue is the first the tree works on: its [keel run](#keel-runs)'s issues, in the order they joined it, then the one the tree was picked up from or given with `I`; a tree with neither has none.
 Enter, or a click on it, reads it in the window's issue tab, where `l` goes on to its project and `h` back; `s` (`issue_status`), or a click on its status, changes its status, `c` (`issue_comment`) comments on it and `O` (`open_issue`) opens it in the browser.
 A change shows at once, and one refused is put back and says why.
 Every issue of every tree is read together, on opening a workspace, after a change here and every five minutes; one that could not be read says so, and why.
@@ -910,6 +910,7 @@ Each workspace has its own assistant; a stopped one is only ever taken up again 
 ## On your phone
 
 `treetop serve` puts treetop on your phone as an app on its home screen: every tree in the list's groups and order, with its agent's mark, what the agent last said, its git state, ports and PR, the trees waiting on you first.
+A tree's card is headed with the issue it works on, as [3] Linear has it, and its branch's last segment, such as `END-123 fix-login`; a tree on no issue shows the segment alone.
 It is a web app served by treetop itself, with nothing to install on the phone but Tailscale.
 The Issues tab beside the trees is the Issues screen for your thumb: the same views and sources, who is working on each issue, status, assignee, labels, comments and new issues, and Pick up to put an agent on one.
 

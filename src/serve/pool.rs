@@ -118,7 +118,7 @@ pub fn card(app: &App, tree: &Tree, now: u64) -> Value {
         .skip(1)
         .filter(|a| a.status != Some(Status::Cold))
         .count();
-    let ticket = tree.sidecar.as_ref().and_then(|s| s.ticket.clone());
+    let ticket = app.issue_on(tree).map(|key| key.id);
     json!({
         "tree": tree.name,
         "title": title(tree.branch.as_deref(), ticket.as_deref()),
@@ -168,22 +168,14 @@ fn git(tree: &Tree) -> Value {
     }
 }
 
-/// What a card is headed with: the ticket and the slug after it, read off
-/// the branch's last segment, as `END-123 fix-login` for
-/// `anthony/END-123-fix-login`; the segment alone when it carries no
-/// ticket; None for a tree on no branch.
+/// What a card is headed with: the issue the tree works on and the slug
+/// after it on the branch's last segment, as `END-123 fix-login` for
+/// `anthony/END-123-fix-login`; the segment alone when the tree works on no
+/// issue; None for a tree on no branch.
 fn title(branch: Option<&str>, ticket: Option<&str>) -> Option<String> {
     let segment = branch?.rsplit('/').next()?;
-    let found;
-    let ticket = match ticket {
-        Some(ticket) => ticket,
-        None => match leading_ticket(segment) {
-            Some(id) => {
-                found = id;
-                &found
-            }
-            None => return Some(segment.to_string()),
-        },
+    let Some(ticket) = ticket else {
+        return Some(segment.to_string());
     };
     let rest = segment
         .get(..ticket.len())
@@ -194,17 +186,6 @@ fn title(branch: Option<&str>, ticket: Option<&str>) -> Option<String> {
         Some(rest) => format!("{ticket} {rest}"),
         None => format!("{ticket} {segment}"),
     })
-}
-
-/// The ticket a branch segment starts with, as Linear names branches,
-/// `anb-14-treetop-mobile` giving `ANB-14`: letters, a dash, digits, then a
-/// dash or the end.
-fn leading_ticket(segment: &str) -> Option<String> {
-    let (team, rest) = segment.split_once('-')?;
-    let digits = rest.split('-').next()?;
-    let is_team = !team.is_empty() && team.chars().all(|c| c.is_ascii_alphabetic());
-    let is_number = !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit());
-    (is_team && is_number).then(|| format!("{}-{digits}", team.to_ascii_uppercase()))
 }
 
 #[cfg(test)]
@@ -236,7 +217,7 @@ pub(super) mod tests {
             (
                 Some("anthonyb8/anb-14-treetop-mobile"),
                 None,
-                Some("ANB-14 treetop-mobile"),
+                Some("anb-14-treetop-mobile"),
             ),
             (Some("v2-release"), None, Some("v2-release")),
             (None, Some("END-1"), None),
@@ -248,6 +229,25 @@ pub(super) mod tests {
                 "{branch:?} {ticket:?}"
             );
         }
+    }
+
+    /// ANB-163: the card names only the issue the tree works on, never one
+    /// its branch happens to name.
+    #[test]
+    fn a_card_is_headed_by_its_trees_issue_not_its_branchs() {
+        let mut app = pool();
+        let twelve = |app: &App| {
+            let tree = app.trees.iter().find(|t| t.name == "12").unwrap();
+            card(app, tree, 0)
+        };
+        assert_eq!(twelve(&app)["title"], "END-131-copy-tweak");
+        assert_eq!(twelve(&app)["ticket"], Value::Null);
+        app.runs = crate::keel::parse(
+            r#"[{"tree":"/pool/12","playbook":"issue","state":"active","issues":["END-131"],
+                 "goal":"Copy","steps":[{"title":"Audit it","state":"doing"}],"current":1}]"#,
+        );
+        assert_eq!(twelve(&app)["title"], "END-131 copy-tweak");
+        assert_eq!(twelve(&app)["ticket"], "END-131");
     }
 
     use std::collections::{BTreeSet, HashMap};

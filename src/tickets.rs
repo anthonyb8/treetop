@@ -294,19 +294,11 @@ pub fn own(checkout: &Path) -> Result<Arc<dyn Backend>, String> {
     backend(name, source)
 }
 
-/// The repository's own issue source, by name, and the team its issues are
-/// in; None without one.
-pub fn own_team(checkout: &Path) -> Option<crate::tree_issues::Own> {
+/// The name of the repository's own issue source; None without one.
+pub fn own_name(checkout: &Path) -> Option<String> {
     let config = load(checkout).ok()?;
-    let (name, source) = config.source_for(checkout).ok()?;
-    Some(crate::tree_issues::Own {
-        name: name.to_string(),
-        team: source
-            .settings
-            .get("team")
-            .and_then(|t| t.as_str())
-            .map(str::to_string),
-    })
+    let (name, _) = config.source_for(checkout).ok()?;
+    Some(name.to_string())
 }
 
 /// The issue source called `name`, or the repository's own for None, which is
@@ -449,17 +441,18 @@ mod tests {
         assert!(key_of("work", &source("")).unwrap_err().contains("key_env"));
     }
 
-    /// ANB-160: keel's repo config names the repository's Linear team, ahead
-    /// of `[repos]`; without keel, or with no team in its config, treetop's
-    /// own tables are used, and a config keel cannot read says so. In a
+    /// ANB-160: the Linear team keel's repo config names picks the
+    /// repository's own issue source, ahead of `[repos]`; without keel, or
+    /// with no team in its config, treetop's own tables pick it, and a config
+    /// keel cannot read says so. In a
     /// process of its own, for PATH's sake, with a stand-in `keel` that
     /// answers by the checkout it is asked about.
     #[test]
-    fn keel_names_the_repositorys_team_and_treetops_own_stands_in_without_it() {
+    fn keels_team_picks_the_repositorys_own_source_and_treetops_stands_in_without_it() {
         use std::os::unix::fs::PermissionsExt as _;
         let root = crate::jobs::tests::config_root("keel");
         if !crate::jobs::tests::in_process_of_its_own(
-            "tickets::tests::keel_names_the_repositorys_team_and_treetops_own_stands_in_without_it",
+            "tickets::tests::keels_team_picks_the_repositorys_own_source_and_treetops_stands_in_without_it",
             &root,
         ) {
             return;
@@ -474,10 +467,6 @@ mod tests {
              [repos.\"/x/without\"]\nissues = \"work\"\n",
         )
         .unwrap();
-        let owning = |name: &str, team: &str| crate::tree_issues::Own {
-            name: name.into(),
-            team: Some(team.into()),
-        };
         let checkout = Path::new;
 
         // No keel on PATH: treetop's own [repos] entry, and nothing to say.
@@ -485,10 +474,7 @@ mod tests {
         std::fs::create_dir_all(&empty).unwrap();
         // SAFETY: this process runs only this test, on this thread.
         unsafe { std::env::set_var("PATH", &empty) };
-        assert_eq!(
-            own_team(checkout("/x/without")),
-            Some(owning("work", "END"))
-        );
+        assert_eq!(own_name(checkout("/x/without")).as_deref(), Some("work"));
         assert_eq!(keel_trouble(checkout("/x/without")), None);
 
         let bin = root.join("bin");
@@ -521,7 +507,7 @@ mod tests {
         // keel's team wins over the [repos] entry, in the table that has it,
         // which keeps its name and its finish.
         let named = checkout("/x/named");
-        assert_eq!(own_team(named), Some(owning("personal", "ANB")));
+        assert_eq!(own_name(named).as_deref(), Some("personal"));
         let (listed, at) = backends(named).unwrap();
         let mine = &listed[at.unwrap()];
         assert_eq!(mine.name(), "personal");
@@ -544,7 +530,7 @@ mod tests {
         // A team no table has is a source of its own, listed with the rest,
         // with no [repos] entry needed.
         let new = checkout("/x/new");
-        assert_eq!(own_team(new), Some(owning("keel", "NEW")));
+        assert_eq!(own_name(new).as_deref(), Some("keel"));
         let (listed, at) = backends(new).unwrap();
         let names: Vec<&str> = listed.iter().map(|b| b.name()).collect();
         assert_eq!(names, ["keel", "personal", "work"]);
@@ -554,12 +540,12 @@ mod tests {
         assert_eq!(named_source(Some("keel"), new).name(), "keel");
 
         // A keel config with no team leaves treetop's own, and says nothing.
-        assert_eq!(own_team(checkout("/x/plain")), Some(owning("work", "END")));
+        assert_eq!(own_name(checkout("/x/plain")).as_deref(), Some("work"));
         assert_eq!(keel_trouble(checkout("/x/plain")), None);
 
         // One keel cannot read leaves treetop's own too, and says why.
         let broken = checkout("/x/broken");
-        assert_eq!(own_team(broken), Some(owning("work", "END")));
+        assert_eq!(own_name(broken).as_deref(), Some("work"));
         let (listed, at) = backends(broken).unwrap();
         assert_eq!(listed.len(), 2, "no source of keel's");
         assert_eq!(listed[at.unwrap()].name(), "work");
