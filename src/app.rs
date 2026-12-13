@@ -1767,20 +1767,41 @@ impl App {
         }
     }
 
-    /// The issue `tree` works on: the one recorded on it, else the one its
-    /// keel run's goal or its branch names.
+    /// The issue `tree` works on: the first of [`App::issues_on`].
     pub fn issue_on(&self, tree: &Tree) -> Option<Key> {
+        self.issues_on(tree).into_iter().next()
+    }
+
+    /// The issues `tree` works on: its keel run's, in the order they joined
+    /// it, the first the one in progress; then the one recorded on it, else
+    /// the one its run's goal or its branch names; each once.
+    pub fn issues_on(&self, tree: &Tree) -> Vec<Key> {
         if !tree.is_held() || tree.is_main {
-            return None;
+            return Vec::new();
         }
+        // A run that gave up still names its issues; one the tree's last
+        // lease left behind does not.
+        let listed = self.run_of(tree).into_iter().flat_map(|run| {
+            run.issues.iter().map(|id| Key {
+                source: None,
+                id: id.clone(),
+            })
+        });
         let record = tree.sidecar.as_deref();
         let goal = self.holding_run(tree).map(|run| run.goal.as_str());
-        self.tree_issues.on(
+        let named = self.tree_issues.on(
             record.and_then(|r| r.ticket.as_deref()),
             record.and_then(|r| r.source.as_deref()),
             goal,
             tree.branch.as_deref(),
-        )
+        );
+        let mut issues: Vec<Key> = Vec::new();
+        for key in listed.chain(named) {
+            if !issues.contains(&key) {
+                issues.push(key);
+            }
+        }
+        issues
     }
 
     /// The issue of the tree under the cursor.
@@ -1793,7 +1814,7 @@ impl App {
         let keys = self
             .trees
             .iter()
-            .filter_map(|tree| self.issue_on(tree))
+            .flat_map(|tree| self.issues_on(tree))
             .collect();
         self.tree_issues.wanted(&keys)
     }
@@ -4873,7 +4894,7 @@ impl App {
         };
         let named = self.issue_on(tree);
         let ticket = tree.sidecar.as_ref().and_then(|s| s.ticket.clone());
-        match ticket.or(named.map(|key| key.id)) {
+        match named.map(|key| key.id).or(ticket) {
             Some(ticket) => {
                 self.open_issue = Some(ticket);
                 self.is_issues = true;
@@ -8161,14 +8182,17 @@ pub(crate) mod tests {
         let step = |n: usize| crate::keel::Step {
             title: format!("Step {n}"),
             state: "pending".into(),
+            stage: None,
         };
         crate::keel::Run {
             tree: path.into(),
             playbook: "issue".into(),
             goal: String::new(),
+            issues: Vec::new(),
             state: "active".into(),
             steps: (1..12).map(step).collect(),
             current,
+            stage: None,
             attention: 0,
             stale: false,
             started_at: None,
@@ -8408,6 +8432,7 @@ pub(crate) mod tests {
             crate::keel::parse(&format!(
                 r#"[{{"tree":{:?},"playbook":"issue","state":"active",
                      "goal":"Build ANB-12: the last lease's work","started_at":{started:?},
+                     "issues":["ANB-90"],
                      "steps":[{{"title":"Audit it","state":"doing"}}],"current":1}}]"#,
                 tree.path
             ))
@@ -8417,11 +8442,82 @@ pub(crate) mod tests {
         assert!(app.run_of(&app.trees[1]).is_none());
         assert!(!app.window_tabs().contains(&WindowTab::Run));
         assert_eq!(app.shown_issue().unwrap().id, "ANB-77", "by its branch");
-        // One started in this lease is its own, and its goal names the issue.
+        let ids: Vec<String> = app
+            .issues_on(&app.trees[1])
+            .into_iter()
+            .map(|key| key.id)
+            .collect();
+        assert_eq!(ids, ["ANB-77"], "none of the last lease's run's issues");
+        // One started in this lease is its own, and names the issue.
         app.runs = run("2026-11-29T18:02:00Z");
         assert!(app.run_of(&app.trees[1]).is_some());
         assert!(app.window_tabs().contains(&WindowTab::Run));
-        assert_eq!(app.shown_issue().unwrap().id, "ANB-12");
+        assert_eq!(app.shown_issue().unwrap().id, "ANB-90");
+    }
+
+    /// A run keel lists in `tree` with `issues`, started with no lease to
+    /// be older than.
+    fn run_with_issues(
+        tree: &Tree,
+        state: &str,
+        issues: &str,
+    ) -> HashMap<PathBuf, crate::keel::Run> {
+        crate::keel::parse(&format!(
+            r#"[{{"tree":{:?},"playbook":"issue","state":{state:?},"issues":{issues},
+                 "goal":"Build ANB-12","steps":[{{"title":"Audit it","state":"doing"}}],
+                 "current":1}}]"#,
+            tree.path
+        ))
+    }
+
+    #[test]
+    fn a_trees_run_lists_its_issues_first_then_the_one_picked_then_the_guess() {
+        let mut app = on_linear();
+        let ids = |app: &App, at: usize| -> Vec<String> {
+            app.issues_on(&app.trees[at])
+                .into_iter()
+                .map(|key| key.id)
+                .collect()
+        };
+        // Tree 0 has ANB-41 picked with I; its run lists it too, after two.
+        app.trees[0].branch = Some("me/anb-77-login".into());
+        app.runs = run_with_issues(&app.trees[0], "active", r#"["ANB-155","ANB-156","ANB-41"]"#);
+        assert_eq!(ids(&app, 0), ["ANB-155", "ANB-156", "ANB-41"]);
+        assert_eq!(app.issue_on(&app.trees[0]).unwrap().id, "ANB-155");
+        // Tree 1 has none picked, so its run's goal guesses one after them.
+        app.runs = run_with_issues(&app.trees[1], "active", r#"["ANB-155"]"#);
+        assert_eq!(ids(&app, 1), ["ANB-155", "ANB-12"]);
+        // A run that gave up still names them.
+        app.runs = run_with_issues(&app.trees[1], "failed", r#"["ANB-155"]"#);
+        assert_eq!(ids(&app, 1), ["ANB-155"]);
+    }
+
+    #[test]
+    fn every_issue_of_every_tree_is_read() {
+        let mut app = on_linear();
+        let mut runs = run_with_issues(&app.trees[0], "active", r#"["ANB-155","ANB-156"]"#);
+        runs.extend(run_with_issues(&app.trees[1], "paused", r#"["ANB-157"]"#));
+        app.runs = runs;
+        let (source, mut wanted) = app.wanted_issues().unwrap().remove(0);
+        wanted.sort();
+        assert_eq!(source, None);
+        // ANB-12 is the one tree 1's run's goal names.
+        assert_eq!(
+            wanted,
+            ["ANB-12", "ANB-155", "ANB-156", "ANB-157", "ANB-41"]
+        );
+    }
+
+    #[test]
+    fn i_opens_the_issue_shown_the_first_of_the_trees_run_over_the_one_picked() {
+        let mut app = on_linear();
+        app.runs = run_with_issues(&app.trees[0], "active", r#"["ANB-155"]"#);
+        app.reselect(Some(app.trees[0].path.clone()));
+        assert_eq!(app.shown_issue().unwrap().id, "ANB-155");
+        press(&mut app, KeyCode::Char('3'));
+        press(&mut app, KeyCode::Char('I'));
+        assert!(app.is_issues);
+        assert_eq!(app.open_issue.as_deref(), Some("ANB-155"), "not ANB-41");
     }
 
     #[test]
@@ -9757,11 +9853,13 @@ pub(crate) mod tests {
         let step = |title: &str, state: &str| crate::keel::Step {
             title: title.into(),
             state: state.into(),
+            stage: None,
         };
         crate::keel::Run {
             tree: path.into(),
             playbook: "issue".into(),
             goal: "fix the login".into(),
+            issues: Vec::new(),
             state: "active".into(),
             steps: vec![
                 step("Audit it", "done"),
@@ -9769,6 +9867,7 @@ pub(crate) mod tests {
                 step("Verify it", "pending"),
             ],
             current: Some(2),
+            stage: None,
             attention: 0,
             stale: false,
             started_at: None,

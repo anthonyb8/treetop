@@ -7772,6 +7772,7 @@ mod window_tests {
                 tree: "/pool/4/app".into(),
                 playbook: "issue".into(),
                 goal: "the inbox rail".into(),
+                issues: Vec::new(),
                 state: "active".into(),
                 steps: ["Audit it", "Build it", "Verify it"]
                     .iter()
@@ -7779,9 +7780,11 @@ mod window_tests {
                     .map(|(title, state)| crate::keel::Step {
                         title: (*title).into(),
                         state: state.into(),
+                        stage: None,
                     })
                     .collect(),
                 current: Some(2),
+                stage: None,
                 attention: 0,
                 stale: false,
                 started_at: None,
@@ -9573,6 +9576,7 @@ mod panels_tests {
                 _ => "pending",
             }
             .into(),
+            stage: None,
         };
         app.runs.insert(
             path.clone(),
@@ -9580,9 +9584,11 @@ mod panels_tests {
                 tree: path.clone(),
                 playbook: "issue".into(),
                 goal: "ANB-41 Show the inbox as a rail".into(),
+                issues: Vec::new(),
                 state: "active".into(),
                 steps: (1..12).map(step).collect(),
                 current: Some(5),
+                stage: None,
                 attention: 0,
                 stale: false,
                 started_at: None,
