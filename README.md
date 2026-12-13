@@ -154,9 +154,6 @@ The cursor stops on headings too, and Enter on one folds its group to the headin
 Trees held for later can be parked with `x`, and `x` again brings one back: they go under the Parked heading, open at the bottom of [2] Trees, and Enter on the heading opens or folds it.
 A parked tree stays there even when it needs you, sorting to the top of Parked, a filter still finds it, and returning a tree clears it, since it is kept in its `treetop.json` as `parked`.
 A tree an older treetop put on the Backburner shows under Parked, and its `treetop.json` says `parked` the next time treetop writes it.
-RUN shows only once [keel](#keel-runs) lists a run: the playbook the tree's run follows and the step it is on out of the playbook's, `bug-fix 2/6`, then `paused` or another state when it is not active, `!2` when two of its decisions are flagged for attention, and `stale` when no process was in the tree at keel's last sweep.
-PR is where the tree's branch stands after its agent: its pull request's number and stage, or the step of a pipeline it is going through (see [After the agent](#after-the-agent)).
-The pane below shows the tree under the cursor in full: its path and holder, its agents, ports and processes, everything its agent last said with its latest steps, and the outcome of its last action with the end of its output.
 
 treetop refreshes on two clocks, the way htop stays fast.
 Processes and their ports come straight from `/proc` every 2 seconds, and agents every 4.
