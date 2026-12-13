@@ -5,11 +5,17 @@
 //! keel's `docs/status.md`); every field is read by name, extra ones are
 //! ignored, and a run that does not read is skipped. keel need not be
 //! installed: with no `keel` on PATH there are simply no runs.
+//!
+//! keel's repo config, as `keel config --json --sources <checkout>` prints
+//! it, also names the Linear team a repository's issues are filed in, and
+//! the variable holding its key; `linear` reads that, so treetop lists the
+//! team agents file in.
 
 use std::collections::HashMap;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::Duration;
 
 use serde::Deserialize;
@@ -17,7 +23,7 @@ use serde_json::Value;
 
 use crate::child::{self, End};
 
-/// How long `keel status --json` gets.
+/// How long `keel status --json` and `keel config --json` get.
 const LIMIT: Duration = Duration::from_secs(5);
 
 /// One step of a run's playbook.
@@ -158,6 +164,121 @@ pub fn status() -> Option<HashMap<PathBuf, Run>> {
     }
 }
 
+/// What keel's repo config says of a repository's Linear team.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Linear {
+    /// keel is not installed, or its config names no Linear team and key
+    /// for the repository.
+    Unset,
+    /// The team its issues are in, the variable holding the API key, and
+    /// the config file that names them.
+    Team {
+        team: String,
+        key_env: String,
+        file: String,
+    },
+    /// keel could not read its config, and why, naming the file where keel
+    /// does.
+    Broken(String),
+}
+
+/// What `keel config --json --sources` printed, as far as treetop reads it.
+#[derive(Deserialize)]
+struct Printed {
+    #[serde(default)]
+    value: Values,
+    #[serde(default)]
+    sources: HashMap<String, String>,
+}
+
+#[derive(Default, Deserialize)]
+struct Values {
+    #[serde(default)]
+    linear: Option<LinearValues>,
+}
+
+#[derive(Deserialize)]
+struct LinearValues {
+    #[serde(default)]
+    team: Option<String>,
+    /// The name of the variable holding the key, not the key.
+    #[serde(default)]
+    key: Option<String>,
+}
+
+/// The Linear team in `text`, keel's output. A team without a key is not
+/// enough to read issues with, so it is taken as none.
+pub fn parse_config(text: &str) -> Linear {
+    let Ok(printed) = serde_json::from_str::<Printed>(text) else {
+        return Linear::Broken("keel config answered in a shape treetop cannot read".into());
+    };
+    let Some(linear) = printed.value.linear else {
+        return Linear::Unset;
+    };
+    let given = |value: Option<String>| value.filter(|v| !v.trim().is_empty());
+    let (Some(team), Some(key_env)) = (given(linear.team), given(linear.key)) else {
+        return Linear::Unset;
+    };
+    let file = printed
+        .sources
+        .get("linear.team")
+        .cloned()
+        .unwrap_or_else(|| "keel's repo config".into());
+    Linear::Team {
+        team,
+        key_env,
+        file,
+    }
+}
+
+/// Each checkout's Linear team from keel, read once a process: keel's
+/// config changes rarely, and the Issues screen and the phone ask often.
+static CONFIGS: LazyLock<Mutex<HashMap<PathBuf, Linear>>> = LazyLock::new(Mutex::default);
+
+/// The Linear team keel's repo config gives the repository checked out at
+/// `checkout`.
+pub fn linear(checkout: &Path) -> Linear {
+    // Held across the read, so two asking at once run keel once.
+    let mut configs = CONFIGS.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(found) = configs.get(checkout) {
+        return found.clone();
+    }
+    let found = read_linear(checkout);
+    configs.insert(checkout.to_path_buf(), found.clone());
+    found
+}
+
+fn read_linear(checkout: &Path) -> Linear {
+    let mut command = Command::new("keel");
+    command
+        .args(["config", "--json", "--sources"])
+        .arg(checkout);
+    let ran = match child::run(&mut command, None, LIMIT) {
+        Ok(ran) => ran,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Linear::Unset,
+        Err(err) => return Linear::Broken(format!("keel config: {err}")),
+    };
+    match ran.end {
+        End::Exited(status) if status.success() => {
+            parse_config(&String::from_utf8_lossy(&ran.stdout))
+        }
+        End::Exited(_) => {
+            // keel says `keel: <file>: <what is wrong>`, on a line of its own.
+            let said = String::from_utf8_lossy(&ran.stderr);
+            let said = said.trim().lines().next().unwrap_or("");
+            let said = said.strip_prefix("keel:").unwrap_or(said).trim();
+            Linear::Broken(match said {
+                "" => "keel config failed".into(),
+                said => format!("keel config {said}"),
+            })
+        }
+        End::TimedOut | End::HeldOpen(_) => Linear::Broken(format!(
+            "keel config did not answer in {}s",
+            LIMIT.as_secs()
+        )),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -189,6 +310,31 @@ mod tests {
         let paused = &runs[&PathBuf::from("/p/4/app")];
         assert_eq!(paused.summary(), "investigation 1/1 · paused · stale");
         assert!(paused.holds_tree());
+    }
+
+    #[test]
+    fn a_repo_config_gives_a_team_only_with_its_key() {
+        let printed = |linear: &str| {
+            format!(
+                r#"{{"value":{{"match":["x"],{linear}"later":1}},
+                    "sources":{{"linear.team":"/k/repos/me.toml","linear.key":"/k/repos/me.toml"}}}}"#
+            )
+        };
+        assert_eq!(
+            parse_config(&printed(r#""linear":{"team":"ANB","key":"LINEAR_KEY"},"#)),
+            Linear::Team {
+                team: "ANB".into(),
+                key_env: "LINEAR_KEY".into(),
+                file: "/k/repos/me.toml".into(),
+            }
+        );
+        assert_eq!(parse_config(&printed("")), Linear::Unset);
+        assert_eq!(
+            parse_config(&printed(r#""linear":{"team":"ANB"},"#)),
+            Linear::Unset,
+            "a team with no key reads no issues"
+        );
+        assert!(matches!(parse_config("usage: keel"), Linear::Broken(_)));
     }
 
     #[test]

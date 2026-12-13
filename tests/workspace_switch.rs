@@ -269,9 +269,16 @@ fn two_workspaces_with(name: &str, config: &str, prepare: impl FnOnce(&Path)) ->
     );
     // What treetop reads besides the pool finds nothing, rather than the
     // machine's own agents, PRs and runs.
-    for tool in ["claude", "gh", "keel", "tether", "tmux", "no-mistakes"] {
+    for tool in ["claude", "gh", "tether", "tmux", "no-mistakes"] {
         write_script(&bin.join(tool), "exit 1\n");
     }
+    // keel has no runs, and its repo config names no team, as for a
+    // repository keel has no config for; one that fails is a broken
+    // config, which the Issues screen says.
+    write_script(
+        &bin.join("keel"),
+        "[ \"$1\" = config ] && echo '{\"value\":{},\"sources\":{}}' && exit 0\nexit 1\n",
+    );
     let started = root.join("shells");
     let shell = bin.join("shell");
     write_script(
@@ -1534,5 +1541,29 @@ fn a_tree_asks_you_only_while_its_agent_waits_on_your_answer() {
     );
     drop(screen);
     drop(jobs);
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// ANB-160: a keel repo config that keel cannot read leaves treetop on its
+/// own `[issues]`, and the Issues screen says so, naming keel's file.
+#[test]
+fn a_broken_keel_config_is_named_on_the_issues_screen() {
+    let Workspaces {
+        root, mut screen, ..
+    } = two_workspaces_with("broken-keel", "", |root| {
+        write_script(
+            &root.join("bin/keel"),
+            "[ \"$1\" = config ] && echo 'keel: /r/k.toml: unknown key linar' >&2\nexit 1\n",
+        );
+    });
+    let bar_has =
+        |what: &'static str| move |text: &str| text.lines().last().unwrap_or("").contains(what);
+    screen.wait_for("the panels", |text| text.contains("[2] Trees"));
+    screen.press("\t");
+    screen.wait_for(
+        "the broken config named",
+        bar_has("keel config /r/k.toml: unknown key linar; using treetop's [issues]"),
+    );
+    drop(screen);
     let _ = fs::remove_dir_all(&root);
 }

@@ -5,7 +5,9 @@
 
 use std::sync::Arc;
 
-use linear::{Change, Client, Comment, Detail, Issue, NewIssue, Project, Standing, Team};
+use linear::{
+    Change, Client, Comment, Detail, ErrorKind, Issue, NewIssue, Project, Standing, Team,
+};
 
 use crate::Filters;
 
@@ -161,6 +163,9 @@ pub struct Linear {
     /// The client, or why there is none, such as a key that is not set.
     client: Result<Client, String>,
     team: Option<String>,
+    /// Where the team is named, when not in treetop's own `[issues]`, for
+    /// an error finding it to say.
+    team_from: Option<String>,
     is_finishing: bool,
 }
 
@@ -177,8 +182,16 @@ impl Linear {
             name: name.to_string(),
             client: key.map(Client::new),
             team,
+            team_from: None,
             is_finishing,
         }
+    }
+
+    /// The same source, its team named in `place`, such as another tool's
+    /// config, which a team Linear does not have is reported with.
+    pub fn team_from(mut self, place: String) -> Self {
+        self.team_from = Some(place);
+        self
     }
 
     fn client(&self) -> Result<&Client, String> {
@@ -249,7 +262,10 @@ impl Backend for Linear {
         self.client()?
             .team(key)
             .map(Some)
-            .map_err(|err| err.message)
+            .map_err(|err| match (&self.team_from, err.kind) {
+                (Some(place), ErrorKind::NotFound) => format!("{} ({place})", err.message),
+                _ => err.message,
+            })
     }
 
     fn refresh(&self) {

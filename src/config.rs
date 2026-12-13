@@ -42,6 +42,9 @@
 //! ship = ["no-mistakes", "github"] # its ship plugins; github alone by default
 //! ```
 //!
+//! Where keel's repo config names a repository's Linear team and key, that
+//! is its source instead, ahead of `[repos]` (see `Config::with_keel`).
+//!
 //! `[mobile]` is `treetop serve`'s: the Tailscale login it answers, and
 //! the port it listens on, on 127.0.0.1 only:
 //!
@@ -162,6 +165,10 @@ pub struct Source {
     /// Everything else in the table, passed to the plugin as its `config`.
     #[serde(flatten)]
     pub settings: BTreeMap<String, toml::Value>,
+    /// The keel repo config file its team and key come from, which its
+    /// errors name; None for a table of treetop's own alone.
+    #[serde(skip)]
+    pub from: Option<String>,
 }
 
 /// The value of `name`, a variable holding an API key: from the environment,
@@ -215,6 +222,10 @@ fn key_in(file: &Path, name: &str) -> Result<Option<String>, String> {
 
 /// The source treetop reads itself, without a plugin.
 pub const LINEAR: &str = "linear";
+
+/// The name of the source keel's repo config gives a repository when no
+/// `[issues]` table has its team and key.
+pub const KEEL: &str = "keel";
 
 fn linear() -> String {
     LINEAR.into()
@@ -396,6 +407,63 @@ impl Config {
             .ok_or_else(|| format!("no issue source named {name}"))
     }
 
+    /// The config with the Linear `team` and `key_env` keel's repo config
+    /// `file` gives the repository checked out at `checkout` as that
+    /// repository's own source, over its `[repos]` entry, so treetop lists
+    /// the team agents file in. The source is the `[issues]` table with that
+    /// team and key, keeping its other settings such as `finish` and its
+    /// name, which trees record; else one named `keel`. A repository whose
+    /// entry names a source on another plugin keeps it, as keel names only
+    /// Linear.
+    pub fn with_keel(mut self, checkout: &Path, team: &str, key_env: &str, file: &str) -> Config {
+        let named = self.repo(checkout).and_then(|repo| repo.issues.as_deref());
+        if named
+            .and_then(|name| self.issues.get(name))
+            .is_some_and(|source| source.plugin != LINEAR)
+        {
+            return self;
+        }
+        let setting = |source: &Source, key: &str| {
+            source
+                .settings
+                .get(key)
+                .and_then(toml::Value::as_str)
+                .map(str::to_string)
+        };
+        let matching = self.issues.iter().find(|(_, source)| {
+            source.plugin == LINEAR
+                && setting(source, "team").is_some_and(|t| t.eq_ignore_ascii_case(team))
+                && setting(source, "key_env").as_deref() == Some(key_env)
+        });
+        let name = match matching {
+            Some((name, _)) => name.clone(),
+            None => {
+                let settings = [("key_env", key_env), ("team", team)]
+                    .into_iter()
+                    .map(|(key, value)| (key.to_string(), toml::Value::String(value.into())))
+                    .collect();
+                let source = Source {
+                    plugin: LINEAR.into(),
+                    settings,
+                    from: None,
+                };
+                self.issues.insert(KEEL.into(), source);
+                KEEL.into()
+            }
+        };
+        if let Some(source) = self.issues.get_mut(&name) {
+            source.from = Some(file.to_string());
+        }
+        let entry = self
+            .repos
+            .keys()
+            .find(|path| expand(path) == checkout)
+            .cloned()
+            .unwrap_or_else(|| checkout.display().to_string());
+        self.repos.entry(entry).or_default().issues = Some(name);
+        self
+    }
+
     /// The `[repos]` entry of the repository checked out at `checkout`.
     pub fn repo(&self, checkout: &Path) -> Option<&Repo> {
         self.repos
@@ -497,6 +565,27 @@ mod tests {
                 .starts_with("/anywhere has no issue source")
         );
         assert!(Config::default().source_for(Path::new("/x")).is_err());
+    }
+
+    #[test]
+    fn keels_team_is_enough_alone_and_never_replaces_a_plugin_of_another_kind() {
+        let app = Path::new("/home/me/app");
+        let alone = Config::default().with_keel(app, "ANB", "K", "/k/me.toml");
+        let (name, source) = alone.source_for(app).unwrap();
+        assert_eq!(name, KEEL);
+        assert_eq!(
+            source.config(),
+            serde_json::json!({ "key_env": "K", "team": "ANB" })
+        );
+        assert_eq!(source.from.as_deref(), Some("/k/me.toml"));
+        let jira = parse(
+            "[issues.jira]\nplugin = \"jira\"\n\
+             [repos.\"/home/me/app\"]\nissues = \"jira\"\n",
+        )
+        .unwrap();
+        let kept = jira.with_keel(app, "ANB", "K", "/k/me.toml");
+        assert_eq!(kept.source_for(app).unwrap().0, "jira");
+        assert!(!kept.issues.contains_key(KEEL));
     }
 
     #[test]

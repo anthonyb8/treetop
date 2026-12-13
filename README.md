@@ -279,6 +279,14 @@ team = "ANT"
 finish = true
 ```
 
+Where [keel](#keel-runs)'s repo config names a repository's Linear team and key, as `[linear]` with `team` and `key` in `~/.keel/you/repos/*.toml`, that is the repository's source, ahead of its `[repos]` entry, so treetop lists the team agents file in and the two never drift.
+treetop asks `keel config --json --sources` once a process for each repository, and `key` is the name of the variable holding the key, as `key_env` is.
+The source is the `[issues]` table with the same `team` and `key_env`, keeping its name and its other settings such as `finish`; with none, it is one named `keel`, and treetop needs no `[issues]` at all.
+A repository whose `[repos]` entry names a source on a plugin other than Linear keeps it.
+Without keel, or where its config names no team, treetop's own tables are used as above.
+Where keel cannot read its config, they are too, and the Issues screen says so as it opens, naming keel's file, as `keel config ~/.keel/you/repos/me.toml: linar: unknown key; using treetop's [issues]`.
+An error about a key or team from keel's config names that file.
+
 A repository's PRs come from its ship plugins, named under `[repos]` in the order they are asked (see [After the agent](#after-the-agent)).
 With no `ship`, a repository uses GitHub's alone, and `ship = []` leaves PRs out:
 

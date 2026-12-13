@@ -553,24 +553,34 @@ fn run(
         }
         if app.is_issues {
             match issues.as_mut() {
-                None => match tickets::backends(checkout) {
-                    Ok((backends, Ok(at))) => {
-                        issues = Some(
-                            issues::Screen::new(backends, at, tickets::views())
-                                .with_keys(app.keymap.issues()),
-                        );
+                None => {
+                    match tickets::backends(checkout) {
+                        Ok((backends, Ok(at))) => {
+                            issues = Some(
+                                issues::Screen::new(backends, at, tickets::views())
+                                    .with_keys(app.keymap.issues()),
+                            );
+                        }
+                        Ok((backends, Err(why))) => {
+                            issues = Some(
+                                issues::Screen::without_source(backends, why, tickets::views())
+                                    .with_keys(app.keymap.issues()),
+                            );
+                        }
+                        Err(err) => {
+                            app.is_issues = false;
+                            app.message = Some(err);
+                        }
                     }
-                    Ok((backends, Err(why))) => {
-                        issues = Some(
-                            issues::Screen::without_source(backends, why, tickets::views())
-                                .with_keys(app.keymap.issues()),
-                        );
+                    // The screen is made once, so this is said once: the
+                    // issues listed are treetop's own, not the team keel
+                    // names.
+                    if let Some(screen) = issues.as_mut()
+                        && let Some(why) = tickets::keel_trouble(checkout)
+                    {
+                        screen.say(why);
                     }
-                    Err(err) => {
-                        app.is_issues = false;
-                        app.message = Some(err);
-                    }
-                },
+                }
                 Some(screen) if !was_issues => screen.open(),
                 Some(_) => {}
             }

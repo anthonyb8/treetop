@@ -4,6 +4,12 @@
 //! wire format below. A source's backend is built once a process, so its
 //! client and team are shared by whatever asks. Keys come from `config::key`.
 //!
+//! Where keel's repo config names a repository's Linear team and key, that
+//! is the repository's own source, ahead of `[repos]`, so treetop lists the
+//! team agents file in (see `Config::with_keel`). Without keel, or with no
+//! team in its config, the tables below are used alone; with a config keel
+//! cannot read, they are too, and the Issues screen says so.
+//!
 //! ```toml
 //! [issues.work]
 //! plugin = "linear"                 # the default
@@ -23,6 +29,7 @@ pub use issues::Filters;
 use linear::Issue;
 
 use crate::config;
+use crate::keel;
 use crate::plugin::{self, Kind, Plugin};
 
 /// A ticket as a ticket plugin reports it.
@@ -217,12 +224,11 @@ fn build(
     }
     let team = source.settings.get("team").and_then(|t| t.as_str());
     let finishes = source.settings.get("finish").and_then(toml::Value::as_bool);
-    Ok(Arc::new(issues::Linear::new(
-        name,
-        key,
-        team.map(str::to_string),
-        finishes == Some(true),
-    )))
+    let linear = issues::Linear::new(name, key, team.map(str::to_string), finishes == Some(true));
+    Ok(Arc::new(match &source.from {
+        Some(file) => linear.team_from(format!("linear.team from keel config {file}")),
+        None => linear,
+    }))
 }
 
 /// The API key source `name` names in `key_env`, or why it has none.
@@ -231,15 +237,20 @@ fn key_of(name: &str, source: &config::Source) -> Result<String, String> {
     let key_env = key_env.ok_or_else(|| {
         format!("[issues.{name}] needs key_env, the variable holding a Linear API key")
     })?;
-    config::key(key_env)
+    let key = config::key(key_env);
+    match &source.from {
+        Some(file) => key.map_err(|why| format!("{why} (linear.key from keel config {file})")),
+        None => key,
+    }
 }
 
 fn backend(name: &str, source: &config::Source) -> Result<Arc<dyn Backend>, String> {
     let api_key = key_of(name, source);
     let made_of = format!(
-        "{name}\0{}\0{}\0{api_key:?}",
+        "{name}\0{}\0{}\0{:?}\0{api_key:?}",
         source.plugin,
-        source.config()
+        source.config(),
+        source.from,
     );
     let mut built = BUILT.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(backend) = built.get(&made_of) {
@@ -250,11 +261,35 @@ fn backend(name: &str, source: &config::Source) -> Result<Arc<dyn Backend>, Stri
     Ok(backend)
 }
 
+/// The config, with the Linear team keel's repo config gives the repository
+/// checked out at `checkout` as its own source.
+fn load(checkout: &Path) -> Result<config::Config, String> {
+    let config = config::load()?;
+    Ok(match keel::linear(checkout) {
+        keel::Linear::Team {
+            team,
+            key_env,
+            file,
+        } => config.with_keel(checkout, &team, &key_env, &file),
+        keel::Linear::Unset | keel::Linear::Broken(_) => config,
+    })
+}
+
+/// Why keel's repo config is not used for the repository checked out at
+/// `checkout` when keel cannot read it, for the Issues screen to say once
+/// as it opens. keel not installed, or naming no team, is not worth a word.
+pub fn keel_trouble(checkout: &Path) -> Option<String> {
+    match keel::linear(checkout) {
+        keel::Linear::Broken(why) => Some(format!("{why}; using treetop's [issues]")),
+        keel::Linear::Unset | keel::Linear::Team { .. } => None,
+    }
+}
+
 /// The issue source of the repository checked out at `checkout`, or what to
 /// set to have one. Only that source is built, so a broken table for another
 /// one does not stand in the way.
 pub fn own(checkout: &Path) -> Result<Arc<dyn Backend>, String> {
-    let config = config::load()?;
+    let config = load(checkout)?;
     let (name, source) = config.source_for(checkout)?;
     backend(name, source)
 }
@@ -262,7 +297,7 @@ pub fn own(checkout: &Path) -> Result<Arc<dyn Backend>, String> {
 /// The repository's own issue source, by name, and the team its issues are
 /// in; None without one.
 pub fn own_team(checkout: &Path) -> Option<crate::tree_issues::Own> {
-    let config = config::load().ok()?;
+    let config = load(checkout).ok()?;
     let (name, source) = config.source_for(checkout).ok()?;
     Some(crate::tree_issues::Own {
         name: name.to_string(),
@@ -280,7 +315,7 @@ pub fn named(name: Option<&str>, checkout: &Path) -> Result<Arc<dyn Backend>, St
     let Some(name) = name else {
         return own(checkout);
     };
-    let config = config::load()?;
+    let config = load(checkout)?;
     let source = config
         .issues
         .get(name)
@@ -291,7 +326,7 @@ pub fn named(name: Option<&str>, checkout: &Path) -> Result<Arc<dyn Backend>, St
 /// Every issue source in the config as a backend for the Issues screen, and
 /// the index of the repository's own, or why it has none.
 pub fn backends(checkout: &Path) -> Result<(Vec<Arc<dyn Backend>>, Own), String> {
-    let config = config::load()?;
+    let config = load(checkout)?;
     // The backends follow the config's order, so the repository's source
     // is at its place there.
     let own = config
@@ -412,6 +447,130 @@ mod tests {
         unsafe { std::env::set_var("TREETOP_TEST_KEY", "from-the-shell") };
         assert_eq!(key_of("work", &linear).as_deref(), Ok("from-the-shell"));
         assert!(key_of("work", &source("")).unwrap_err().contains("key_env"));
+    }
+
+    /// ANB-160: keel's repo config names the repository's Linear team, ahead
+    /// of `[repos]`; without keel, or with no team in its config, treetop's
+    /// own tables are used, and a config keel cannot read says so. In a
+    /// process of its own, for PATH's sake, with a stand-in `keel` that
+    /// answers by the checkout it is asked about.
+    #[test]
+    fn keel_names_the_repositorys_team_and_treetops_own_stands_in_without_it() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let root = crate::jobs::tests::config_root("keel");
+        if !crate::jobs::tests::in_process_of_its_own(
+            "tickets::tests::keel_names_the_repositorys_team_and_treetops_own_stands_in_without_it",
+            &root,
+        ) {
+            return;
+        }
+        std::fs::write(
+            root.join("config/treetop/config.toml"),
+            "[issues.personal]\nkey_env = \"TREETOP_TEST_KEEL_KEY\"\nteam = \"ANB\"\nfinish = true\n\
+             [issues.work]\nkey_env = \"TREETOP_TEST_WORK_KEY\"\nteam = \"END\"\n\
+             [repos.\"/x/named\"]\nissues = \"work\"\n\
+             [repos.\"/x/plain\"]\nissues = \"work\"\n\
+             [repos.\"/x/broken\"]\nissues = \"work\"\n\
+             [repos.\"/x/without\"]\nissues = \"work\"\n",
+        )
+        .unwrap();
+        let owning = |name: &str, team: &str| crate::tree_issues::Own {
+            name: name.into(),
+            team: Some(team.into()),
+        };
+        let checkout = Path::new;
+
+        // No keel on PATH: treetop's own [repos] entry, and nothing to say.
+        let empty = root.join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        // SAFETY: this process runs only this test, on this thread.
+        unsafe { std::env::set_var("PATH", &empty) };
+        assert_eq!(
+            own_team(checkout("/x/without")),
+            Some(owning("work", "END"))
+        );
+        assert_eq!(keel_trouble(checkout("/x/without")), None);
+
+        let bin = root.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let keel = bin.join("keel");
+        let printed = |linear: &str| {
+            format!(
+                r#"{{"value":{{"branches":{{"base":"main"}}{linear}}},"sources":{{"linear.team":"/k/repos/me.toml"}}}}"#
+            )
+        };
+        std::fs::write(
+            &keel,
+            format!(
+                "#!/bin/sh\nfor dir; do :; done\ncase $dir in\n\
+                 /x/named) echo '{}' ;;\n\
+                 /x/new) echo '{}' ;;\n\
+                 /x/plain) echo '{}' ;;\n\
+                 /x/broken) echo 'keel: /k/repos/me.toml: linar: unknown key' >&2; exit 1 ;;\n\
+                 esac\n",
+                printed(r#","linear":{"team":"ANB","key":"TREETOP_TEST_KEEL_KEY"}"#),
+                printed(r#","linear":{"team":"NEW","key":"TREETOP_TEST_NEW_KEY"}"#),
+                printed(""),
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&keel, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // SAFETY: as above.
+        unsafe { std::env::set_var("PATH", &bin) };
+
+        // keel's team wins over the [repos] entry, in the table that has it,
+        // which keeps its name and its finish.
+        let named = checkout("/x/named");
+        assert_eq!(own_team(named), Some(owning("personal", "ANB")));
+        let (listed, at) = backends(named).unwrap();
+        let mine = &listed[at.unwrap()];
+        assert_eq!(mine.name(), "personal");
+        assert!(mine.finishes());
+        assert!(
+            Arc::ptr_eq(mine, &named_source(Some("personal"), named)),
+            "a tree recorded under the table's name finds the same source"
+        );
+        // Its errors say where the key is named.
+        assert_eq!(
+            own(named).unwrap().list(&Filters::default()).unwrap_err(),
+            format!(
+                "TREETOP_TEST_KEEL_KEY is not set, in the environment or in {}; \
+                 it should hold a Linear API key \
+                 (linear.key from keel config /k/repos/me.toml)",
+                root.join("config/treetop/env").display()
+            )
+        );
+
+        // A team no table has is a source of its own, listed with the rest,
+        // with no [repos] entry needed.
+        let new = checkout("/x/new");
+        assert_eq!(own_team(new), Some(owning("keel", "NEW")));
+        let (listed, at) = backends(new).unwrap();
+        let names: Vec<&str> = listed.iter().map(|b| b.name()).collect();
+        assert_eq!(names, ["keel", "personal", "work"]);
+        let keels = &listed[at.unwrap()];
+        assert_eq!(keels.name(), "keel");
+        assert!(!keels.finishes());
+        assert_eq!(named_source(Some("keel"), new).name(), "keel");
+
+        // A keel config with no team leaves treetop's own, and says nothing.
+        assert_eq!(own_team(checkout("/x/plain")), Some(owning("work", "END")));
+        assert_eq!(keel_trouble(checkout("/x/plain")), None);
+
+        // One keel cannot read leaves treetop's own too, and says why.
+        let broken = checkout("/x/broken");
+        assert_eq!(own_team(broken), Some(owning("work", "END")));
+        let (listed, at) = backends(broken).unwrap();
+        assert_eq!(listed.len(), 2, "no source of keel's");
+        assert_eq!(listed[at.unwrap()].name(), "work");
+        assert_eq!(
+            keel_trouble(broken).as_deref(),
+            Some("keel config /k/repos/me.toml: linar: unknown key; using treetop's [issues]")
+        );
+    }
+
+    fn named_source(name: Option<&str>, checkout: &Path) -> Arc<dyn Backend> {
+        named(name, checkout).unwrap()
     }
 
     #[test]
