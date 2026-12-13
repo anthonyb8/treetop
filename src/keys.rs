@@ -7,7 +7,7 @@
 //! A context is where a key is read. One key does one thing in a context,
 //! and a global key, read before any context, is on no other action, so it
 //! works everywhere. Contexts layer on purpose: [3] Linear's `s` sets the
-//! issue's status where the table's `s` moves the keys down.
+//! issue's status, and the Issues screen's `s` does the same for its own.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -21,7 +21,7 @@ use crate::config::{self, Binding};
 pub enum Context {
     /// Before anything else, on every screen and from a chat.
     Global,
-    /// The trees: the table, or [2] in the panels.
+    /// The trees, [2] in the panels.
     Trees,
     /// [3] Linear in the panels, and the window's issue tab.
     Linear,
@@ -31,22 +31,19 @@ pub enum Context {
     Diff,
     /// The window's PR tab.
     Pr,
-    /// The Usage column.
-    Usage,
     /// The Issues screen.
     Issues,
 }
 
 impl Context {
     /// Every context, in the order `treetop keys` lists them.
-    pub const ALL: [Context; 8] = [
+    pub const ALL: [Context; 7] = [
         Context::Global,
         Context::Trees,
         Context::Linear,
         Context::Window,
         Context::Diff,
         Context::Pr,
-        Context::Usage,
         Context::Issues,
     ];
 
@@ -58,7 +55,6 @@ impl Context {
             Context::Window => "window",
             Context::Diff => "diff",
             Context::Pr => "pr",
-            Context::Usage => "usage",
             Context::Issues => "issues",
         }
     }
@@ -129,14 +125,8 @@ impl Action {
 }
 
 actions! {
-    ToWindow "to_window" [Global] ["ctrl+q", "f13", "f14", "f15", "f16", "f17", "f18", "f19", "f20", "f21", "f22", "f23", "f24"] "Give the window the keys, go to Normal, or back to the table";
+    ToWindow "to_window" [Global] ["ctrl+q"] "Give the window the keys, go to Normal, or back to the panel";
     Palette "palette" [Global] ["ctrl+p"] "Open the menu";
-    Zoom "zoom" [Global] ["ctrl+f"] "Zoom the table or the windows";
-    Double "double" [Global] ["ctrl+\\", "ctrl+4"] "Two windows, or one; from a chat, the next agent's";
-    KeysLeft "keys_left" [Global] ["alt+h"] "Move the keys to the left window";
-    KeysDown "keys_down" [Global] ["alt+j"] "Move the keys down to the window";
-    KeysUp "keys_up" [Global] ["alt+k"] "Move the keys up to the table";
-    KeysRight "keys_right" [Global] ["alt+l"] "Move the keys to the right window";
 
     NewAgent "new_agent" [Trees] ["n"] "New agent in the tree";
     NewTree "new_tree" [Trees] ["N"] "New agent in a fresh tree";
@@ -164,23 +154,19 @@ actions! {
     PublishPort "publish_port" [Trees] ["P"] "Put the tree's port on the internet";
     ShareCode "share_code" [Trees] ["Q"] "Show the shared port's QR code";
     Filter "filter" [Trees, Issues] ["/"] "Filter the trees, or search the issues";
-    FocusLeft "focus_left" [Trees, Window, Diff, Pr, Usage] ["a"] "Move the keys left, as keys_left does";
-    FocusDown "focus_down" [Trees, Usage] ["s"] "Move the keys down, as keys_down does";
-    FocusUp "focus_up" [Trees] ["d"] "Move the keys up, as keys_up does";
-    FocusRight "focus_right" [Trees, Window, Diff] ["f"] "Move the keys right, as keys_right does";
     NextTab "next_tab" [Trees, Window, Diff, Pr, Issues] ["]"] "The window's next tab; on Issues, the next source";
     PrevTab "prev_tab" [Trees, Window, Diff, Pr, Issues] ["["] "The window's last tab; on Issues, the last source";
-    Workspaces "workspaces" [Trees, Window, Diff, Pr, Usage] ["w"] "Switch workspace";
+    Workspaces "workspaces" [Trees, Window, Diff, Pr] ["w"] "Switch workspace";
     Scratches "scratches" [Trees] ["C"] "Scratch chats";
     Update "update" [Trees] ["U"] "Restart on the newer treetop";
-    Help "help" [Trees, Window, Usage, Issues] ["?"] "Every key";
+    Help "help" [Trees, Window, Issues] ["?"] "Every key";
     Quit "quit" [Trees, Issues] ["q"] "Quit";
 
     IssueStatus "issue_status" [Linear, Issues] ["s"] "Set the issue's status";
     IssueComment "issue_comment" [Linear, Issues] ["c"] "Comment on the issue";
     OpenIssue "open_issue" [Linear] ["O"] "Open the issue in the browser";
 
-    Leave "leave" [Window, Diff, Pr, Usage] ["q"] "Give the keys back";
+    Leave "leave" [Window, Diff, Pr] ["q"] "Give the keys back";
 
     NextFile "next_file" [Diff] ["n"] "The diff's next file";
     PrevFile "prev_file" [Diff] ["p"] "The diff's last file";
@@ -466,13 +452,23 @@ impl fmt::Display for Key {
 /// The names of actions treetop no longer has. A `[keys]` entry naming one
 /// is ignored with a warning rather than stopping treetop, so a config
 /// written for an older treetop still opens.
-const RETIRED: [&str; 6] = [
+const RETIRED: [&str; 16] = [
     "plan_new",
     "plan_draft",
     "plan_create",
     "backburner",
     "fold_backburner",
     "fold_parked",
+    "zoom",
+    "double",
+    "keys_left",
+    "keys_down",
+    "keys_up",
+    "keys_right",
+    "focus_left",
+    "focus_down",
+    "focus_up",
+    "focus_right",
 ];
 
 /// Every action's keys: treetop's own, with each action `[keys]` names on
@@ -1028,15 +1024,28 @@ pub(crate) mod tests {
         let keymap = keymap_ok("backburner = \"x\"\nfold_parked = \"Z\"");
         assert_eq!(keymap.keys(Action::Park), [key("x")], "x is not taken");
         assert_eq!(keymap.warnings().len(), 2, "{:?}", keymap.warnings());
+        // ANB-169's: a config that moved the keys with the table's actions.
+        let keymap = keymap_ok(
+            "zoom = \"ctrl+f\"\ndouble = \"ctrl+d\"\nkeys_up = \"alt+k\"\nfocus_down = \"s\"",
+        );
+        assert_eq!(keymap.warnings().len(), 4, "{:?}", keymap.warnings());
+        assert_eq!(
+            keymap.action(
+                Context::Trees,
+                &event(KeyCode::Char('s'), KeyModifiers::NONE)
+            ),
+            None
+        );
     }
 
     #[test]
     fn a_binding_takes_its_key_from_treetops_own_action_where_both_are_read() {
+        let keymap = keymap_ok("park = \"D\"");
+        assert_eq!(keymap.keys(Action::Diff), [], "D was the trees'");
         let keymap = keymap_ok("park = \"s\"");
-        assert_eq!(keymap.keys(Action::FocusDown), [], "s was the table's");
         assert_eq!(keymap.keys(Action::IssueStatus), [key("s")], "not on trees");
         // A global key is read everywhere, so it is taken on every screen.
-        let keymap = keymap_ok("zoom = \"ctrl+r\"");
+        let keymap = keymap_ok("palette = \"ctrl+r\"");
         assert_eq!(keymap.keys(Action::Reload), []);
     }
 
@@ -1071,12 +1080,9 @@ pub(crate) mod tests {
     #[test]
     fn a_context_reads_its_own_keys_after_the_global_ones() {
         let keymap = Keymap::new(&BTreeMap::new()).unwrap();
-        let s = event(KeyCode::Char('s'), KeyModifiers::NONE);
-        assert_eq!(keymap.action(Context::Trees, &s), Some(Action::FocusDown));
-        assert_eq!(
-            keymap.action(Context::Linear, &s),
-            Some(Action::IssueStatus)
-        );
+        let o = event(KeyCode::Char('O'), KeyModifiers::SHIFT);
+        assert_eq!(keymap.action(Context::Trees, &o), Some(Action::OpenPr));
+        assert_eq!(keymap.action(Context::Linear, &o), Some(Action::OpenIssue));
         let ctrl_q = event(KeyCode::Char('q'), KeyModifiers::CONTROL);
         assert_eq!(
             keymap.action(Context::Diff, &ctrl_q),
@@ -1100,23 +1106,14 @@ pub(crate) mod tests {
         let keymap = Keymap::default();
         let global = |code, modifiers| keymap.action(Context::Global, &event(code, modifiers));
         let (ctrl, none) = (KeyModifiers::CONTROL, KeyModifiers::NONE);
-        assert_eq!(global(KeyCode::Char('\\'), ctrl), Some(Action::Double));
-        assert_eq!(
-            global(KeyCode::Char('4'), ctrl),
-            Some(Action::Double),
-            "Ctrl+\\ as 0x1c"
-        );
-        assert_eq!(global(KeyCode::Char('\\'), none), None);
         assert_eq!(global(KeyCode::Char('q'), ctrl), Some(Action::ToWindow));
         assert_eq!(global(KeyCode::Char(']'), ctrl), None, "Claude Code's");
         assert_eq!(global(KeyCode::Char('5'), ctrl), None, "Ctrl+] as 0x1d");
-        for f in [13, 16, 19, 24] {
-            assert_eq!(
-                global(KeyCode::F(f), none),
-                Some(Action::ToWindow),
-                "a remapped Caps Lock: F{f}"
-            );
-        }
+        assert_eq!(global(KeyCode::F(19), none), None, "F13 to F24 are free");
+        // A remapped Caps Lock is given back by name.
+        let keymap = keymap_ok("to_window = [\"ctrl+q\", \"f19\"]");
+        let f19 = event(KeyCode::F(19), none);
+        assert_eq!(keymap.action(Context::Global, &f19), Some(Action::ToWindow));
     }
 
     #[test]
@@ -1146,8 +1143,8 @@ pub(crate) mod tests {
             ),
             ("to_window = []", "keys.to_window: it needs a key"),
             (
-                "zoom = \"Z\"",
-                "keys.zoom: Z is typed into a chat; a key on every screen needs ctrl or alt",
+                "palette = \"Z\"",
+                "keys.palette: Z is typed into a chat; a key on every screen needs ctrl or alt",
             ),
         ] {
             let err = keymap(toml).unwrap_err();
@@ -1159,7 +1156,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_fixed_key_is_fixed_only_where_it_is_read() {
-        // u is the window's half-page key, and free on the table.
+        // u is the window's half-page key, and free on [2].
         assert_eq!(keymap_ok("park = \"u\"").keys(Action::Park), [key("u")]);
         let err = keymap("leave = \"u\"").unwrap_err();
         assert!(

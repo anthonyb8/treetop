@@ -329,9 +329,11 @@ pub struct Config {
     /// The Claude Code config dirs sessions are found in.
     #[serde(default)]
     pub claude: Claude,
-    /// How the Trees screen is laid out.
+    /// Retired: the Trees screen has only the panels now. Read, whatever it
+    /// says, so a config written for an older treetop still opens, and
+    /// treetop says at startup that it is ignored.
     #[serde(default)]
-    pub layout: Look,
+    pub layout: Option<serde::de::IgnoredAny>,
     /// Actions on keys of your own, by name; checked as the keymap is built.
     #[serde(default)]
     pub keys: BTreeMap<String, Binding>,
@@ -352,17 +354,6 @@ impl Binding {
             Binding::Many(keys) => keys,
         }
     }
-}
-
-/// How the Trees screen is laid out: the table with the window under it, or
-/// numbered panels on the left with the tree under the cursor on the right.
-/// Named apart from the double's kept layout and the diff's.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Look {
-    Table,
-    #[default]
-    Panels,
 }
 
 /// `path` with a leading `~` as the home directory.
@@ -460,13 +451,10 @@ mod tests {
     }
 
     #[test]
-    fn the_layout_is_the_panels_unless_it_says_table() {
-        assert_eq!(parse("").unwrap().layout, Look::Panels);
-        assert_eq!(parse("layout = \"table\"").unwrap().layout, Look::Table);
-        assert!(
-            parse("layout = \"panel\"").is_err(),
-            "a misspelt layout says so"
-        );
+    fn a_retired_layout_is_read_whatever_it_says() {
+        assert!(parse("").unwrap().layout.is_none());
+        assert!(parse("layout = \"table\"").unwrap().layout.is_some());
+        assert!(parse("layout = \"panel\"").unwrap().layout.is_some());
     }
 
     #[test]

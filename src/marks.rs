@@ -184,8 +184,6 @@ pub mod tests {
     /// A pool with one tree of each kind.
     pub fn app() -> App {
         let mut app = App::new(None);
-        // The table layout, which these trees were drawn in first.
-        app.look = crate::config::Look::Table;
         let mut asking = tree(
             "/pool/4/app",
             "4",
@@ -249,12 +247,10 @@ pub mod tests {
         app
     }
 
-    /// `app` in the panels layout, on screen, in `/code/main-app`.
+    /// `app` in `/code/main-app`.
     pub fn in_panels() -> App {
         let mut app = app();
         app.checkout = PathBuf::from("/code/main-app");
-        app.look = crate::config::Look::Panels;
-        app.show_panels(true);
         app
     }
 
@@ -349,21 +345,6 @@ pub mod tests {
     }
 
     #[test]
-    fn the_table_does_not_mark_a_tree_done_while_its_lead_is_busy() {
-        let mut app = app();
-        let two = app.trees.iter_mut().find(|t| t.name == "2").unwrap();
-        let mut busy = agent("helper", "jx", Status::Busy);
-        busy.active_at = Some(secs_ago(5));
-        two.agents.push(busy);
-        let row = crate::ui::tests::screen_lines(&app, 200, 40)
-            .into_iter()
-            .find(|l| l.contains("me/help-columns"))
-            .unwrap();
-        assert!(!row.contains("✓ helper"), "{row}");
-        assert!(row.contains("helper"), "{row}");
-    }
-
-    #[test]
     fn an_ask_beside_a_newer_done_report_shows_as_needing_you_everywhere() {
         let mut app = app();
         let mut reports = app.reports.clone();
@@ -378,26 +359,9 @@ pub mod tests {
         );
         let row = crate::ui::tests::screen_lines(&app, 200, 40)
             .into_iter()
-            .find(|l| l.contains("me/anb-41-inbox-rail"))
+            .find(|l| l.starts_with('│') && l.contains("me/anb-41-inbox-rail"))
             .unwrap();
-        assert!(row.contains("● inbox-rail"), "{row}");
-    }
-
-    #[test]
-    fn the_table_marks_a_tree_as_its_lists_have_it() {
-        let row = |status: Status, tree: &str, branch: &str| {
-            let mut app = app();
-            let t = app.trees.iter_mut().find(|t| t.name == tree).unwrap();
-            t.agents.push(agent("helper", "jx", status));
-            crate::ui::tests::screen_lines(&app, 200, 40)
-                .into_iter()
-                .find(|l| l.contains(branch))
-                .unwrap()
-        };
-        let asking = row(Status::Waiting, "2", "me/help-columns");
-        assert!(asking.contains("● helper"), "{asking}");
-        let over_death = row(Status::Waiting, "9", "me/port-menu");
-        assert!(over_death.contains("● helper"), "{over_death}");
+        assert!(row.contains("● asks you"), "{row}");
     }
 
     /// The fixture's pool on `main`, its checkout there holding one stopped
@@ -421,28 +385,22 @@ pub mod tests {
     }
 
     #[test]
-    fn the_main_checkout_is_a_row_marked_with_what_its_cold_agent_left() {
-        let row = |state: State| {
-            with_cold_agent_in_the_checkout(state)
-                .into_iter()
-                .find(|l| l.contains("on-main"))
-                .expect("the checkout's row")
-        };
-        let died = row(State::Failed);
-        assert!(died.contains("✗ on-main"), "{died}");
-        let asking = row(State::Blocked);
-        assert!(asking.contains("● on-main"), "{asking}");
-    }
-
-    #[test]
-    fn the_main_checkout_is_no_row_for_a_cold_agent_that_needs_nothing() {
-        for state in [State::Working, State::Done] {
+    fn the_main_checkout_is_a_row_only_while_its_cold_agent_needs_you() {
+        for (state, said) in [
+            (State::Failed, Some("✗ agent died")),
+            (State::Blocked, Some("● asks you")),
+            (State::Working, None),
+            (State::Done, None),
+        ] {
             let lines = with_cold_agent_in_the_checkout(state);
-            assert!(
-                !lines.iter().any(|l| l.contains("on-main")),
-                "{state:?}: {}",
-                lines.join("\n")
-            );
+            let row = lines.iter().find(|l| l.starts_with("│  main "));
+            match said {
+                Some(said) => {
+                    let row = row.unwrap_or_else(|| panic!("{state:?}: {}", lines.join("\n")));
+                    assert!(row.contains(said), "{state:?}: {row}");
+                }
+                None => assert!(row.is_none(), "{state:?}: {}", lines.join("\n")),
+            }
         }
     }
 

@@ -1,6 +1,7 @@
-//! Drawing, htop style: the pool table, a detail pane for the tree under the
-//! cursor, and a bar naming the mode with the summary. A chat, a diff or the compose box
-//! floats over them in a popup, with the table dimmed round it, so treetop
+//! Drawing, htop style: the numbered panels, the trees in [2] and the tree
+//! under the cursor in the window, [1], and a bar naming the mode with the
+//! summary. A dialog, the compose box or a chat with no window to show in
+//! floats over them in a popup, with the panels dimmed round it, so treetop
 //! never leaves the screen. Every colour comes from `theme`.
 
 use std::collections::{HashMap, HashSet};
@@ -21,12 +22,11 @@ use ratatui::widgets::{
 use crate::agents::{Agent, Status};
 use crate::app::{
     App, DiffView, Group, Item, JobState, ListRow, LogEntry, Opening, Outcome, Panel, Pending,
-    Phone, Picker, PortMenu, Reach, Review, SCRATCH, ScratchMenu, Shipping, WindowTab, Zoom,
+    Phone, Picker, PortMenu, Reach, Review, SCRATCH, ScratchMenu, Shipping, WindowTab,
 };
 use crate::assistant;
 use crate::chat::Chat;
 use crate::coderabbit;
-use crate::config::Look;
 use crate::diff::{Change, FileDiff, Layout as DiffLayout, Row as DiffRow, Side, ViewRow};
 use crate::dispatch::{Prompt, Purpose, Target};
 use crate::guard;
@@ -48,114 +48,13 @@ use crate::tree_issues::{Key, TreeIssues};
 /// together, and what they do.
 type HelpRow = (&'static [Hint], &'static str);
 
-/// Every key on the list, for the `?` overlay, in the groups it draws:
-/// the agents first, since that is what the list is for, then the trees
-/// themselves and the ways round them, what they serve and where their work
-/// goes, and treetop itself last. Each says what it does in a few words, so
-/// four columns fit a laptop's terminal.
-const HELP: [(&str, &[HelpRow]); 7] = [
-    (
-        "Agents",
-        &[
-            (&[Fixed("Enter l")], "open, fold heading"),
-            (&[Bound(Action::ToWindow)], "window, Normal, table"),
-            (
-                &[Bound(Action::KeysDown), Bound(Action::KeysUp)],
-                "window, table",
-            ),
-            (
-                &[Bound(Action::KeysLeft), Bound(Action::KeysRight)],
-                "left, right window",
-            ),
-            (
-                &[
-                    Bound(Action::FocusLeft),
-                    Bound(Action::FocusDown),
-                    Bound(Action::FocusUp),
-                    Bound(Action::FocusRight),
-                ],
-                "left, down, up, right",
-            ),
-            (&[Bound(Action::FocusRight)], "Usage, from the table"),
-            (&[Bound(Action::Insert)], "type to agent"),
-            (&[Bound(Action::Insert), Fixed("Enter")], "Insert in window"),
-            (&[Bound(Action::Double)], "two windows, next agent"),
-            (&[Bound(Action::Zoom)], "zoom table, windows"),
-            (&[Bound(Action::Palette)], "menu"),
-            (
-                &[Bound(Action::PrevTab), Bound(Action::NextTab)],
-                "window tabs",
-            ),
-            (&[Bound(Action::NewAgent)], "new agent here"),
-            (&[Bound(Action::NewTree)], "agent in new tree"),
-            (&[Bound(Action::Message)], "message agents"),
-            (&[Bound(Action::Ask)], "ask the assistant"),
-            (&[Bound(Action::Assistant)], "assistant's chat"),
-            (&[Bound(Action::Resume)], "resume agent"),
-            (&[Bound(Action::HandOff)], "hand off work"),
-        ],
-    ),
-    (
-        "Trees",
-        &[
-            (&[Bound(Action::GoToTree)], "go to tree"),
-            (&[Bound(Action::Diff)], "diff vs base"),
-            (&[Bound(Action::Mark)], "mark"),
-            (&[Bound(Action::Return)], "return tree"),
-            (&[Bound(Action::Park)], "park, unpark"),
-            (&[Bound(Action::Base)], "next base's board"),
-            (&[Bound(Action::Filter)], "filter"),
-            (&[Fixed("Esc")], "clear filter, marks"),
-        ],
-    ),
-    (
-        "Moving",
-        &[
-            (&[Fixed("j k")], "move"),
-            (&[Fixed("g G")], "top, bottom"),
-            (&[Fixed("d u")], "half page in a window"),
-        ],
-    ),
-    (
-        "Ports",
-        &[
-            (&[Bound(Action::OpenPort)], "open in browser"),
-            (&[Bound(Action::SharePort)], "share to phone"),
-            (&[Bound(Action::PublishPort)], "public link"),
-            (&[Bound(Action::ShareCode)], "show share code"),
-        ],
-    ),
-    (
-        "Ship",
-        &[
-            (&[Bound(Action::Ship)], "ship branch"),
-            (&[Bound(Action::Pr)], "view PR"),
-            (&[Bound(Action::OpenPr)], "open PR"),
-            (&[Bound(Action::SendFailure)], "send CI failures"),
-        ],
-    ),
-    (
-        "Issues",
-        &[
-            (&[Fixed("Tab")], "all issues"),
-            (&[Bound(Action::Issue)], "tree's issue"),
-        ],
-    ),
-    (
-        "treetop",
-        &[
-            (&[Bound(Action::Workspaces)], "switch workspace"),
-            (&[Bound(Action::Scratches)], "scratch chats"),
-            (&[Bound(Action::Update)], "update treetop"),
-            (&[Bound(Action::Help)], "this help"),
-            (&[Bound(Action::Quit)], "quit"),
-        ],
-    ),
-];
-
-/// The same for the panels layout, whose keys differ: its panels and the
-/// workspaces in place of the table's windows and zoom.
-const PANELS_HELP: [(&str, &[HelpRow]); 8] = [
+/// Every key on the Trees screen and the Issues screen, for the `?`
+/// overlay, in the groups it draws: the agents first, since that is what the
+/// panels are for, then the screens and panels and the ways round them, the
+/// trees themselves, what they serve and where their work goes, and treetop
+/// itself last. Each says what it does in a few words, so the columns fit a
+/// laptop's terminal.
+const HELP: [(&str, &[HelpRow]); 8] = [
     (
         "Agents",
         &[
@@ -190,10 +89,7 @@ const PANELS_HELP: [(&str, &[HelpRow]); 8] = [
         &[
             (&[Fixed("1")], "the window"),
             (&[Fixed("2-4")], "a panel"),
-            (
-                &[Bound(Action::KeysDown), Bound(Action::KeysUp)],
-                "window, panel",
-            ),
+            (&[Fixed("Esc")], "window to panel"),
             (
                 &[Bound(Action::PrevTab), Bound(Action::NextTab)],
                 "window tabs",
@@ -296,12 +192,8 @@ const PANELS_HELP: [(&str, &[HelpRow]); 8] = [
 
 /// How many of HELP's groups go down each column of the `?` overlay, left
 /// to right, so the columns come out about as tall as each other: four
-/// columns, then two where those do not fit, else one.
-const HELP_COLUMNS: [&[usize]; 3] = [&[1, 2, 2, 2], &[3, 4], &[7]];
-
-/// The same for PANELS_HELP, three of whose columns fit the smallest screen
-/// the panels do.
-const PANELS_HELP_COLUMNS: [&[usize]; 4] = [&[1, 3, 3, 2], &[3, 3, 3], &[4, 5], &[9]];
+/// columns, then three, two, else one.
+const HELP_COLUMNS: [&[usize]; 4] = [&[1, 3, 3, 1], &[3, 3, 2], &[4, 4], &[8]];
 
 /// Most useful first; Esc stays early so the way out is never the key a
 /// narrow bar drops.
@@ -343,13 +235,7 @@ pub fn palette() -> issues::Palette {
 
 /// Draws the screen: the trees, or the Issues screen when it is shown,
 /// with whatever is open over it.
-pub fn draw(
-    frame: &mut Frame,
-    app: &App,
-    chat: Option<&Chat>,
-    other_chat: Option<&Chat>,
-    issues: Option<&issues::Screen>,
-) {
+pub fn draw(frame: &mut Frame, app: &App, chat: Option<&Chat>, issues: Option<&issues::Screen>) {
     // The theme's text colour is the base for every cell; widgets below only
     // add accents, so nothing falls back to a theme's dim default.
     frame.render_widget(Block::new().style(fg(theme().text)), frame.area());
@@ -365,90 +251,55 @@ pub fn draw(
         }
         None => {
             let rows = screen_rows(app, frame.area());
-            let windows = windows(app, rows.main);
+            let windows = windows(app, frame.area());
             // Marked only while nothing else takes the keys: a window,
             // a compose box or the palette. In Normal's green, as a
-            // window and the Usage column are with the keys.
-            let has_keys = !app.is_window_focused
-                && !app.has_usage_keys()
-                && app.prompt.is_none()
-                && app.palette.is_none();
-            if let Some(panels) = windows.panels {
-                // Numbered as their keys are; [2] holds the table.
-                let boxes = [
-                    (Panel::Trees, windows.top),
-                    (Panel::Linear, panels.linear),
-                    (Panel::Info, panels.info),
-                ];
-                for (panel, area) in boxes {
-                    let focused = has_keys && app.panel == panel;
-                    let mut title = vec![Span::raw(format!(
-                        " [{}] {} ",
-                        panel.number(),
-                        panel.title()
-                    ))];
-                    if panel == Panel::Trees {
-                        title.push(Span::styled(
-                            project_label(app, area),
-                            fg(theme().special).add_modifier(Modifier::BOLD),
-                        ));
-                        title.push(Span::styled(
-                            waiting_mark(app),
-                            fg(theme().warning).add_modifier(Modifier::BOLD),
-                        ));
-                    }
-                    if let (Panel::Linear, Some(key)) = (panel, app.shown_issue()) {
-                        title.push(Span::styled(format!("· {} ", key.id), fg(theme().muted)));
-                    }
-                    let block =
-                        window_block(focused.then_some(Mode::Normal)).title(Line::from(title));
-                    let body = block.inner(area);
-                    frame.render_widget(block, area);
-                    match panel {
-                        Panel::Trees => draw_table(frame, app, body, false, true),
-                        Panel::Linear => draw_linear(frame, app, body),
-                        Panel::Info => draw_info(frame, app, body),
-                    }
+            // window is with the keys.
+            let has_keys = !app.is_window_focused && app.prompt.is_none() && app.palette.is_none();
+            // Numbered as their keys are; [2] holds the trees.
+            let boxes = [
+                (Panel::Trees, windows.top),
+                (Panel::Linear, windows.linear),
+                (Panel::Info, windows.info),
+            ];
+            for (panel, area) in boxes {
+                if area.height == FOLDED {
+                    draw_folded(frame, app, panel, area);
+                    continue;
                 }
-            } else if is_classic(app) {
-                // Zoomed, the table is the screen treetop had before its
-                // windows: unboxed, the detail pane under it.
-                let [body, detail] =
-                    Layout::vertical([Constraint::Fill(1), Constraint::Length(DETAIL_HEIGHT)])
-                        .areas(windows.top);
-                draw_table(frame, app, body, false, false);
-                draw_detail(frame, app, detail);
-            } else {
-                let fold = folds(app, rows.main);
-                // The table has the keys unless the window does.
-                let zoom = app.keymap.label(Action::Zoom);
-                let title = if fold && !zoom.is_empty() {
-                    format!(" Trees · {zoom} shows them all ")
-                } else {
-                    " Trees ".to_string()
-                };
-                let block = window_block(has_keys.then_some(Mode::Normal)).title(title);
-                let body = block.inner(windows.top);
-                frame.render_widget(block, windows.top);
-                draw_table(frame, app, body, fold, false);
+                let focused = has_keys && app.panel == panel;
+                let mut title = vec![Span::raw(format!(
+                    " [{}] {} ",
+                    panel.number(),
+                    panel.title()
+                ))];
+                if panel == Panel::Trees {
+                    title.push(Span::styled(
+                        project_label(app, area),
+                        fg(theme().special).add_modifier(Modifier::BOLD),
+                    ));
+                    title.push(Span::styled(
+                        waiting_mark(app),
+                        fg(theme().warning).add_modifier(Modifier::BOLD),
+                    ));
+                }
+                if let (Panel::Linear, Some(key)) = (panel, app.shown_issue()) {
+                    title.push(Span::styled(format!("· {} ", key.id), fg(theme().muted)));
+                }
+                let block = window_block(focused.then_some(Mode::Normal)).title(Line::from(title));
+                let body = block.inner(area);
+                frame.render_widget(block, area);
+                match panel {
+                    Panel::Trees => draw_table(frame, app, body),
+                    Panel::Linear => draw_linear(frame, app, body),
+                    Panel::Info => draw_info(frame, app, body),
+                }
             }
             if let Some(area) = windows.window {
-                let screen = frame.area();
-                let (cursor_area, other_area) = pane_areas(app, area);
-                let shown = chat.filter(|c| !floats(app, is_popup_chat(c), screen));
-                let pane = Pane {
-                    is_alone: other_area.is_none() && app.other_window().is_some(),
-                    ..cursor_pane(app)
-                };
-                draw_window(frame, app, cursor_area, &pane, shown);
-                if let (Some(area), Some(pane)) = (other_area, other_pane(app)) {
-                    draw_window(frame, app, area, &pane, other_chat);
-                }
+                let shown = chat.filter(|c| !floats(app, is_popup_chat(c), frame.area()));
+                draw_window(frame, app, area, &window_pane(app), shown);
             }
-            if let Some(area) = windows.usage {
-                draw_usage_column(frame, app, area);
-            }
-            draw_footer(frame, app, rows.footer, windows.panels.is_some());
+            draw_footer(frame, app, rows.footer);
         }
     }
     if let Some(top) = screen_rows(app, frame.area()).top {
@@ -507,7 +358,7 @@ pub fn draw(
         draw_scratch_menu(frame, app, menu);
     } else if app.is_issues && app.is_help {
         // Asked for on the panels, whose Issues keys it lists with the rest.
-        draw_help(frame, &app.keymap, &PANELS_HELP, &PANELS_HELP_COLUMNS);
+        draw_help(frame, app);
     } else if app.is_issues {
         // The trees' own dialogs wait until the trees are back on screen.
     } else if let Some(review) = app.reviews.front() {
@@ -517,11 +368,7 @@ pub fn draw(
     } else if let Some(pending) = &app.pending {
         draw_confirm(frame, pending);
     } else if app.is_help {
-        if app.shows_panels() {
-            draw_help(frame, &app.keymap, &PANELS_HELP, &PANELS_HELP_COLUMNS);
-        } else {
-            draw_help(frame, &app.keymap, &HELP, &HELP_COLUMNS);
-        }
+        draw_help(frame, app);
     }
     // The palette opens over whatever is on screen, a chat's popup too.
     if let Some(palette) = &app.palette {
@@ -717,12 +564,6 @@ fn summary(app: &App, is_compact: bool) -> Vec<Span<'static>> {
             .iter()
             .map(|t| App::agents_of(t).len())
             .sum::<usize>();
-        let waiting = app
-            .trees
-            .iter()
-            .flat_map(App::agents_of)
-            .filter(|a| a.status == Some(Status::Waiting))
-            .count();
         if SHOWS_COUNTS {
             spans.push(Span::raw(format!("{trees} trees  {held} held")));
         }
@@ -731,22 +572,6 @@ fn summary(app: &App, is_compact: bool) -> Vec<Span<'static>> {
             spans.push(Span::styled(format!("  {serving} serving"), fg(t.info)));
             let noun = if agents == 1 { "agent" } else { "agents" };
             spans.push(Span::raw(format!("  {agents} {noun}")));
-        }
-        // The panels say who waits on each tree's row, not in the bar.
-        let is_said = app.shows_panels();
-        if waiting > 0 && !is_said {
-            spans.push(Span::styled(
-                format!("  {waiting} waiting"),
-                fg(t.warning).add_modifier(Modifier::BOLD),
-            ));
-        }
-        if let n @ 1.. = app.needing_you()
-            && !is_said
-        {
-            spans.push(Span::styled(
-                format!("  {n} need you"),
-                fg(t.danger).add_modifier(Modifier::BOLD),
-            ));
         }
         if let n @ 1.. = app.merged() {
             spans.push(Span::styled(
@@ -860,24 +685,6 @@ fn behind_spans(work: Work, behind: usize) -> Vec<Span<'static>> {
     .collect()
 }
 
-/// The tree's git state, blank when clean or available, and `─`, as
-/// Powerlevel10k writes an unknown count, where git could not read a held
-/// tree.
-fn git_cell(tree: &Tree, behind: usize) -> Cell<'static> {
-    match tree.work {
-        None if tree.is_held() => Cell::from("─").style(fg(theme().warning)),
-        None => Cell::from(""),
-        Some(work) => Cell::from(Line::from(behind_spans(work, behind))),
-    }
-}
-
-/// The tree's job while one is queued, running, just done or failed, else its
-/// pool status.
-fn status_cell(app: &App, tree: &Tree) -> Cell<'static> {
-    let (text, style) = status_said(app, tree);
-    Cell::from(text).style(style)
-}
-
 /// `status_cell`'s words and how they read.
 fn status_said(app: &App, tree: &Tree) -> (String, Style) {
     let t = theme();
@@ -920,81 +727,6 @@ fn agent_style(status: Option<Status>) -> (&'static str, Style) {
     }
 }
 
-/// The tree's leading agent, as `App::agents_of` orders them, and how many
-/// more are live, marked by the tree's latest report when it needs you or
-/// is done, else by the agent's status; its words are in the detail pane.
-/// Assistants never show, and stopped agents only where nothing is live. A
-/// held tree with no agent, once agents have been read, says so: it is the
-/// one to check on. The main checkout with none is simply blank.
-fn agent_cell(app: &App, tree: &Tree) -> Cell<'static> {
-    let agents = App::agents_of(tree);
-    let said = crate::marks::said(app, tree);
-    // The main checkout hides its stopped agents, unless one left word
-    // that needs you: then its newest stands for it, with that mark.
-    let newest_cold = || {
-        tree.agents
-            .iter()
-            .filter(|a| !assistant::is_assistant(&a.name))
-            .max_by_key(|a| a.active_at)
-    };
-    let Some(first) = agents.first().copied().or_else(|| {
-        (tree.is_main && app.cold_needs_you(tree))
-            .then(newest_cold)
-            .flatten()
-    }) else {
-        return if tree.is_held() && !tree.is_main && app.is_agents_read {
-            Cell::from("no agent").style(fg(theme().muted))
-        } else {
-            Cell::from("")
-        };
-    };
-    // As the lists have it, so the row and the count agree.
-    let (glyph, style) = match said {
-        Some(crate::marks::Said::NeedsYou) => state_style(State::Blocked),
-        Some(crate::marks::Said::Done) => state_style(State::Done),
-        Some(crate::marks::Said::Died) => state_style(State::Failed),
-        _ => agent_style(first.status),
-    };
-    let live = agents
-        .iter()
-        .skip(1)
-        .filter(|a| a.status != Some(Status::Cold))
-        .count();
-    let more = match live {
-        0 => String::new(),
-        n => format!(" +{n}"),
-    };
-    let label = first
-        .label
-        .as_deref()
-        .map(|label| format!(" [{label}]"))
-        .unwrap_or_default();
-    Cell::from(format!("{glyph} {}{label}{more}", first.name)).style(style)
-}
-
-/// The tree's keel run in a few words: its playbook and step, then what
-/// needs looking at; empty for a tree with none.
-fn run_cell(app: &App, tree: &Tree) -> Cell<'static> {
-    let t = theme();
-    let Some(run) = app.run_of(tree) else {
-        return Cell::from("");
-    };
-    let mut spans = vec![Span::raw(format!("{} {}", run.playbook, run.step()))];
-    if run.state != "active" {
-        spans.push(Span::styled(format!(" {}", run.state), fg(t.muted)));
-    }
-    if run.attention > 0 {
-        spans.push(Span::styled(
-            format!(" !{}", run.attention),
-            fg(t.warning).add_modifier(Modifier::BOLD),
-        ));
-    }
-    if run.stale {
-        spans.push(Span::styled(" stale", fg(t.danger)));
-    }
-    Cell::from(Line::from(spans))
-}
-
 /// How a PR's stage reads: what needs you is loud, a failure the loudest,
 /// and a merge in the colour GitHub gives it.
 fn stage_style(stage: Stage) -> Style {
@@ -1010,50 +742,20 @@ fn stage_style(stage: Stage) -> Style {
     }
 }
 
-/// The tree's PR as its ship plugin labels it, empty for none.
-fn pr_cell(tree: &Tree) -> Cell<'static> {
-    match &tree.ship {
-        Some(ship) => Cell::from(ship.label.clone()).style(stage_style(ship.stage)),
-        None => Cell::from(""),
-    }
+/// Why each tree waits, or that it is done, by path: the panels' rows say it.
+fn why_each(app: &App) -> HashMap<PathBuf, Kind> {
+    crate::marks::kinds(app)
 }
 
-/// Every port the tree serves, lowest first, so a frontend and a backend
-/// both show; `-` for none. A port shared with the phone carries a `p`
-/// after it, and one on the internet a `P`: the key that put it there, so
-/// what anyone with the link can open is on the row, not only in the popup
-/// that shared it.
-fn ports_cell(app: &App, tree: &Tree) -> Cell<'static> {
-    Cell::from(Line::from(port_spans(app, tree)))
-}
-
-/// The PORTS cell's spans: each port, and the key that shared it where one
-/// did.
-fn port_spans(app: &App, tree: &Tree) -> Vec<Span<'static>> {
-    let t = theme();
-    let ports = tree.ports();
-    if ports.is_empty() {
-        return vec![Span::styled("-", fg(t.muted))];
-    }
-    let mut spans: Vec<Span> = Vec::new();
-    for port in ports {
-        if !spans.is_empty() {
-            spans.push(Span::raw(" "));
-        }
-        spans.push(Span::styled(format!(":{port}"), fg(t.info)));
-        match app.reach_of(port) {
-            Some(true) => {
-                spans.push(Span::styled("P", fg(t.accent).add_modifier(Modifier::BOLD)));
-            }
-            Some(false) => spans.push(Span::styled("p", fg(t.accent))),
-            None => {}
-        }
-    }
-    spans
-}
-
-/// A tree's cells, in the full table's column order.
-fn row(app: &App, tree: &Tree) -> Vec<Cell<'static>> {
+/// A tree's cells in [2] Trees: its mark, its number, and its AGENT cell
+/// `room` wide saying why it waits, or what its agent is doing, where that
+/// has the pool's status, then its branch.
+fn panel_row(
+    app: &App,
+    tree: &Tree,
+    why: &HashMap<PathBuf, Kind>,
+    room: usize,
+) -> Vec<Cell<'static>> {
     let t = theme();
     let mark = if app.marked.contains(&tree.path) {
         Span::styled("*", fg(t.accent).add_modifier(Modifier::BOLD))
@@ -1062,51 +764,6 @@ fn row(app: &App, tree: &Tree) -> Vec<Cell<'static>> {
     } else {
         Span::raw(" ")
     };
-    let branch = match &tree.branch {
-        Some(b) => Cell::from(b.clone()),
-        None => Cell::from("(detached)").style(fg(t.muted)),
-    };
-    let name = Line::from(vec![Span::raw(tree.name.clone()), window_marks(app, tree)]);
-    let mut cells = vec![
-        Cell::from(mark),
-        Cell::from(name),
-        status_cell(app, tree),
-        Cell::from(
-            tree.sidecar
-                .as_ref()
-                .and_then(|s| s.ticket.clone())
-                .unwrap_or_default(),
-        )
-        .style(fg(t.accent)),
-        branch,
-        agent_cell(app, tree),
-    ];
-    if !app.runs.is_empty() {
-        cells.push(run_cell(app, tree));
-    }
-    cells.extend([ports_cell(app, tree), git_cell(tree, 0)]);
-    if app.is_shipping() {
-        cells.push(pr_cell(tree));
-    }
-    cells
-}
-
-/// Why each tree waits, or that it is done, by path: the panels' rows say it.
-fn why_each(app: &App) -> HashMap<PathBuf, Kind> {
-    crate::marks::kinds(app)
-}
-
-/// A tree's cells in [2] Trees of the panels layout: the full table's, its
-/// AGENT cell `room` wide saying why it waits, or what its agent is doing,
-/// where that has the pool's status, then its branch.
-fn panel_row(
-    app: &App,
-    tree: &Tree,
-    why: &HashMap<PathBuf, Kind>,
-    room: usize,
-) -> Vec<Cell<'static>> {
-    const AGENT: usize = 5;
-    let mut cells = row(app, tree);
     let (said, style) = state_said(app, tree, why).unwrap_or_else(|| status_said(app, tree));
     let mut spans = vec![Span::styled(said, style)];
     if let Some(branch) = &tree.branch {
@@ -1116,8 +773,11 @@ fn panel_row(
             fit(short_branch(app, branch), left)
         )));
     }
-    cells[AGENT] = Cell::from(Line::from(spans));
-    cells
+    vec![
+        Cell::from(mark),
+        Cell::from(tree.name.clone()),
+        Cell::from(Line::from(spans)),
+    ]
 }
 
 /// Why a held tree waits, else what its agent is doing, or where its PR
@@ -1200,43 +860,13 @@ fn status_words(status: Option<Status>) -> &'static str {
     }
 }
 
-/// The columns the table draws, each its title, width and place in a
-/// row's cells: all of them, or in [2] Trees of the panels layout, its
-/// number and AGENT, [4] Info showing the rest.
-fn columns(app: &App, compact: bool) -> Vec<(&'static str, Constraint, usize)> {
-    let mut all = vec![
-        ("", Constraint::Length(1)),
-        ("#", Constraint::Length(4)),
-        ("STATUS", Constraint::Length(13)),
-        ("TICKET", Constraint::Length(9)),
-        ("BRANCH", Constraint::Fill(3)),
-        ("AGENT", Constraint::Fill(2)),
-    ];
-    if !app.runs.is_empty() {
-        all.push(("RUN", Constraint::Length(18)));
-    }
-    all.extend([
-        ("PORTS", Constraint::Length(17)),
-        ("GIT", Constraint::Length(14)),
-    ]);
-    if app.is_shipping() {
-        all.push(("PR", Constraint::Length(14)));
-    }
-    let numbered = all
-        .into_iter()
-        .enumerate()
-        .map(|(at, (title, width))| (title, width, at));
-    if !compact {
-        return numbered.collect();
-    }
-    numbered
-        .filter_map(|(title, column, at)| match title {
-            "" | "#" => Some((title, column, at)),
-            "AGENT" => Some((title, Constraint::Fill(1), at)),
-            _ => None,
-        })
-        .collect()
-}
+/// The columns [2] Trees draws, each its title and width: the mark, the
+/// tree's number and AGENT, [4] Info showing the rest.
+const COLUMNS: [(&str, Constraint); 3] = [
+    ("", Constraint::Length(1)),
+    ("#", Constraint::Length(4)),
+    ("AGENT", Constraint::Fill(1)),
+];
 
 /// [4] Info: the tree under the cursor, or the main checkout on its heading,
 /// a field each for where it is, its branch, PR, ports, git state, agent and
@@ -1890,33 +1520,16 @@ fn fit_each(texts: &[String], room: usize) -> Vec<String> {
 
 /// The AGENT column's width in [2] Trees on `area`: what its fixed columns
 /// and the space between leave.
-fn agent_room(app: &App, area: Rect) -> usize {
-    let columns = columns(app, true);
-    let fixed: u16 = columns
+fn agent_room(area: Rect) -> usize {
+    let fixed: u16 = COLUMNS
         .iter()
-        .map(|(_, width, _)| match width {
+        .map(|(_, width)| match width {
             Constraint::Length(width) => *width,
             _ => 0,
         })
         .sum();
-    let spaces = u16::try_from(columns.len().saturating_sub(1)).unwrap_or(0);
+    let spaces = u16::try_from(COLUMNS.len().saturating_sub(1)).unwrap_or(0);
     usize::from(area.width.saturating_sub(fixed + spaces))
-}
-
-/// Only the cells of the columns drawn, a heading's missing ones blank.
-fn pick_cells(
-    columns: &[(&'static str, Constraint, usize)],
-    mut cells: Vec<Cell<'static>>,
-) -> Vec<Cell<'static>> {
-    columns
-        .iter()
-        // An empty cell spans one column; a default one spans none, and the
-        // cells after it would land a column early.
-        .map(|(.., at)| match cells.get_mut(*at) {
-            Some(cell) => std::mem::replace(cell, Cell::from("")),
-            None => Cell::from(""),
-        })
-        .collect()
 }
 
 /// [2] Trees' title after its name: the project whose trees it lists and
@@ -1946,8 +1559,7 @@ const TREES_TITLE: u16 = 1 + 11;
 
 /// Where the project's name is in [2] Trees' title on `screen`, for a click.
 fn project_area(app: &App, screen: Rect) -> Option<Rect> {
-    let windows = windows(app, screen_rows(app, screen).main);
-    windows.panels?;
+    let windows = windows(app, screen);
     let width = Line::raw(project_label(app, windows.top)).width();
     Some(Rect {
         x: windows.top.x + TREES_TITLE,
@@ -1957,64 +1569,43 @@ fn project_area(app: &App, screen: Rect) -> Option<Rect> {
     })
 }
 
-fn draw_table(frame: &mut Frame, app: &App, area: Rect, fold: bool, compact: bool) {
+/// [2] Trees: the trees of the board, its groups' headings and its
+/// planning chats, the cursor's row picked out.
+fn draw_table(frame: &mut Frame, app: &App, area: Rect) {
     let t = theme();
-    let columns = columns(app, compact);
-    let why = if compact {
-        why_each(app)
-    } else {
-        HashMap::new()
-    };
-    let room = agent_room(app, area);
-    let header = Row::new(columns.iter().map(|(title, ..)| *title)).style(t.header);
-    let pick = |cells| pick_cells(&columns, cells);
+    let why = why_each(app);
+    let room = agent_room(area);
+    let header = Row::new(COLUMNS.iter().map(|(title, _)| *title)).style(t.header);
     // A blank line sets each heading apart from the trees above it. The
     // cursor never lands on one, so each pushes the rows below it one
     // further down the table.
     let mut rows: Vec<Row> = Vec::new();
     let mut selected = 0;
-    let kept = fold.then(|| zoomed_rows(app));
     for (at, list_row) in app.rows().into_iter().enumerate() {
-        if kept.as_ref().is_some_and(|kept| !kept.contains(&at)) {
-            continue;
-        }
-        if matches!(list_row, ListRow::Heading { .. }) && at > 0 && kept.is_none() {
+        if matches!(list_row, ListRow::Heading { .. }) && at > 0 {
             rows.push(Row::new(Vec::<Cell>::new()));
         }
         if at == app.selected {
             selected = rows.len();
         }
         rows.push(match list_row {
-            ListRow::Tree(tree) => Row::new(pick(if compact {
-                panel_row(app, tree, &why, room)
-            } else {
-                row(app, tree)
-            }))
-            .style(if app.is_cached {
-                Style::new().add_modifier(Modifier::ITALIC)
-            } else {
-                Style::new()
-            }),
+            ListRow::Tree(tree) => {
+                Row::new(panel_row(app, tree, &why, room)).style(if app.is_cached {
+                    Style::new().add_modifier(Modifier::ITALIC)
+                } else {
+                    Style::new()
+                })
+            }
             ListRow::Heading {
                 group,
                 count,
-                waiting,
                 is_folded,
-            } => {
-                let mut cells = heading_row(&group, count, waiting, is_folded);
-                // The panels name the group in their AGENT column.
-                if compact {
-                    const BRANCH: usize = 4;
-                    const AGENT: usize = 5;
-                    cells[AGENT] = shelf_words(&group, count, room)
-                        .unwrap_or_else(|| std::mem::replace(&mut cells[BRANCH], Cell::from("")));
-                }
-                Row::new(pick(cells))
-            }
-            ListRow::Chat(chat) => Row::new(pick(chat_row(app, chat, compact, room))),
+                ..
+            } => Row::new(heading_row(&group, count, is_folded, room)),
+            ListRow::Chat(chat) => Row::new(chat_row(app, chat, room)),
         });
     }
-    let widths: Vec<Constraint> = columns.iter().map(|(_, width, _)| *width).collect();
+    let widths: Vec<Constraint> = COLUMNS.iter().map(|(_, width)| *width).collect();
     let table = Table::new(rows, widths)
         .header(header)
         .row_highlight_style(t.cursor);
@@ -2022,93 +1613,35 @@ fn draw_table(frame: &mut Frame, app: &App, area: Rect, fold: bool, compact: boo
     frame.render_stateful_widget(table, area, &mut state);
 }
 
-/// In a double, the marks of the windows showing `tree`, left then right,
-/// for its row; a tree in both carries both.
-fn window_marks(app: &App, tree: &Tree) -> Span<'static> {
-    // Zoomed to the table no window shows, so no tree is marked.
-    let marks: String = app
-        .other_window()
-        .filter(|_| !is_classic(app))
-        .map(|(other, _)| {
-            let here = app.window_tree().is_some_and(|t| t.path == tree.path);
-            let there = other.path == tree.path;
-            let on = |side: usize| if side == app.side { here } else { there };
-            (0..2)
-                .filter(|&side| on(side))
-                .map(|side| SIDES[side])
-                .collect()
-        })
-        .unwrap_or_default();
-    Span::styled(marks, fg(theme().title))
-}
-
-/// A planning chat's cells, in the full table's column order: what it is
-/// doing under STATUS and its name under BRANCH, as a tree's agent and
-/// branch are; in [2] Trees, both in its AGENT cell `room` wide.
-fn chat_row(
-    app: &App,
-    chat: &crate::scratch::Scratch,
-    compact: bool,
-    room: usize,
-) -> Vec<Cell<'static>> {
+/// A planning chat's cells: what it is doing and its name in its AGENT
+/// cell `room` wide, as a tree's agent and branch are.
+fn chat_row(app: &App, chat: &crate::scratch::Scratch, room: usize) -> Vec<Cell<'static>> {
     let status = app.plan_state(chat);
     let (mark, style) = agent_style(Some(status));
     let said = Span::styled(format!("{mark} {}", status_words(Some(status))), style);
-    let name = if compact {
-        let left = room.saturating_sub(said.width() + 2);
-        Cell::from(Line::from(vec![
-            said,
-            Span::raw(format!("  {}", fit(&chat.name, left))),
-        ]))
-    } else {
-        Cell::from(Line::from(said))
-    };
-    // The panels' AGENT column holds both; the table's STATUS and BRANCH.
-    let mut cells = vec![Cell::from(""); 6];
-    if compact {
-        cells[5] = name;
-    } else {
-        cells[2] = name;
-        cells[4] = Cell::from(chat.name.clone());
-    }
-    cells
+    let left = room.saturating_sub(said.width() + 2);
+    let name = Line::from(vec![
+        said,
+        Span::raw(format!("  {}", fit(&chat.name, left))),
+    ]);
+    vec![Cell::from(""), Cell::from(""), Cell::from(name)]
 }
 
-/// A heading's words, shortened whole to `room` columns in [2] Trees.
-fn shelf_words(group: &Group, count: usize, room: usize) -> Option<Cell<'static>> {
-    let words = match group {
-        Group::Parked => format!("Parked {count}"),
-        Group::Planning => format!("Planning {count}"),
-        Group::Base(_) => return None,
-    };
-    Some(Cell::from(fit(&words, room)).style(fg(theme().muted)))
-}
-
-/// A group's heading: folded or open, which group, and how many trees it
-/// holds. A folded heading says how many of its trees wait on you instead
-/// of naming an agent.
-fn heading_row(group: &Group, count: usize, waiting: usize, is_folded: bool) -> Vec<Cell<'static>> {
+/// A group's heading: folded or open, then which group and how many it
+/// holds, shortened whole to `room` columns in its AGENT cell.
+fn heading_row(group: &Group, count: usize, is_folded: bool, room: usize) -> Vec<Cell<'static>> {
     let t = theme();
     let glyph = if is_folded { "▸" } else { "▾" };
-    let (label, name) = match group {
+    let words = match group {
         // A board's own trees are under its title, not a heading.
-        Group::Base(base) => ("base", format!("{base}  {count}")),
-        Group::Planning => ("planning", format!("{count} chats")),
-        Group::Parked => ("parked", format!("{count} set aside")),
-    };
-    let waits = if is_folded && waiting > 0 {
-        Cell::from(format!("● {waiting} waiting on you"))
-            .style(fg(t.warning).add_modifier(Modifier::BOLD))
-    } else {
-        Cell::from("")
+        Group::Base(base) => format!("{base}  {count}"),
+        Group::Parked => format!("Parked {count}"),
+        Group::Planning => format!("Planning {count}"),
     };
     vec![
         Cell::from(glyph).style(fg(t.accent)),
         Cell::from(""),
-        Cell::from(label).style(fg(t.muted)),
-        Cell::from(""),
-        Cell::from(name).style(fg(t.muted)),
-        waits,
+        Cell::from(fit(&words, room)).style(fg(t.muted)),
     ]
 }
 
@@ -2326,12 +1859,12 @@ fn fitting_keys(keys: &[(impl fmt::Display, &str)], width: u16) -> Vec<Span<'sta
     spans
 }
 
-/// Which part has the keys, as nvim's status line names its mode: the
-/// table; a window in Normal; or a chat, a shell or the compose box typed
+/// Which part has the keys, as nvim's status line names its mode: a
+/// panel; a window in Normal; or a chat, a shell or the compose box typed
 /// into, in Insert.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Mode {
-    Table,
+    Panel,
     Normal,
     Insert,
 }
@@ -2340,16 +1873,16 @@ impl Mode {
     fn of(app: &App) -> Self {
         if app.is_inserting() || app.prompt.is_some() {
             Self::Insert
-        } else if app.is_window_focused || app.has_usage_keys() {
+        } else if app.is_window_focused {
             Self::Normal
         } else {
-            Self::Table
+            Self::Panel
         }
     }
 
     fn label(self) -> &'static str {
         match self {
-            Self::Table => " TABLE ",
+            Self::Panel => " PANEL ",
             Self::Normal => " NORMAL ",
             Self::Insert => " INSERT ",
         }
@@ -2359,7 +1892,7 @@ impl Mode {
     fn color(self) -> Color {
         let t = theme();
         match self {
-            Self::Table => t.badge.bg.unwrap_or(t.muted),
+            Self::Panel => t.badge.bg.unwrap_or(t.muted),
             Self::Normal => t.success,
             Self::Insert => t.info,
         }
@@ -2368,14 +1901,11 @@ impl Mode {
 
 /// What the left of the bottom bar says: the mode, then the filter being
 /// typed, the error or message there is, or the filter narrowing the list;
-/// else, in the panels layout, the keys that list the rest.
-fn footer_left(app: &App, is_panels: bool, room: usize) -> Line<'static> {
+/// else the keys that list the rest.
+fn footer_left(app: &App, room: usize) -> Line<'static> {
     let t = theme();
     let mode = Mode::of(app);
-    let mut spans = vec![Span::styled(
-        badge(app, is_panels),
-        t.badge.bg(mode.color()),
-    )];
+    let mut spans = vec![Span::styled(badge(app), t.badge.bg(mode.color()))];
     if app.is_filtering {
         spans.push(Span::raw(format!(
             " Filter: {}_   Enter keeps it, Esc clears it",
@@ -2395,7 +1925,7 @@ fn footer_left(app: &App, is_panels: bool, room: usize) -> Line<'static> {
             format!(" filter: {}", app.filter),
             fg(t.accent),
         ));
-    } else if is_panels && !app.is_typing() {
+    } else if !app.is_typing() {
         // A dialog's keys are its own: what has them under it would only
         // type into it.
         push_keys(&mut spans, &panel_keys(app), room);
@@ -2424,14 +1954,12 @@ fn push_keys(spans: &mut Vec<Span<'static>>, keys: &[(impl fmt::Display, &str)],
     }
 }
 
-/// The bar's badge: the mode, and in the panels layout the panel that has
-/// the keys where the table's would say TABLE.
-fn badge(app: &App, is_panels: bool) -> String {
+/// The bar's badge: the mode, the panel that has the keys named by its
+/// number, or how many trees are marked.
+fn badge(app: &App) -> String {
     match Mode::of(app) {
-        Mode::Table if is_panels && !app.marked.is_empty() => {
-            format!(" {} MARKED ", app.marked.len())
-        }
-        Mode::Table if is_panels => format!(" PANEL {} ", app.panel.number()),
+        Mode::Panel if !app.marked.is_empty() => format!(" {} MARKED ", app.marked.len()),
+        Mode::Panel => format!(" PANEL {} ", app.panel.number()),
         mode => mode.label().to_string(),
     }
 }
@@ -2451,7 +1979,7 @@ fn answer_keys(app: &App) -> Vec<(String, &'static str)> {
     .collect()
 }
 
-/// The keys on the bar in the panels layout: in Insert the way out, and a
+/// The keys on the bar: in Insert the way out, and a
 /// question's answers while it waits; else the menu, which lists what can
 /// be done here, and `?`, which lists every key.
 fn panel_keys(app: &App) -> Vec<(String, &'static str)> {
@@ -2479,11 +2007,9 @@ fn panel_keys(app: &App) -> Vec<(String, &'static str)> {
 
 /// The bottom bar: the mode and a message on the left, the summary on the
 /// right.
-fn draw_footer(frame: &mut Frame, app: &App, area: Rect, is_panels: bool) {
-    let mode = badge(app, is_panels).len();
-    draw_bar(frame, app, area, mode, |room| {
-        footer_left(app, is_panels, room)
-    });
+fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
+    let mode = badge(app).len();
+    draw_bar(frame, app, area, mode, |room| footer_left(app, room));
 }
 
 /// The bottom bar with `left` on the left, given the columns it has, its
@@ -2541,56 +2067,39 @@ fn state_style(state: State) -> (&'static str, Style) {
     }
 }
 
-/// The smallest the table's window gets, its border included: its header
-/// and a few trees.
-const TABLE_MIN: u16 = 7;
-
-/// The share of the screen above the bar, in percent, the table's window
-/// takes at most, so the window under it keeps room for a chat.
-const TABLE_SHARE: u16 = 45;
-
-/// The share the table's window takes at most while the window under it
-/// has the keys, so a chat being worked in gets four fifths of the screen.
-const TABLE_SHARE_IN_WINDOW: u16 = 20;
-
-/// The smallest window under the table worth drawing, its border and tab
-/// bar included; below it the table takes the whole screen.
-const WINDOW_MIN: u16 = 5;
-
-/// Columns the column beside the table takes, its border included.
-const USAGE_WIDTH: u16 = 38;
-
-/// The narrowest screen the column sits beside the table on: the table's
-/// fixed columns take about a hundred, so this leaves BRANCH and AGENT room
-/// to read. Below it the bar keeps its one line of context and spend.
-const USAGE_FROM: u16 = 180;
-
-/// Where the Trees screen's windows go in `main`, the screen above the bar.
+/// Where the Trees screen's panels go on the screen above the bar.
 struct Windows {
-    /// The table.
+    /// [2] Trees.
     top: Rect,
-    /// Beside the table, as tall as it, how full the window agent's
-    /// context is, how much of the plan is used and what its session has
-    /// spent.
-    usage: Option<Rect>,
-    /// The window under them, showing the tree under the cursor.
-    window: Option<Rect>,
-    /// In the panels layout, the panels beside [2] Trees, which is `top`;
-    /// `window` is then [1] on the right.
-    panels: Option<PanelAreas>,
-}
-
-/// The panels layout's other panels down the left, under [2] Trees.
-#[derive(Debug, Clone, Copy)]
-struct PanelAreas {
+    /// [3] Linear and [4] Info, each FOLDED to its title where a short
+    /// screen has no room for it.
     linear: Rect,
     info: Rect,
+    /// [1], the window showing the tree under the cursor; None on a screen
+    /// too small for it, where its chat floats over the board instead.
+    window: Option<Rect>,
 }
 
-/// The smallest screen above the bar the panels layout is drawn on; below
-/// it the table layout is, until the panels have a small-terminal form.
+/// The smallest screen the panels stand beside the window on, [3] and [4]
+/// open; narrower, they stack over it, and shorter, [3] and [4] fold.
 const PANELS_MIN_WIDTH: u16 = 120;
 const PANELS_MIN_HEIGHT: u16 = 31;
+
+/// The smallest screen with room for the window; below it a chat floats
+/// over the board.
+const WINDOW_MIN_WIDTH: u16 = 80;
+const WINDOW_MIN_HEIGHT: u16 = 20;
+
+/// The rows a folded panel takes: its title, with what it shows in short.
+const FOLDED: u16 = 1;
+
+/// The fewest rows [2] Trees keeps over the window where the panels stack,
+/// its border and header and four trees.
+const TREES_MIN: u16 = 7;
+
+/// The fewest rows the window keeps under [3] and [4] open where the panels
+/// stack; with less, they fold.
+const STACKED_WINDOW_MIN: u16 = 12;
 
 /// The share of the width the panels down the left take, between their
 /// fewest and most columns, the window on the right taking the rest.
@@ -2611,184 +2120,142 @@ fn panel_columns(main: Rect) -> [Rect; 2] {
     Layout::horizontal([Constraint::Length(columns), Constraint::Fill(1)]).areas(main)
 }
 
-/// The panels layout on `main`, when the config asks for it and the screen
-/// has room: [2] to [4] down the left, [2] Trees the tallest, and the
-/// window, [1], on the right.
-fn panels(app: &App, main: Rect) -> Option<Windows> {
-    // They fit where the top row is, above `main`.
-    if app.look != Look::Panels || main.y == 0 {
-        return None;
-    }
-    let [left, window] = panel_columns(main);
-    // [4] Info is as tall as its fields and [3] Linear takes the
-    // difference, at least room for an issue and a line on why it is old,
-    // so [2] Trees' rows stay put as its cursor moves.
-    let linear = LINEAR_ROWS + 1 + 2;
-    let trees = (main.height.saturating_sub(LINEAR_ROWS + 2) * 2 / 3)
-        .min(main.height.saturating_sub(linear + INFO_ROWS + 2));
-    let [trees, linear, info] = Layout::vertical([
-        Constraint::Length(trees),
-        Constraint::Fill(1),
-        Constraint::Length(INFO_ROWS + 2),
-    ])
-    .areas(left);
-    Some(Windows {
-        top: trees,
-        usage: None,
-        window: Some(window),
-        panels: Some(PanelAreas { linear, info }),
-    })
-}
-
-/// The table's window, the column beside it and the window under both,
-/// on `main`, or the panels layout's panels and window.
-fn windows(app: &App, main: Rect) -> Windows {
-    if let Some(panels) = panels(app, main) {
-        return panels;
-    }
-    let laid = lay_out(app, main);
-    // From USAGE_FROM the column sits beside the table, its height, but
-    // not beside the table folded to the windows' rows.
-    let is_folded = app.zoom == Some(Zoom::Windows) && folds(app, main);
-    if laid.top.width >= USAGE_FROM && !is_folded {
-        let [top, usage] =
-            Layout::horizontal([Constraint::Fill(1), Constraint::Length(USAGE_WIDTH)])
-                .areas(laid.top);
-        return Windows {
-            top,
-            usage: Some(usage),
-            ..laid
-        };
-    }
-    laid
-}
-
-/// The table's window and the window under it, before the column: the
-/// table as tall as its rows, between TABLE_MIN and TABLE_SHARE of `main`,
-/// or TABLE_SHARE_IN_WINDOW while the window has the keys; the window
-/// under it takes the rest, the whole width.
-fn lay_out(app: &App, main: Rect) -> Windows {
-    match app.zoom {
-        // The table over the whole screen, as treetop was before windows.
-        Some(Zoom::Table) => {
-            return Windows {
-                top: main,
-                usage: None,
-                window: None,
-                panels: None,
-            };
+/// The rows [3] and [4] take, borders included: open where `is_open`,
+/// else folded to their titles but for the one with the keys, which opens
+/// in place, taking its rows from [2].
+fn panel_rows(app: &App, is_open: bool) -> (u16, u16) {
+    let rows = |panel, open| {
+        if is_open || app.panel == panel {
+            open
+        } else {
+            FOLDED
         }
-        // The windows, under the rows of their trees and the header.
-        Some(Zoom::Windows) if folds(app, main) => {
-            let height = u16::try_from(zoomed_rows(app).len())
-                .unwrap_or(u16::MAX)
-                .saturating_add(3);
-            let [top, window] =
-                Layout::vertical([Constraint::Length(height), Constraint::Fill(1)]).areas(main);
+    };
+    (
+        rows(Panel::Linear, LINEAR_ROWS + 2),
+        rows(Panel::Info, INFO_ROWS + 2),
+    )
+}
+
+/// The panels on `screen`. From PANELS_MIN_WIDTH by PANELS_MIN_HEIGHT up,
+/// [2] to [4] go down the left, [2] the tallest, and the window, [1], on
+/// the right. Wide but short, the same with [3] and [4] folded. Narrower,
+/// they stack the whole width, [2] on top, then [3], [4] and the window,
+/// which takes half the rows, or what [2] and [3] and [4] open leave it;
+/// where that is too few, [3] and [4] fold. Below WINDOW_MIN_WIDTH by
+/// WINDOW_MIN_HEIGHT there is no window.
+fn windows(app: &App, screen: Rect) -> Windows {
+    let main = screen_rows(app, screen).main;
+    let is_short = screen.height < PANELS_MIN_HEIGHT;
+    let has_window = screen.width >= WINDOW_MIN_WIDTH && screen.height >= WINDOW_MIN_HEIGHT;
+    if has_window && screen.width >= PANELS_MIN_WIDTH {
+        let [left, window] = panel_columns(main);
+        if is_short {
+            let (linear, info) = panel_rows(app, false);
+            let [top, linear, info] = Layout::vertical([
+                Constraint::Fill(1),
+                Constraint::Length(linear),
+                Constraint::Length(info),
+            ])
+            .areas(left);
             return Windows {
                 top,
-                usage: None,
+                linear,
+                info,
                 window: Some(window),
-                panels: None,
             };
         }
-        _ => {}
-    }
-    let rows = app.rows();
-    // Each heading after the first has a blank line above it.
-    let blanks = rows
-        .iter()
-        .skip(1)
-        .filter(|row| matches!(row, ListRow::Heading { .. }))
-        .count();
-    let table = u16::try_from(rows.len() + blanks)
-        .unwrap_or(u16::MAX)
-        .saturating_add(3);
-    let share = if app.is_window_focused {
-        TABLE_SHARE_IN_WINDOW
-    } else {
-        TABLE_SHARE
-    };
-    let most = (main.height * share / 100).max(TABLE_MIN);
-    let height = table.clamp(TABLE_MIN, most);
-    if main.height < height + WINDOW_MIN {
+        // [4] Info is as tall as its fields and [3] Linear takes the
+        // difference, at least room for an issue and a line on why it is
+        // old, so [2] Trees' rows stay put as its cursor moves.
+        let linear = LINEAR_ROWS + 1 + 2;
+        let trees = (main.height.saturating_sub(LINEAR_ROWS + 2) * 2 / 3)
+            .min(main.height.saturating_sub(linear + INFO_ROWS + 2));
+        let [top, linear, info] = Layout::vertical([
+            Constraint::Length(trees),
+            Constraint::Fill(1),
+            Constraint::Length(INFO_ROWS + 2),
+        ])
+        .areas(left);
         return Windows {
-            top: main,
-            usage: None,
-            window: None,
-            panels: None,
+            top,
+            linear,
+            info,
+            window: Some(window),
         };
     }
-    let [top, window] =
-        Layout::vertical([Constraint::Length(height), Constraint::Fill(1)]).areas(main);
+    let half = if has_window { main.height / 2 } else { 0 };
+    let beside_open = main
+        .height
+        .saturating_sub(TREES_MIN + LINEAR_ROWS + 2 + INFO_ROWS + 2)
+        .min(half);
+    let is_open = !is_short && (!has_window || beside_open >= STACKED_WINDOW_MIN);
+    let window = if is_open && has_window {
+        beside_open
+    } else {
+        half
+    };
+    let (linear, info) = panel_rows(app, is_open);
+    let [top, linear, info, window_area] = Layout::vertical([
+        Constraint::Fill(1),
+        Constraint::Length(linear),
+        Constraint::Length(info),
+        Constraint::Length(window),
+    ])
+    .areas(main);
     Windows {
         top,
-        usage: None,
-        window: Some(window),
-        panels: None,
+        linear,
+        info,
+        window: has_window.then_some(window_area),
     }
 }
 
-/// The column's lines for the window's tree, `width` wide: its agent's
-/// context and spend, and the plan's usage, which shows even with no agent.
-/// What does not fit scrolls.
-fn column_lines(app: &App, width: u16) -> Vec<Line<'static>> {
-    let tree = app.window_tree();
-    let now = std::time::SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| since.as_secs());
-    let agent = tree.and_then(App::chat_agent);
-    agent_lines(agent, tree, app.usage.as_ref(), now, width)
-}
-
-/// The column's box, titled as the windows are, its border in Normal's
-/// colour while it has the keys.
-fn usage_block(has_keys: bool) -> Block<'static> {
-    let color = if has_keys {
-        Mode::Normal.color()
-    } else {
-        theme().border
-    };
-    Block::bordered()
-        .title(" Usage ")
-        .border_style(fg(color))
-        .title_style(Style::new().add_modifier(Modifier::BOLD))
-        .padding(Padding::horizontal(1))
-}
-
-/// The column beside the table, for the window's tree.
-fn draw_usage_column(frame: &mut Frame, app: &App, area: Rect) {
+/// A panel folded to its title on a short screen: its number and name and
+/// what it shows in short, so it still reads, then its border's line.
+fn draw_folded(frame: &mut Frame, app: &App, panel: Panel, area: Rect) {
     let t = theme();
-    let block = usage_block(app.has_usage_keys());
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    let lines = column_lines(app, inner.width);
-    let rows = usize::from(inner.height);
-    let offset = usize::from(app.usage_offset());
-    let mut shown: Vec<Line> = lines.iter().skip(offset).cloned().collect();
-    // More below than fits: the last row says how many, for the wheel.
-    if shown.len() > rows {
-        shown.truncate(rows.saturating_sub(1));
-        let more = lines.len() - offset - shown.len();
-        shown.push(Line::styled(format!("↓ {more} more"), fg(t.muted)).right_aligned());
+    let mut title = format!("[{}] {}", panel.number(), panel.title());
+    let tree = app.window_tree();
+    match panel {
+        Panel::Linear => {
+            if let Some(key) = app.shown_issue() {
+                title.push_str(&format!(" · {}", key.id));
+                if let Some(issue) = app.tree_issues.issue(&key) {
+                    title.push_str(&format!(" · {}", issue.title));
+                }
+            }
+        }
+        Panel::Info => {
+            if let Some(tree) = tree {
+                let name = if tree.is_main {
+                    "main checkout".to_string()
+                } else {
+                    format!("tree {}", tree.name)
+                };
+                title.push_str(&format!(" · {name}"));
+                let (said, _) =
+                    state_said(app, tree, &why_each(app)).unwrap_or_else(|| status_said(app, tree));
+                // Its words without the mark [2] leads them with.
+                let said = said.trim_start_matches(|c: char| !c.is_alphanumeric());
+                title.push_str(&format!(" · {said}"));
+                if let Some(work) = tree.work.filter(|w| w.unpushed > 0) {
+                    title.push_str(&format!(" · {} unpushed", work.unpushed));
+                }
+            }
+        }
+        Panel::Trees => {}
     }
-    frame.render_widget(Paragraph::new(shown), inner);
-}
-
-/// How many of the column's lines go past its foot on `screen`, unscrolled:
-/// how far the wheel can scroll it. None without the column.
-pub fn usage_overflow(app: &App, screen: Rect) -> u16 {
-    if app.is_issues {
-        return 0;
-    }
-    let Some(area) = windows(app, screen_rows(app, screen).main).usage else {
-        return 0;
-    };
-    let inner = usage_block(false).inner(area);
-    let lines = column_lines(app, inner.width);
-    u16::try_from(lines.len())
-        .unwrap_or(u16::MAX)
-        .saturating_sub(inner.height)
+    let width = usize::from(area.width);
+    let title = fit(&title, width.saturating_sub(4));
+    let used = Line::raw(format!("▸ {title} ")).width();
+    let line = Line::from(vec![
+        Span::styled("▸ ", fg(t.accent)),
+        Span::styled(title, Style::new().add_modifier(Modifier::BOLD)),
+        Span::raw(" "),
+        Span::styled("─".repeat(width.saturating_sub(used)), fg(t.border)),
+    ]);
+    frame.render_widget(Paragraph::new(line), area);
 }
 
 /// An issue's mark and colour by where it stands.
@@ -2877,7 +2344,7 @@ fn draw_issues(frame: &mut Frame, app: &App, main: Rect, footer: Rect, screen: &
     let (badge, color) = if is_writing {
         (Mode::Insert.label().to_string(), Mode::Insert.color())
     } else {
-        (format!(" PANEL {panel} "), Mode::Table.color())
+        (format!(" PANEL {panel} "), Mode::Panel.color())
     };
     let mode = badge.len();
     draw_bar(frame, app, footer, mode, |room| {
@@ -3092,56 +2559,23 @@ fn draw_project(
 }
 
 /// The Issues screen is drawn on the panels on a screen of `size`, so its
-/// digits move between [2], [1] and [3].
-pub fn issues_on_panels(app: &App, size: Rect) -> bool {
-    screen_rows(app, size).top.is_some()
+/// digits move between [2], [1] and [3]; smaller, it has a form of its own.
+pub fn issues_on_panels(size: Rect) -> bool {
+    size.width >= PANELS_MIN_WIDTH && size.height >= PANELS_MIN_HEIGHT
 }
 
-/// The panels layout is on `screen`: the config asks for it and it fits,
-/// for its keys and rows.
-pub fn has_panels(app: &App, screen: Rect) -> bool {
-    !app.is_issues && windows(app, screen_rows(app, screen).main).panels.is_some()
-}
-
-/// The Usage column is on `screen` beside the table, for its keys.
-pub fn has_usage_column(app: &App, screen: Rect) -> bool {
-    !app.is_issues && windows(app, screen_rows(app, screen).main).usage.is_some()
-}
-
-/// Something floats over the Trees screen and takes a click: a dialog,
-/// a menu, the palette or the help.
-pub fn is_floating(app: &App) -> bool {
-    app.prompt.is_some()
-        || app.picker.is_some()
-        || app.statuses.is_some()
-        || app.port_menu.is_some()
-        || app.palette.is_some()
-        || app.phone.is_some()
-        || app.scratch_menu.is_some()
-        || app.is_help
-}
-
-/// The column is under `mouse`, for its wheel and a click.
-pub fn is_on_usage(app: &App, screen: Rect, mouse: ratatui::crossterm::event::MouseEvent) -> bool {
-    !app.is_issues
-        && windows(app, screen_rows(app, screen).main)
-            .usage
-            .is_some_and(|u| u.contains(Position::new(mouse.column, mouse.row)))
-}
-
-/// The Trees screen's rows on `screen`: the screen above the bar, then the
-/// bar.
+/// The screen's rows on `screen`: the screens' tabs, the screen above the
+/// bar, then the bar.
 struct ScreenRows {
-    /// The screens' tabs, in the panels layout.
+    /// The screens' tabs: always over the Trees screen, and over the Issues
+    /// screen where it is drawn on the panels.
     top: Option<Rect>,
     main: Rect,
     footer: Rect,
 }
 
 fn screen_rows(app: &App, screen: Rect) -> ScreenRows {
-    let has_top = app.look == Look::Panels
-        && screen.width >= PANELS_MIN_WIDTH
-        && screen.height >= PANELS_MIN_HEIGHT;
+    let has_top = !app.is_issues || issues_on_panels(screen);
     let [top, main, footer] = Layout::vertical([
         Constraint::Length(u16::from(has_top)),
         Constraint::Fill(1),
@@ -3155,7 +2589,7 @@ fn screen_rows(app: &App, screen: Rect) -> ScreenRows {
     }
 }
 
-/// The top row of the panels layout: the screens, the one shown marked.
+/// The top row: the screens, the one shown marked.
 fn draw_top(frame: &mut Frame, app: &App, area: Rect) {
     let t = theme();
     let shown = if app.is_issues { "Issues" } else { "Trees" };
@@ -3217,52 +2651,6 @@ fn asks_for(kind: Kind) -> &'static str {
     }
 }
 
-/// Zoomed to the table: the screen treetop had before its windows.
-fn is_classic(app: &App) -> bool {
-    app.zoom == Some(Zoom::Table)
-}
-
-/// Rows the detail pane takes under the table zoomed, borders included.
-const DETAIL_HEIGHT: u16 = 12;
-
-/// The tree under the cursor in full, or the main checkout on its heading,
-/// in the pane under the table zoomed, as the info tab has it.
-fn draw_detail(frame: &mut Frame, app: &App, area: Rect) {
-    let block = Block::bordered().border_style(fg(theme().border));
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    let lines = match app.window_tree() {
-        Some(tree) => detail_text(app, tree, inner),
-        None if app.is_loaded => vec![Line::raw("no trees match")],
-        None => Vec::new(),
-    };
-    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
-}
-
-/// Zoomed to the windows with room for them, the table folds to their
-/// trees' rows; too short for that, it stays whole.
-fn folds(app: &App, main: Rect) -> bool {
-    let height = u16::try_from(zoomed_rows(app).len())
-        .unwrap_or(u16::MAX)
-        .saturating_add(3);
-    app.zoom == Some(Zoom::Windows) && main.height >= height + WINDOW_MIN
-}
-
-/// The rows of the list the table keeps, zoomed to the windows: the row
-/// under the cursor, and the second window's tree in a double.
-fn zoomed_rows(app: &App) -> Vec<usize> {
-    let other = app.other_window().map(|(tree, _)| tree.path.clone());
-    app.rows()
-        .iter()
-        .enumerate()
-        .filter(|(at, row)| {
-            *at == app.selected
-                || matches!(row, ListRow::Tree(t) if Some(&t.path) == other.as_ref())
-        })
-        .map(|(at, _)| at)
-        .collect()
-}
-
 /// A window's border: in the mode's colour on the one that has the keys,
 /// as the bar's badge names it, else the plain border.
 fn window_block(keys: Option<Mode>) -> Block<'static> {
@@ -3283,84 +2671,41 @@ pub fn is_popup_chat(chat: &Chat) -> bool {
 }
 
 /// A chat drawn in a popup: the assistant's and the scratch ones always,
-/// and a tree's while it has the keys where the window under the table is
-/// not on `screen`, over the Issues screen or on a terminal too short for
-/// the window. Without the keys there it is not drawn at all, so it never
+/// and a tree's while it has the keys where the window is not on
+/// `screen`, over the Issues screen or on a terminal too small for the
+/// window. Without the keys there it is not drawn at all, so it never
 /// covers what has them.
 pub fn floats(app: &App, is_popup: bool, screen: Rect) -> bool {
     is_popup || app.is_window_focused && (app.is_issues || window_chat_area(app, screen).is_none())
 }
 
-/// Inside the window under the table: its tab bar, then where its chat or
-/// info goes.
+/// Inside the window: its tab bar, then where its chat or info goes.
 fn window_areas(area: Rect) -> [Rect; 2] {
     let inner = Block::bordered().inner(area);
     Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(inner)
 }
 
-/// Where the chat in the window under the table goes on `screen`, for
-/// sizing its terminal and placing its mouse events.
+/// Where the chat in the window goes on `screen`, for sizing its terminal
+/// and placing its mouse events.
 pub fn window_chat_area(app: &App, screen: Rect) -> Option<Rect> {
-    let main = screen_rows(app, screen).main;
-    let window = windows(app, main).window?;
-    Some(window_areas(pane_areas(app, window).0)[1])
+    let window = windows(app, screen).window?;
+    Some(window_areas(window)[1])
 }
 
-/// The two windows' marks, left and right, in their titles and on their
-/// trees' rows.
-const SIDES: [&str; 2] = ["◧", "◨"];
-
-/// The narrowest window area two windows share side by side; below it a
-/// double shows the window the cursor drives alone.
-const DOUBLE_FROM: u16 = 140;
-
-/// Where the window the cursor drives goes in `window`, and the second
-/// window of a double beside it: halves on its side, or the whole for the
-/// cursor's window alone.
-fn pane_areas(app: &App, window: Rect) -> (Rect, Option<Rect>) {
-    if app.other_window().is_none() || window.width < DOUBLE_FROM {
-        return (window, None);
-    }
-    // Equal halves, an odd column left blank at the right, so one chat size
-    // fits either window.
-    let half = window.width / 2;
-    let halves: [Rect; 2] = [
-        Rect {
-            width: half,
-            ..window
-        },
-        Rect {
-            x: window.x + half,
-            width: half,
-            ..window
-        },
-    ];
-    (halves[app.side], Some(halves[1 - app.side]))
-}
-
-/// Where a new agent's compose box and its start go: the window the cursor
-/// drives, while one is on screen. None draws them in a popup, as before:
-/// the assistant's, a scratch chat's, and over the Issues screen.
+/// Where a new agent's compose box and its start go: the window, while it
+/// is on screen. None draws them in a popup, as before: the assistant's, a
+/// scratch chat's, over the Issues screen, and on a screen too small for
+/// the window.
 fn window_form(app: &App, screen: Rect) -> Option<Rect> {
     if app.is_issues {
         return None;
     }
-    let main = screen_rows(app, screen).main;
-    let (cursor, other) = pane_areas(app, windows(app, main).window?);
-    if app.prompt.as_ref().is_some_and(Prompt::starts_agent) {
-        return Some(cursor);
-    }
-    // A start stays in the window it was asked from, wherever the keys
-    // have gone since; on a terminal too narrow for both it shows only
-    // while that window is the one on screen.
-    let start = app.window_start().filter(|_| app.prompt.is_none())?;
-    match start.side.filter(|_| app.other_window().is_some()) {
-        Some(side) if side != app.side => other,
-        _ => Some(cursor),
-    }
+    let window = windows(app, screen).window?;
+    let is_start = app.window_start().is_some() && app.prompt.is_none();
+    (is_start || app.prompt.as_ref().is_some_and(Prompt::starts_agent)).then_some(window)
 }
 
-/// The window under the table is on screen, for a tree's start to show in
+/// The window is on screen, for a tree's start to show in
 /// rather than a popup.
 fn has_window(app: &App, screen: Rect) -> bool {
     !app.is_issues && window_chat_area(app, screen).is_some()
@@ -3436,9 +2781,8 @@ fn start_lines(app: &App, opening: &Opening, key: &std::path::Path) -> Vec<Line<
     lines
 }
 
-/// What a window draws: the tree it shows and its tabs, whether it has the
-/// keys and in which mode, its mark in a double, and whether the cursor
-/// drives it.
+/// What the window draws: the tree it shows and its tabs, and whether it
+/// has the keys and in which mode.
 struct Pane<'a> {
     tree: Option<&'a Tree>,
     tab: WindowTab,
@@ -3446,41 +2790,17 @@ struct Pane<'a> {
     has_keys: bool,
     /// In Insert: its chat or shell takes every key.
     is_inserting: bool,
-    side: Option<usize>,
-    is_cursor: bool,
-    /// One of a double shown alone, the terminal too narrow for both.
-    is_alone: bool,
 }
 
-/// The window the cursor drives.
-fn cursor_pane(app: &App) -> Pane<'_> {
-    let is_double = app.other_window().is_some();
+/// The window, on the tree under the cursor.
+fn window_pane(app: &App) -> Pane<'_> {
     Pane {
         tree: app.window_tree(),
         tab: app.shown_tab(),
         tabs: app.window_tabs(),
         has_keys: app.is_window_focused,
         is_inserting: app.is_inserting(),
-        side: is_double.then_some(app.side),
-        is_cursor: true,
-        is_alone: false,
     }
-}
-
-/// The second window of a double, keeping its tree while the cursor
-/// drives the other.
-fn other_pane(app: &App) -> Option<Pane<'_>> {
-    let (tree, tab) = app.other_window()?;
-    Some(Pane {
-        tree: Some(tree),
-        tab,
-        tabs: app.tabs_of(tree),
-        has_keys: false,
-        is_inserting: false,
-        side: Some(1 - app.side),
-        is_cursor: false,
-        is_alone: false,
-    })
 }
 
 /// A tab's name in the window's bar, with what the PR column or the run
@@ -3510,10 +2830,10 @@ fn tab_spans(app: &App, pane: &Pane) -> Vec<(WindowTab, Span<'static>)> {
     pane.tabs
         .iter()
         .map(|&tab| {
-            let style = match (tab == pane.tab, app.look) {
-                (false, _) => t.bar,
-                (true, Look::Panels) => shown_tab_style(),
-                (true, Look::Table) => t.header,
+            let style = if tab == pane.tab {
+                shown_tab_style()
+            } else {
+                t.bar
             };
             (
                 tab,
@@ -3593,20 +2913,16 @@ fn context_note(agent: Option<&Agent>) -> Vec<Span<'static>> {
     spans
 }
 
-/// The window under the table: the tree under the cursor, named in its
-/// border, its tabs in a bar on the first row, and under them its agent's
-/// chat, live, or its info. `chat` is the chat open in the window, which
-/// shows only while it is the window agent's.
+/// The window, [1]: the tree under the cursor, named in its border, its
+/// tabs in a bar on the first row, and under them its agent's chat, live,
+/// or its info. `chat` is the chat open in the window, which shows only
+/// while it is the window agent's.
 fn draw_window(frame: &mut Frame, app: &App, area: Rect, pane: &Pane, chat: Option<&Chat>) {
     let t = theme();
-    // The cursor's window gives way to a new agent's compose box, drawn
-    // over it, and then to its start until its chat opens.
+    // The window gives way to a new agent's compose box, drawn over it,
+    // and then to its start until its chat opens.
     if window_form(app, frame.area()) == Some(area) {
-        let mark = pane
-            .side
-            .map(|side| format!("{} ", SIDES[side]))
-            .unwrap_or_default();
-        let block = window_block(Some(Mode::Insert)).title(format!(" {mark}New agent "));
+        let block = window_block(Some(Mode::Insert)).title(" [1] New agent ");
         let body = Block::new()
             .padding(Padding::horizontal(1))
             .inner(block.inner(area));
@@ -3620,31 +2936,13 @@ fn draw_window(frame: &mut Frame, app: &App, area: Rect, pane: &Pane, chat: Opti
         return;
     }
     let tree = pane.tree;
-    let mark = pane
-        .side
-        .map(|side| format!("{} ", SIDES[side]))
-        .unwrap_or_default();
-    // Alone on a terminal too narrow for both, a window says it has a twin.
-    let alone = if pane.is_alone {
-        format!("{} of 2 · ", pane.side.unwrap_or(0) + 1)
-    } else {
-        String::new()
-    };
-    // In the panels layout the window is [1], as its number key is.
-    let number = if windows(app, screen_rows(app, frame.area()).main)
-        .panels
-        .is_some()
-    {
-        "[1] "
-    } else {
-        ""
-    };
+    // The window is [1], as its number key is.
     let title = tree.map(|tree| {
         let branch = tree.branch.as_deref().unwrap_or("(detached)");
         if tree.is_main {
-            format!(" {number}{mark}{alone}main checkout · {branch} ")
+            format!(" [1] main checkout · {branch} ")
         } else {
-            format!(" {number}{mark}{alone}Tree {} · {branch} ", tree.name)
+            format!(" [1] Tree {} · {branch} ", tree.name)
         }
     });
     let mode = if pane.is_inserting {
@@ -3652,22 +2950,17 @@ fn draw_window(frame: &mut Frame, app: &App, area: Rect, pane: &Pane, chat: Opti
     } else {
         Mode::Normal
     };
-    // With no tree, on a heading, the panels layout's window keeps its
-    // number; on a planning chat it names the chat too.
-    let planning = app.current_chat().filter(|_| pane.is_cursor);
+    // With no tree, on a heading, the window keeps its number; on a
+    // planning chat it names the chat too.
+    let planning = app.current_chat();
     let title = title.unwrap_or_else(|| match planning {
-        Some(chat) => format!(" {number}{} ", chat.name),
-        None if number.is_empty() => String::new(),
-        None => format!(" {number}"),
+        Some(chat) => format!(" [1] {} ", chat.name),
+        None => " [1] ".to_string(),
     });
     let title = fit(&title, usize::from(area.width).saturating_sub(2));
     let mut block = window_block(pane.has_keys.then_some(mode)).title(title);
     // A question its chat asks, its choices on the number keys.
-    if let Some(choices) = app
-        .dialog
-        .as_ref()
-        .filter(|_| pane.is_cursor && !number.is_empty())
-    {
+    if let Some(choices) = &app.dialog {
         block = block.title_bottom(answer_row(choices, area.width, &app.keymap));
     }
     frame.render_widget(block, area);
@@ -3722,7 +3015,7 @@ fn draw_window(frame: &mut Frame, app: &App, area: Rect, pane: &Pane, chat: Opti
         return;
     }
     if matches!(shown_tab, WindowTab::Diff | WindowTab::Pr) {
-        draw_review_tab(frame, app, tree, shown_tab, pane.is_cursor, body);
+        draw_review_tab(frame, app, tree, shown_tab, body);
         return;
     }
     if shown_tab == WindowTab::Chat
@@ -3761,57 +3054,24 @@ fn draw_window(frame: &mut Frame, app: &App, area: Rect, pane: &Pane, chat: Opti
     frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), body);
 }
 
-/// The diff or the PR of `tree`, as `tab` shows it, in `area`: where the
-/// cursor drives the window, as scrolled; in the other window of a double,
-/// from its top, as last read.
-fn draw_review_tab(
-    frame: &mut Frame,
-    app: &App,
-    tree: &Tree,
-    tab: WindowTab,
-    is_cursor: bool,
-    area: Rect,
-) {
+/// The diff or the PR of `tree`, as `tab` shows it, in `area`, as
+/// scrolled.
+fn draw_review_tab(frame: &mut Frame, app: &App, tree: &Tree, tab: WindowTab, area: Rect) {
     if tab == WindowTab::Diff {
-        let view = app
-            .view
-            .as_ref()
-            .filter(|v| is_cursor && v.path == tree.path);
-        match view {
+        match app.view.as_ref().filter(|v| v.path == tree.path) {
             Some(view) => draw_diff_view(frame, app, view, area),
-            None if !is_cursor && app.diffs.contains_key(&tree.path) => {
-                let still = DiffView {
-                    path: tree.path.clone(),
-                    scroll: 0,
-                    hscroll: 0,
-                };
-                draw_diff_view(frame, app, &still, area);
-            }
-            None if !is_cursor => {
-                draw_note(frame, area, "the diff reads once this window has the keys")
-            }
             None => draw_note(frame, area, "reading the diff..."),
         }
     } else {
-        let popup = app
-            .pr_popup
-            .as_ref()
-            .filter(|p| is_cursor && p.path == tree.path);
-        match popup {
+        match app.pr_popup.as_ref().filter(|p| p.path == tree.path) {
             Some(popup) => draw_pr_view(frame, app, popup, area),
-            None if !is_cursor && app.prs.contains_key(&tree.path) => {
-                draw_pr_view(frame, app, &PrPopup::new(tree.path.clone()), area);
-            }
-            None if !is_cursor => {
-                draw_note(frame, area, "the PR reads once this window has the keys")
-            }
             None => draw_note(frame, area, "reading the PR..."),
         }
     }
 }
 
-/// The diff or PR tab with the keys, in a popup where the window under the
-/// table is not on screen, so what has the keys is always seen.
+/// The diff or PR tab with the keys, in a popup where the window is not on
+/// screen, so what has the keys is always seen.
 fn draw_floating_tab(frame: &mut Frame, app: &App) {
     let Some(tree) = app.window_tree() else {
         return;
@@ -3824,7 +3084,7 @@ fn draw_floating_tab(frame: &mut Frame, app: &App) {
         .title(format!(" Tree {} ", tree.name));
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    draw_review_tab(frame, app, tree, app.shown_tab(), true, inner);
+    draw_review_tab(frame, app, tree, app.shown_tab(), inner);
 }
 
 /// What a click on the list's screen does: on the project's name, with
@@ -3840,7 +3100,6 @@ pub fn click(
     if mouse.kind != MouseEventKind::Down(MouseButton::Left) || !app.wants_mouse() {
         return None;
     }
-    let rows = screen_rows(app, screen);
     let at = Position::new(mouse.column, mouse.row);
     if !app.is_typing()
         && app.palette.is_none()
@@ -3848,13 +3107,10 @@ pub fn click(
     {
         return Some(Outcome::Workspaces);
     }
-    let windows = windows(app, rows.main);
+    let windows = windows(app, screen);
     // [3] Linear's issue, its status and its project, each on a row.
-    if let Some(panels) = windows.panels
-        && !app.is_typing()
-        && app.palette.is_none()
-    {
-        let inner = Block::bordered().inner(panels.linear);
+    if !app.is_typing() && app.palette.is_none() {
+        let inner = Block::bordered().inner(windows.linear);
         if inner.contains(at) {
             app.is_window_focused = false;
             app.panel = Panel::Linear;
@@ -3869,16 +3125,10 @@ pub fn click(
     }
     // A tab in the window's bar shows that tab.
     if let Some(window) = windows.window {
-        let (cursor_area, other_area) = pane_areas(app, window);
-        // A click on the other window of a double gives it the keys.
-        if other_area.is_some_and(|area| area.contains(at)) {
-            app.focus_side(1 - app.side);
-            return Some(Outcome::Continue);
-        }
-        let [bar, _] = window_areas(cursor_area);
+        let [bar, _] = window_areas(window);
         if bar.contains(at) {
             let mut x = bar.x;
-            for (tab, span) in tab_spans(app, &cursor_pane(app)) {
+            for (tab, span) in tab_spans(app, &window_pane(app)) {
                 let width = u16::try_from(span.width()).unwrap_or(u16::MAX);
                 if (x..x.saturating_add(width)).contains(&at.x) {
                     app.tab = tab;
@@ -4346,7 +3596,7 @@ fn draw_phone_note(
     frame.render_widget(text.block(block), area);
 }
 
-/// A popup's frame over the dimmed table: a border in the accent colour and
+/// A popup's frame over the dimmed board: a border in the accent colour and
 /// its title. Callers put the keys where they read best.
 fn popup_block(title: Line<'static>) -> Block<'static> {
     Block::bordered()
@@ -4648,27 +3898,37 @@ fn branch_line(prompt: &Prompt) -> Line<'static> {
 }
 
 /// The `?` overlay: every key in its groups, in the HELP_COLUMNS columns
-/// side by side, or fewer where the screen is too narrow for them.
-fn draw_help(
-    frame: &mut Frame,
-    keymap: &Keymap,
-    help: &[(&str, &[HelpRow])],
-    columns: &[&[usize]],
-) {
+/// side by side, or fewer where the screen is too narrow for them. Too tall
+/// for the screen, it scrolls, and its bottom border says how.
+fn draw_help(frame: &mut Frame, app: &App) {
     let t = theme();
-    let (lines, width) = help_layout(help, columns, usize::from(frame.area().width), keymap);
+    let (lines, width) = help_layout(
+        &HELP,
+        &HELP_COLUMNS,
+        usize::from(frame.area().width),
+        &app.keymap,
+    );
+    let rows = u16::try_from(lines.len()).unwrap_or(u16::MAX);
     let width = u16::try_from(width).unwrap_or(u16::MAX);
-    let height = u16::try_from(lines.len() + 2).unwrap_or(u16::MAX);
-    let area = popup::centered(frame.area(), width, height);
+    let area = popup::centered(frame.area(), width, rows.saturating_add(2));
+    let most = rows.saturating_sub(area.height.saturating_sub(2));
+    app.help_rows.set(most);
+    let foot = if most > 0 {
+        " j/k scroll · any other key closes "
+    } else {
+        " any key closes "
+    };
     frame.render_widget(Clear, area);
     frame.render_widget(
-        Paragraph::new(lines).block(
-            popup_block(Line::styled(
-                " Keys ",
-                fg(t.title).add_modifier(Modifier::BOLD),
-            ))
-            .title_bottom(Line::styled(" any key closes ", fg(t.muted))),
-        ),
+        Paragraph::new(lines)
+            .scroll((app.help_scroll.min(most), 0))
+            .block(
+                popup_block(Line::styled(
+                    " Keys ",
+                    fg(t.title).add_modifier(Modifier::BOLD),
+                ))
+                .title_bottom(Line::styled(foot, fg(t.muted))),
+            ),
         area,
     );
 }
@@ -6464,10 +5724,7 @@ fn chat_frame(frame: &mut Frame, app: &App, agent: &str, tree: &str, seen: Optio
     };
     let keys = bar_keys(
         &app.keymap,
-        &[
-            (&[Bound(Action::ToWindow)], "back to treetop"),
-            (&[Bound(Action::Double)], "next chat"),
-        ],
+        &[(&[Bound(Action::ToWindow)], "back to treetop")],
     );
     let keys = key_bar(&keys);
     let screen = frame.area();
@@ -6573,7 +5830,7 @@ fn sidebar_lines(
 
 /// How full `agent`'s context is, with the hand-off hint where it nears its
 /// end in a pool tree, then how much of the plan is used and what its
-/// session has spent: the chat sidebar's, and the column beside the table.
+/// session has spent: the chat sidebar's.
 fn agent_lines(
     agent: Option<&Agent>,
     tree: Option<&Tree>,
@@ -6587,10 +5844,7 @@ fn agent_lines(
     // a fresh one instead.
     if context.is_some_and(|c| percent(c) >= 75) && tree.is_some_and(|t| t.is_held() && !t.is_main)
     {
-        lines.push(Line::styled(
-            "H on the table hands off",
-            fg(theme().warning),
-        ));
+        lines.push(Line::styled("H on [2] hands off", fg(theme().warning)));
     }
     lines.push(Line::raw(""));
     lines.extend(usage_lines(usage, agent.and_then(|a| a.spend), now, width));
@@ -6885,9 +6139,7 @@ pub mod tests {
     pub fn screen_lines(app: &App, width: u16, height: u16) -> Vec<String> {
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
-        terminal
-            .draw(|frame| draw(frame, app, None, None, None))
-            .unwrap();
+        terminal.draw(|frame| draw(frame, app, None, None)).unwrap();
         let buffer = terminal.backend().buffer().clone();
         (0..height)
             .map(|y| (0..width).map(|x| buffer[(x, y)].symbol()).collect())
@@ -6904,10 +6156,10 @@ pub mod tests {
     }
 
     /// The `?` overlay puts its groups in four columns where a laptop's
-    /// terminal has room, two where it has less and one on a phone's width,
-    /// never cutting a line or dropping a key.
+    /// terminal has room, three, then two where it has less and one on a
+    /// phone's width, never cutting a line or dropping a key.
     #[test]
-    fn help_goes_four_columns_wide_then_two_then_one() {
+    fn help_goes_four_columns_wide_then_three_two_and_one() {
         let text = |line: &Line| {
             line.spans
                 .iter()
@@ -6917,7 +6169,8 @@ pub mod tests {
         let keys: usize = HELP.iter().map(|(_, keys)| keys.len()).sum();
         let mut last_rows = 0;
         for (room, headings) in [
-            (130, vec!["Agents", "Trees", "Ports", "Issues"]),
+            (140, vec!["Agents", "Screens", "Ports", "treetop"]),
+            (118, vec!["Agents", "Trees", "Issues"]),
             (80, vec!["Agents", "Ports"]),
             (40, vec!["Agents"]),
         ] {
@@ -6932,51 +6185,9 @@ pub mod tests {
                 .filter(|(_, does)| lines.iter().any(|line| text(line).contains(does)))
                 .count();
             assert_eq!(described, keys, "every key at {room} columns");
-            assert!(lines.len() > last_rows, "fewer columns, taller box");
+            assert!(lines.len() >= last_rows, "fewer columns, no shorter box");
             last_rows = lines.len();
         }
-    }
-
-    #[test]
-    fn a_shared_port_carries_the_key_that_shared_it() {
-        use crate::phone::Shared;
-
-        let serving = |port, pid| crate::pool::Process {
-            pid,
-            name: "node".into(),
-            ports: vec![port],
-        };
-        let tree = Tree {
-            processes: vec![serving(5173, 41), serving(3000, 40)],
-            ..crate::pool::stand_in(std::path::PathBuf::from("/p/1/app"))
-        };
-        let text = |app: &App| {
-            port_spans(app, &tree)
-                .iter()
-                .map(|span| span.content.to_string())
-                .collect::<String>()
-        };
-        let mut app = App::default();
-        assert_eq!(text(&app), ":3000 :5173", "nothing shared");
-        app.apply_shares(vec![
-            Shared {
-                port: 3000,
-                is_public: false,
-                address: "https://box.tail1.ts.net:3000".into(),
-            },
-            Shared {
-                port: 5173,
-                is_public: true,
-                address: "https://box.tail1.ts.net".into(),
-            },
-        ]);
-        assert_eq!(text(&app), ":3000p :5173P");
-        let spans = port_spans(&app, &tree);
-        assert_eq!(spans[1].style.fg, Some(theme().accent), "p stands out");
-        assert!(
-            spans[4].style.add_modifier.contains(Modifier::BOLD),
-            "the public one stands out most"
-        );
     }
 
     #[test]
@@ -7042,7 +6253,6 @@ mod sidebar_tests {
     use crate::plugin::{Limit, Part};
     use crate::pool::Process;
     use crate::ship::Ship;
-    use ratatui::crossterm::event::{KeyModifiers, MouseEvent, MouseEventKind};
 
     const NOW: u64 = 1_793_052_000;
 
@@ -7159,227 +6369,24 @@ mod sidebar_tests {
         app
     }
 
-    /// The screen at `width` by 80, room for the column in full, each line,
-    /// and the column at its right.
-    fn drawn(app: &App, width: u16) -> (Vec<String>, Vec<String>) {
-        drawn_at(app, width, 80)
-    }
-
-    /// The screen at `width` by `height`, each line, and the column.
-    fn drawn_at(app: &App, width: u16, height: u16) -> (Vec<String>, Vec<String>) {
-        let mut terminal =
-            ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
-        terminal
-            .draw(|frame| draw(frame, app, None, None, None))
-            .unwrap();
-        let buffer = terminal.backend().buffer().clone();
-        let lines: Vec<String> = (0..height)
-            .map(|y| (0..width).map(|x| buffer[(x, y)].symbol()).collect())
-            .collect();
-        let column = lines
-            .iter()
-            .map(|l| l.chars().skip(usize::from(width - USAGE_WIDTH)).collect())
-            .collect();
-        (lines, column)
-    }
-
-    /// Everything the column shows at `width` by `height`, scrolled with the
-    /// wheel from its top to its foot.
-    fn scrolled(app: &mut App, width: u16, height: u16) -> String {
-        app.measure_usage(usage_overflow(app, Rect::new(0, 0, width, height)));
-        let mut seen = Vec::new();
-        // A turn of the wheel moves at least a line, so this many reach the
-        // foot; a wheel that sticks fails here rather than spinning.
-        for _ in 0..=app.usage_overflow {
-            let (_, column) = drawn_at(app, width, height);
-            seen.extend(column);
-            if app.usage_offset() == app.usage_overflow {
-                return seen.join("\n");
-            }
-            app.wheel_usage(true);
-        }
-        panic!("the wheel did not reach the column's foot");
-    }
-
     #[test]
-    fn the_column_beside_the_table_shows_the_agent_s_context_the_plan_and_the_session() {
-        let mut app = pool_on("4");
-        let text = scrolled(&mut app, 200, 80);
-        for part in [
-            "Context",
-            "260k of 1M",
-            "conversation",
-            "Usage",
-            "5-hour",
-            "resets in 2h",
-            "weekly Fable",
-            "resets in 3d",
-            "This session",
-            "cache read",
-            "25.3M",
-        ] {
-            assert!(text.contains(part), "{part} in\n{text}");
-        }
-        assert!(
-            !text.contains("Ports"),
-            "the tree is the info tab's:\n{text}"
-        );
-        // The column follows the cursor: on a tree with no agent, context
-        // is not known and the plan still shows.
-        let mut app = pool_on("7");
-        app.trees
-            .iter_mut()
-            .find(|t| t.name == "7")
-            .unwrap()
-            .agents
-            .clear();
-        let text = scrolled(&mut app, 200, 80);
-        assert!(
-            text.contains("Context") && text.contains("not known for this agent"),
-            "{text}"
-        );
-        assert!(!text.contains("260k of 1M"), "{text}");
-        assert!(
-            text.contains("5-hour") && text.contains("resets in"),
-            "{text}"
-        );
-    }
-
-    #[test]
-    fn from_75_percent_context_the_column_says_how_to_hand_off() {
-        let hint = "H on the table hands off";
-        let text = scrolled(&mut with_context(pool_on("4"), 750_000), 200, 80);
-        assert!(text.contains(hint), "{text}");
-        let text = scrolled(&mut with_context(pool_on("4"), 740_000), 200, 80);
-        assert!(!text.contains(hint), "{text}");
-    }
-
-    #[test]
-    fn moving_the_cursor_leaves_the_window_under_the_table_its_size() {
-        // Tree 4's agent says all of its context; tree 2's says none.
-        let top_of_window = |name: &str| {
-            let app = pool_on(name);
-            window_chat_area(&app, Rect::new(0, 0, 200, 50)).map(|area| area.y)
+    fn from_75_percent_context_the_sidebar_says_how_to_hand_off() {
+        let hint = "H on [2] hands off";
+        let said = |used| {
+            let app = with_context(pool_on("4"), used);
+            let tree = app.trees.iter().find(|t| t.name == "4").unwrap();
+            let usage = app.usage.as_ref();
+            text(&sidebar_lines(
+                tree.agents.first(),
+                Some(tree),
+                usage,
+                NOW,
+                27,
+            ))
+            .join("\n")
         };
-        assert_eq!(top_of_window("4"), top_of_window("2"));
-    }
-
-    #[test]
-    fn the_column_is_as_tall_as_the_table_and_the_window_spans_under_both() {
-        let app = pool_on("4");
-        for (width, height) in [(180, 24), (200, 50), (250, 40)] {
-            let (lines, _) = drawn_at(&app, width, height);
-            let shown = lines.join("\n");
-            let window = lines
-                .iter()
-                .position(|l| l.starts_with("┌ Tree 4 "))
-                .unwrap_or_else(|| panic!("{width}x{height}:\n{shown}"));
-            // The table and the column both end on the row over the window.
-            let over = &lines[window - 1];
-            let column: String = over
-                .chars()
-                .skip(usize::from(width - USAGE_WIDTH))
-                .collect();
-            assert!(over.starts_with('└'), "{width}x{height}:\n{shown}");
-            assert!(
-                column.starts_with('└') && column.ends_with('┘'),
-                "{width}x{height}:\n{shown}"
-            );
-            assert!(lines[0].contains("┐┌ Usage "), "{width}x{height}:\n{shown}");
-            // The window takes the whole width, to the bar.
-            assert!(lines[window].ends_with('┐'), "{width}x{height}:\n{shown}");
-            assert!(
-                lines[usize::from(height) - 2].starts_with('└')
-                    && lines[usize::from(height) - 2].ends_with('┘'),
-                "{shown}"
-            );
-            assert_eq!(
-                lines[usize::from(height) - 2].matches('┘').count(),
-                1,
-                "one box under both:\n{shown}"
-            );
-        }
-    }
-
-    #[test]
-    fn the_column_says_what_is_below_and_the_wheel_scrolls_to_it() {
-        // An agent near its compaction, its context split four ways as
-        // Claude Code's are.
-        let mut app = with_context(pool_on("4"), 760_000);
-        let tree = app.trees.iter_mut().find(|t| t.name == "4").unwrap();
-        tree.agents[0].context.as_mut().unwrap().parts =
-            ["conversation", "system & tools", "memory files", "skills"]
-                .into_iter()
-                .map(|name| Part {
-                    name: name.into(),
-                    tokens: 100_000,
-                })
-                .collect();
-        let screen = Rect::new(0, 0, 200, 50);
-        app.measure_usage(usage_overflow(&app, screen));
-        assert!(app.usage_overflow > 0);
-        assert!(app.wants_mouse(), "for the wheel");
-        let foot = |app: &App| {
-            let (lines, column) = drawn_at(app, 200, 50);
-            let window = lines
-                .iter()
-                .position(|l| l.starts_with("┌ Tree 4 "))
-                .unwrap();
-            column[window - 2].clone()
-        };
-        let more = usize::from(app.usage_overflow) + 1;
-        assert!(
-            foot(&app).contains(&format!("↓ {more} more")),
-            "{}",
-            foot(&app)
-        );
-        // The wheel over the column, three lines a turn.
-        let (lines, _) = drawn_at(&app, 200, 50);
-        let row = lines.iter().position(|l| l.contains("┌ Usage ")).unwrap() + 2;
-        let wheel = MouseEvent {
-            kind: MouseEventKind::ScrollDown,
-            column: 190,
-            row: u16::try_from(row).unwrap(),
-            modifiers: KeyModifiers::NONE,
-        };
-        assert!(is_on_usage(&app, screen, wheel));
-        assert!(!is_on_usage(
-            &app,
-            screen,
-            MouseEvent {
-                column: 10,
-                ..wheel
-            }
-        ));
-        app.wheel_usage(true);
-        assert!(
-            foot(&app).contains(&format!("↓ {} more", more - 3)),
-            "{}",
-            foot(&app)
-        );
-        let text = scrolled(&mut app, 200, 50);
-        for part in ["hands off", "weekly Fable", "resets in 3d", "output"] {
-            assert!(text.contains(part), "{part}:\n{text}");
-        }
-        assert!(!foot(&app).contains("more"), "at its foot: {}", foot(&app));
-        // Another tree under the cursor starts from the top.
-        app.select_tree("2");
-        app.measure_usage(usage_overflow(&app, screen));
-        assert_eq!(app.usage_offset(), 0);
-        app.select_tree("4");
-        app.measure_usage(usage_overflow(&app, screen));
-        assert_eq!(app.usage_offset(), 0, "back on tree 4, from the top");
-    }
-
-    #[test]
-    fn below_180_columns_the_column_is_left_out() {
-        let (lines, _) = drawn(&pool_on("4"), 179);
-        let text = lines.join("\n");
-        assert!(!text.contains("┌ Usage "), "{text}");
-        assert!(
-            text.contains("context 26% of 1M"),
-            "the bar keeps its line:\n{text}"
-        );
+        assert!(said(750_000).contains(hint), "{}", said(750_000));
+        assert!(!said(740_000).contains(hint), "{}", said(740_000));
     }
 
     fn text(lines: &[Line]) -> Vec<String> {
@@ -7475,7 +6482,6 @@ mod sidebar_tests {
     /// A tree with a keel session working in it under a keel run.
     fn keel_app() -> App {
         let mut app = App::new(None);
-        app.look = crate::config::Look::Table;
         let mut agent = agent();
         agent.name = "fix-retry".into();
         agent.label = Some("keel".into());
@@ -7512,9 +6518,7 @@ mod sidebar_tests {
     fn screen(app: &App, width: u16, height: u16) -> Vec<String> {
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
-        terminal
-            .draw(|frame| draw(frame, app, None, None, None))
-            .unwrap();
+        terminal.draw(|frame| draw(frame, app, None, None)).unwrap();
         let buffer = terminal.backend().buffer().clone();
         (0..height)
             .map(|y| {
@@ -7523,23 +6527,6 @@ mod sidebar_tests {
                     .collect::<String>()
             })
             .collect()
-    }
-
-    #[test]
-    fn a_run_column_shows_only_once_keel_lists_a_run() {
-        let mut app = keel_app();
-        let shown = screen(&app, 160, 24);
-        let header = shown.iter().find(|l| l.contains("BRANCH")).unwrap();
-        assert!(header.contains("RUN"), "{header}");
-        let row = shown
-            .iter()
-            .find(|l| l.contains("fix-retry [keel]"))
-            .unwrap();
-        assert!(row.contains("bug-fix 2/3 !2"), "{row}");
-        app.runs.clear();
-        let shown = screen(&app, 160, 24);
-        let header = shown.iter().find(|l| l.contains("BRANCH")).unwrap();
-        assert!(!header.contains("RUN"), "{header}");
     }
 
     #[test]
@@ -7562,17 +6549,14 @@ mod sidebar_tests {
 }
 
 #[cfg(test)]
-mod usage_tests {
+mod click_tests {
     use super::*;
-    use crate::marks::tests::app;
     use ratatui::crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 
     fn screen(app: &App, width: u16, height: u16) -> Vec<String> {
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
-        terminal
-            .draw(|frame| draw(frame, app, None, None, None))
-            .unwrap();
+        terminal.draw(|frame| draw(frame, app, None, None)).unwrap();
         let buffer = terminal.backend().buffer().clone();
         (0..height)
             .map(|y| (0..width).map(|x| buffer[(x, y)].symbol()).collect())
@@ -7596,36 +6580,6 @@ mod usage_tests {
         };
         click(app, Rect::new(0, 0, width, height), mouse)
     }
-
-    #[test]
-    fn the_usage_column_with_the_keys_has_its_border_in_normals_colour() {
-        let mut app = app();
-        let screen = Rect::new(0, 0, 200, 40);
-        app.show_usage(has_usage_column(&app, screen));
-        let colours = |app: &App| {
-            let mut terminal =
-                ratatui::Terminal::new(ratatui::backend::TestBackend::new(200, 40)).unwrap();
-            terminal
-                .draw(|frame| draw(frame, app, None, None, None))
-                .unwrap();
-            let buffer = terminal.backend().buffer().clone();
-            // The two boxes' corners on the top row: the table's, then the
-            // column's.
-            let corners: Vec<u16> = (0..200)
-                .filter(|&x| buffer[(x, 0)].symbol() == "┌")
-                .collect();
-            assert_eq!(corners.len(), 2, "the table and the column");
-            let bar: String = (0..200).map(|x| buffer[(x, 39)].symbol()).collect();
-            (buffer[(corners[0], 0)].fg, buffer[(corners[1], 0)].fg, bar)
-        };
-        let (table, usage, bar) = colours(&app);
-        assert_eq!((table, usage), (Mode::Normal.color(), theme().border));
-        assert!(bar.starts_with(" TABLE "), "{bar}");
-        app.is_usage_focused = true;
-        let (table, usage, bar) = colours(&app);
-        assert_eq!((table, usage), (theme().border, Mode::Normal.color()));
-        assert!(bar.starts_with(" NORMAL "), "{bar}");
-    }
 }
 
 /// The PR popup as a user goes through it: `v`, each tab in turn, and what
@@ -7642,9 +6596,7 @@ mod pr_view_tests {
     fn screen(app: &App, width: u16, height: u16) -> String {
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
-        terminal
-            .draw(|frame| draw(frame, app, None, None, None))
-            .unwrap();
+        terminal.draw(|frame| draw(frame, app, None, None)).unwrap();
         let buffer = terminal.backend().buffer().clone();
         (0..height)
             .map(|y| {
@@ -7657,6 +6609,18 @@ mod pr_view_tests {
     }
 
     use crate::app::tests::press;
+
+    /// Steps the PR tab with l to the tab at `index`, as the number keys
+    /// give the panels the keys.
+    fn to_tab(app: &mut App, index: usize) {
+        for _ in 0..4 {
+            if app.pr_popup.as_ref().unwrap().tab.index() == index {
+                return;
+            }
+            press(app, KeyCode::Char('l'));
+        }
+        panic!("no tab {index}");
+    }
 
     fn pr() -> PrView {
         PrView {
@@ -7746,7 +6710,7 @@ mod pr_view_tests {
             assert!(shown.contains(seen), "{seen} on the Overview:\n{shown}");
         }
 
-        press(&mut app, KeyCode::Char('2'));
+        to_tab(&mut app, 1);
         let shown = screen(&app, 200, 40);
         for seen in [
             "clippy",
@@ -7757,7 +6721,7 @@ mod pr_view_tests {
             assert!(shown.contains(seen), "{seen} on Checks:\n{shown}");
         }
 
-        press(&mut app, KeyCode::Char('3'));
+        to_tab(&mut app, 2);
         let shown = screen(&app, 200, 40);
         for seen in [
             "jlin on src/theme.rs:111",
@@ -7767,7 +6731,7 @@ mod pr_view_tests {
             assert!(shown.contains(seen), "{seen} on Comments:\n{shown}");
         }
 
-        press(&mut app, KeyCode::Char('4'));
+        to_tab(&mut app, 3);
         let shown = screen(&app, 200, 40);
         for seen in [
             "coderabbitai reviewed abc1234, the head",
@@ -7782,7 +6746,7 @@ mod pr_view_tests {
             !shown.contains("Name the closure"),
             "nitpicks fold:\n{shown}"
         );
-        let narrow = screen(&app, 100, 40);
+        let narrow = screen(&app, 100, 50);
         assert!(
             narrow.contains("4 CodeRabbit"),
             "the tabs fit at 100 columns:\n{narrow}"
@@ -7801,7 +6765,7 @@ mod pr_view_tests {
         );
         let shown = screen(&app, 200, 40);
         assert!(shown.contains("gh is not signed in"), "{shown}");
-        // Esc gives the keys back to the table and leaves the PR in its tab.
+        // Esc gives the keys back to the panel and leaves the PR in its tab.
         press(&mut app, KeyCode::Esc);
         assert!(!app.is_window_focused);
         assert!(screen(&app, 200, 40).contains("gh is not signed in"));
@@ -7819,13 +6783,13 @@ mod pr_view_tests {
         let mut pr = pr();
         pr.bot.as_mut().unwrap().findings[0].prompt = Some("Cap the highlighting.".into());
         app.pr_loaded(path, Ok(Some(pr)));
-        press(&mut app, KeyCode::Char('2'));
+        to_tab(&mut app, 1);
         let shown = screen(&app, 200, 40);
         assert!(
             shown.contains("y sends this to the tree's agent · Enter opens the run"),
             "{shown}"
         );
-        press(&mut app, KeyCode::Char('4'));
+        to_tab(&mut app, 3);
         let shown = screen(&app, 200, 40);
         for seen in [
             "y sends CodeRabbit's own prompt for agents",
@@ -7872,7 +6836,7 @@ mod pr_view_tests {
         }
         app.pr_loaded(path.clone(), Ok(Some(pr)));
 
-        let shown = screen(&app, 100, 40);
+        let shown = screen(&app, 100, 50);
         let rows: Vec<&str> = shown.lines().collect();
         let header = rows
             .iter()
@@ -7895,15 +6859,15 @@ mod pr_view_tests {
         }
         assert!(shown.contains("me merged 3 commits into main"), "{shown}");
 
-        press(&mut app, KeyCode::Char('2'));
-        let shown = screen(&app, 100, 40);
+        to_tab(&mut app, 1);
+        let shown = screen(&app, 100, 50);
         assert!(
             shown.contains("only workflow_dispatch is permitted"),
             "a long log line wraps:\n{shown}"
         );
 
-        press(&mut app, KeyCode::Char('3'));
-        let shown = screen(&app, 100, 40);
+        to_tab(&mut app, 2);
+        let shown = screen(&app, 100, 50);
         let folded: Vec<&str> = shown
             .lines()
             .filter(|r| r.contains("Cargo.toml:16"))
@@ -7913,8 +6877,8 @@ mod pr_view_tests {
             "a resolved thread folds to one row: {folded:?}"
         );
 
-        press(&mut app, KeyCode::Char('4'));
-        let shown = screen(&app, 100, 40);
+        to_tab(&mut app, 3);
+        let shown = screen(&app, 100, 50);
         assert!(
             shown.contains("Require 0.2.3 in the standalone example docs"),
             "the selected finding's title shows whole:\n{shown}"
@@ -7928,7 +6892,7 @@ mod pr_view_tests {
             path,
             Err(plugin::Error::new(plugin::Code::Auth, "run gh auth login")),
         );
-        let shown = screen(&app, 100, 40);
+        let shown = screen(&app, 100, 50);
         assert!(
             shown.contains("Run gh auth login.") && !shown.contains("then ^R"),
             "^R is named once:\n{shown}"
@@ -7972,10 +6936,10 @@ mod pr_view_tests {
         }
         app.pr_loaded(path.clone(), Ok(Some(pr)));
 
-        let shown = screen(&app, 100, 40);
+        let shown = screen(&app, 100, 50);
         let rows: Vec<&str> = shown.lines().collect();
         // The window's own corner, round its tab bar and the PR.
-        let body = window_chat_area(&app, Rect::new(0, 0, 100, 40)).unwrap();
+        let body = window_chat_area(&app, Rect::new(0, 0, 100, 50)).unwrap();
         let corner = usize::from(body.y - 2);
         let left = usize::from(body.x - 1);
         assert_eq!(
@@ -8002,7 +6966,7 @@ mod pr_view_tests {
             "a wrapped value starts under the value column: {}",
             rows[checks + 1]
         );
-        for row in &rows[corner + 1..corner + 30] {
+        for row in &rows[corner + 1..rows.len() - 1] {
             let before: Vec<char> = row.chars().skip(right - 1).take(1).collect();
             assert!(
                 before == [' '] || before == ['─'] || before == ['│'],
@@ -8011,7 +6975,7 @@ mod pr_view_tests {
         }
 
         app.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL));
-        let shown = screen(&app, 100, 40);
+        let shown = screen(&app, 100, 50);
         let bar = shown.lines().find(|r| r.contains(" pr ")).unwrap();
         assert!(
             bar.contains("reading…"),
@@ -8022,8 +6986,8 @@ mod pr_view_tests {
             Ok(app.prs[&path].pr.clone().unwrap().unwrap()),
         );
 
-        press(&mut app, KeyCode::Char('3'));
-        let shown = screen(&app, 100, 40);
+        to_tab(&mut app, 2);
+        let shown = screen(&app, 100, 50);
         assert!(
             shown.contains("New issue: Complex Method") && shown.contains("in x.rs"),
             "{shown}"
@@ -8032,8 +6996,8 @@ mod pr_view_tests {
             assert!(!shown.contains(raw), "{raw} is markup, not text:\n{shown}");
         }
 
-        press(&mut app, KeyCode::Char('4'));
-        let shown = screen(&app, 100, 40);
+        to_tab(&mut app, 3);
+        let shown = screen(&app, 100, 50);
         assert!(
             shown.contains("reviewing the newest push"),
             "a tall first item hides nothing above it:\n{shown}"
@@ -8043,9 +7007,9 @@ mod pr_view_tests {
             let row = shown.lines().find(|r| r.contains(word))?;
             row.find(word).map(|b| row[..b].chars().count())
         };
-        let open = tag(&shown, "issue ");
+        let open = tag(&shown, "issue    ");
         press(&mut app, KeyCode::Char('j'));
-        let resolved = tag(&screen(&app, 100, 40), "suggestion ");
+        let resolved = tag(&screen(&app, 100, 50), "suggestion ");
         press(&mut app, KeyCode::Char('k'));
         assert!(
             open.is_some() && open == resolved,
@@ -8054,7 +7018,7 @@ mod pr_view_tests {
         for _ in 0..12 {
             press(&mut app, KeyCode::Char('d'));
         }
-        let shown = screen(&app, 100, 40);
+        let shown = screen(&app, 100, 50);
         assert!(
             shown.contains("the very last line"),
             "d scrolls to a long item's end:\n{shown}"
@@ -8083,15 +7047,15 @@ mod pr_view_tests {
             bot.findings[0].lines = Some("1613-1620".into());
         }
         app.pr_loaded(path, Ok(Some(pr)));
-        let shown = screen(&app, 100, 40);
+        let shown = screen(&app, 100, 50);
         assert!(
             !shown.contains("checks failing") && shown.contains("waiting on checks"),
             "a running check is not a failing one:\n{shown}"
         );
         press(&mut app, KeyCode::Char('j'));
-        press(&mut app, KeyCode::Char('4'));
+        to_tab(&mut app, 3);
         press(&mut app, KeyCode::Char('j'));
-        let shown = screen(&app, 100, 40);
+        let shown = screen(&app, 100, 50);
         let row = shown
             .lines()
             .find(|r| r.contains("SwitchboardNavigation.kt"))
@@ -8117,7 +7081,7 @@ mod pr_view_tests {
                    convention, and this was already true for every other operator we have."
             .into();
         app.pr_loaded(path.clone(), Ok(Some(pr)));
-        let shown = screen(&app, 100, 40);
+        let shown = screen(&app, 100, 50);
         let rows: Vec<&str> = shown.lines().collect();
         let bullet = rows
             .iter()
@@ -8135,8 +7099,8 @@ mod pr_view_tests {
             rows[bullet]
         );
 
-        press(&mut app, KeyCode::Char('2'));
-        let shown = screen(&app, 100, 40);
+        to_tab(&mut app, 1);
+        let shown = screen(&app, 100, 50);
         let time_column = |word: &str| {
             let row = shown.lines().find(|r| r.contains(word))?;
             text_column(row, word)
@@ -8148,8 +7112,8 @@ mod pr_view_tests {
         );
 
         app.pr_loaded(path, Ok(None));
-        let shown = screen(&app, 100, 40);
-        let body = window_chat_area(&app, Rect::new(0, 0, 100, 40)).unwrap();
+        let shown = screen(&app, 100, 50);
+        let body = window_chat_area(&app, Rect::new(0, 0, 100, 50)).unwrap();
         let left = usize::from(body.x - 1);
         assert_eq!(
             shown
@@ -8182,7 +7146,7 @@ mod pr_view_tests {
         press(&mut app, KeyCode::Char('v'));
         app.pr_loaded(path.clone(), Ok(None));
         app.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL));
-        let shown = screen(&app, 100, 40);
+        let shown = screen(&app, 100, 50);
         assert!(
             shown.contains("reading"),
             "^R on the no-PR note says it is reading:\n{shown}"
@@ -8198,13 +7162,13 @@ mod pr_view_tests {
             ..Thread::default()
         });
         app.pr_loaded(path, Ok(Some(pr)));
-        let shown = screen(&app, 100, 40);
+        let shown = screen(&app, 100, 50);
         assert!(
             shown.contains("3 Comments 2") && shown.contains("1 open, 0 resolved, 1 on the PR"),
             "the tab and the Overview count the same comments:\n{shown}"
         );
-        press(&mut app, KeyCode::Char('3'));
-        let shown = screen(&app, 100, 40);
+        to_tab(&mut app, 2);
+        let shown = screen(&app, 100, 50);
         assert!(
             shown.contains("on src/theme.rs:3509 (now 3594)"),
             "the header names the line its code is numbered from:\n{shown}"
@@ -8242,7 +7206,7 @@ mod pr_view_tests {
             bot.reviewing = true;
         }
         app.pr_loaded(path, Ok(Some(pr)));
-        let shown = screen(&app, 100, 40);
+        let shown = screen(&app, 100, 50);
         assert!(
             !shown
                 .lines()
@@ -8250,8 +7214,8 @@ mod pr_view_tests {
             "a table in the description keeps its rows:\n{shown}"
         );
 
-        press(&mut app, KeyCode::Char('3'));
-        let shown = screen(&app, 100, 40);
+        to_tab(&mut app, 2);
+        let shown = screen(&app, 100, 50);
         let bars = |row: &str| row.matches('│').count();
         let first = shown
             .lines()
@@ -8273,8 +7237,8 @@ mod pr_view_tests {
         );
         assert!(!shown.contains('\t'), "tabs are spaces:\n{shown}");
 
-        press(&mut app, KeyCode::Char('4'));
-        let shown = screen(&app, 100, 40);
+        to_tab(&mut app, 3);
+        let shown = screen(&app, 100, 50);
         assert!(
             !shown.contains("newest push") && shown.contains("reviewing it again"),
             "a re-review of the head is not a newer push:\n{shown}"
@@ -8301,13 +7265,13 @@ mod pr_view_tests {
             bot.reviewing = true;
         }
         app.pr_loaded(path, Ok(Some(pr)));
-        let shown = screen(&app, 100, 40);
+        let shown = screen(&app, 100, 50);
         assert!(
             !shown.contains("newest push") && shown.contains("reviewing it again"),
             "the Overview says what the tab says:\n{shown}"
         );
-        press(&mut app, KeyCode::Char('2'));
-        let shown = screen(&app, 100, 40);
+        to_tab(&mut app, 1);
+        let shown = screen(&app, 100, 50);
         assert!(
             shown.contains("os ubuntu-latest") && shown.contains("os windows-latest"),
             "names use the room the row has:\n{shown}"
@@ -8319,8 +7283,8 @@ mod pr_view_tests {
                     .any(|r| r.trim_start_matches(['│', ' ']).starts_with("h non-zero")),
             "logs wrap at words:\n{shown}"
         );
-        press(&mut app, KeyCode::Char('3'));
-        let shown = screen(&app, 100, 40);
+        to_tab(&mut app, 2);
+        let shown = screen(&app, 100, 50);
         assert!(
             !shown
                 .lines()
@@ -8349,9 +7313,9 @@ mod pr_view_tests {
             ..Thread::default()
         });
         app.pr_loaded(path, Ok(Some(pr)));
-        press(&mut app, KeyCode::Char('3'));
+        to_tab(&mut app, 2);
         press(&mut app, KeyCode::Char('j'));
-        let shown = screen(&app, 100, 40);
+        let shown = screen(&app, 100, 50);
         let row = shown
             .lines()
             .find(|r| r.contains("copilot"))
@@ -8381,22 +7345,22 @@ mod pr_view_tests {
             bot.findings[0].title = "Update the description for `WorkflowStatus.Suspended`".into();
         }
         app.pr_loaded(path, Ok(Some(pr)));
-        press(&mut app, KeyCode::Char('2'));
-        let shown = screen(&app, 100, 40);
+        to_tab(&mut app, 1);
+        let shown = screen(&app, 100, 50);
         assert!(
             shown.contains("   \"schemaVersion\": 2,"),
             "a log keeps its indent:\n{shown}"
         );
-        press(&mut app, KeyCode::Char('3'));
-        let shown = screen(&app, 100, 40);
+        to_tab(&mut app, 2);
+        let shown = screen(&app, 100, 50);
         assert!(
             shown.contains("| Files with missing lines | Patch % |")
                 && shown.contains("operator.go ❌"),
             "a table reads as text, links as their words and :x: as its mark:\n{shown}"
         );
         assert!(!shown.contains("](https"), "{shown}");
-        press(&mut app, KeyCode::Char('4'));
-        let shown = screen(&app, 100, 40);
+        to_tab(&mut app, 3);
+        let shown = screen(&app, 100, 50);
         assert!(
             shown.contains("WorkflowStatus.Suspended") && !shown.contains("`WorkflowStatus"),
             "a title's code shows without its backticks:\n{shown}"
@@ -8419,8 +7383,8 @@ mod pr_view_tests {
                     .into();
         }
         app.pr_loaded(path, Ok(Some(pr)));
-        press(&mut app, KeyCode::Char('4'));
-        let shown = screen(&app, 100, 40);
+        to_tab(&mut app, 3);
+        let shown = screen(&app, 100, 50);
         // The screen has a cell a char, so a wide char's filler is a space.
         let text: String = shown.split_whitespace().collect();
         for words in [
@@ -8447,8 +7411,8 @@ mod pr_view_tests {
             ..BotReview::default()
         });
         app.pr_loaded(path, Ok(Some(pr)));
-        press(&mut app, KeyCode::Char('4'));
-        let shown = screen(&app, 100, 40);
+        to_tab(&mut app, 3);
+        let shown = screen(&app, 100, 50);
         assert!(
             shown.contains("CodeRabbit is reviewing this PR for the first time."),
             "{shown}"
@@ -8475,7 +7439,7 @@ mod pr_view_tests {
                 .into();
         pr.checks[1].outcome = Checked::Skipped;
         app.pr_loaded(path, Ok(Some(pr)));
-        press(&mut app, KeyCode::Char('2'));
+        to_tab(&mut app, 1);
         let shown = screen(&app, 100, 60);
         // The window's rows run on as one text, wherever a heading wraps.
         let text = shown
@@ -8543,7 +7507,7 @@ mod pr_view_tests {
             shown.contains("1 comment") && !shown.contains("1 suggestion"),
             "{shown}"
         );
-        press(&mut app, KeyCode::Char('2'));
+        to_tab(&mut app, 1);
         let shown = screen(&app, 200, 40);
         assert!(
             shown.contains("treetop reads the logs of the first 5 failed checks"),
@@ -8575,7 +7539,7 @@ mod pr_view_tests {
             shown.contains("review threads could not be read: HTTP 502"),
             "a failed read is not an empty one:\n{shown}"
         );
-        press(&mut app, KeyCode::Char('3'));
+        to_tab(&mut app, 2);
         let shown = screen(&app, 200, 40);
         assert!(
             shown.contains("review threads could not be read: HTTP 502"),
@@ -8593,9 +7557,7 @@ mod window_tests {
     fn drawn(app: &App, width: u16, height: u16) -> Buffer {
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
-        terminal
-            .draw(|frame| draw(frame, app, None, None, None))
-            .unwrap();
+        terminal.draw(|frame| draw(frame, app, None, None)).unwrap();
         terminal.backend().buffer().clone()
     }
 
@@ -8615,22 +7577,19 @@ mod window_tests {
     }
 
     #[test]
-    fn the_window_under_the_table_shows_the_tree_under_the_cursor_and_its_info() {
+    fn the_window_shows_the_tree_under_the_cursor_and_its_info() {
         let mut app = on("4");
         app.tab = WindowTab::Info;
         let shown = lines(&drawn(&app, 200, 50));
         let title = shown
             .iter()
-            .position(|l| l.starts_with("┌ Tree 4 · me/anb-41-inbox-rail "))
+            .position(|l| l.contains("┌ [1] Tree 4 · me/anb-41-inbox-rail "))
             .unwrap_or_else(|| panic!("the window's title:\n{}", shown.join("\n")));
-        let table_ends = shown.iter().position(|l| l.starts_with('└')).unwrap();
-        assert!(title > table_ends, "the window is under the table");
-        // The info tab holds the lines the detail pane held.
         for label in ["agents", "ports", "processes"] {
             assert!(
                 shown[title..]
                     .iter()
-                    .any(|l| l.starts_with(&format!("│ {label} "))),
+                    .any(|l| l.contains(&format!("││ {label} "))),
                 "{label} in the info:\n{}",
                 shown.join("\n")
             );
@@ -8641,7 +7600,7 @@ mod window_tests {
         assert!(
             shown
                 .iter()
-                .any(|l| l.starts_with("┌ Tree 2 · me/help-columns "))
+                .any(|l| l.contains("┌ [1] Tree 2 · me/help-columns "))
         );
     }
 
@@ -8663,26 +7622,29 @@ mod window_tests {
             .height;
         let corner = |app: &App, title: &str| {
             let buffer = drawn(app, 200, 50);
-            let row = lines(&buffer)
-                .iter()
-                .position(|l| l.starts_with(title))
-                .unwrap();
-            buffer[(0, u16::try_from(row).unwrap())].fg
+            let shown = lines(&buffer);
+            let row = shown.iter().position(|l| l.contains(title)).unwrap();
+            let column = shown[row].split(title).next().unwrap().chars().count();
+            buffer[(u16::try_from(column).unwrap(), u16::try_from(row).unwrap())].fg
         };
-        let (table, normal, insert) = (
-            Mode::Table.color(),
+        let (panel, normal, insert) = (
+            Mode::Panel.color(),
             Mode::Normal.color(),
             Mode::Insert.color(),
         );
-        assert!(table != normal && normal != insert && insert != table);
+        assert!(panel != normal && normal != insert && insert != panel);
         assert_ne!(normal, theme().title, "no orange");
-        assert_eq!(corner(&app, "┌ Trees "), normal, "the table's is green too");
-        assert_eq!(corner(&app, "┌ Tree 4 "), theme().border);
+        assert_eq!(
+            corner(&app, "┌ [2] Trees "),
+            normal,
+            "a panel's is green too"
+        );
+        assert_eq!(corner(&app, "┌ [1] Tree 4 "), theme().border);
         app.is_window_focused = true;
-        assert_eq!(corner(&app, "┌ Trees "), theme().border);
-        assert_eq!(corner(&app, "┌ Tree 4 "), normal);
+        assert_eq!(corner(&app, "┌ [2] Trees "), theme().border);
+        assert_eq!(corner(&app, "┌ [1] Tree 4 "), normal);
         app.is_inserting = true;
-        assert_eq!(corner(&app, "┌ Tree 4 "), insert);
+        assert_eq!(corner(&app, "┌ [1] Tree 4 "), insert);
     }
 
     #[test]
@@ -8693,7 +7655,7 @@ mod window_tests {
         for width in [40, 60, 70] {
             let shown = lines(&drawn(&app, width, 30));
             let bar = shown.last().unwrap();
-            assert!(bar.starts_with(" TABLE "), "{width} columns: {bar}");
+            assert!(bar.starts_with(" 1 MARKED "), "{width} columns: {bar}");
         }
     }
 
@@ -8717,7 +7679,7 @@ mod window_tests {
             }
         };
         let (corner, bar) = bottom(&app);
-        assert!(bar.starts_with(" TABLE "), "{bar}");
+        assert!(bar.starts_with(" PANEL 2 "), "{bar}");
         keyless(&bar);
         assert!(
             bar.trim_end().ends_with("treetop"),
@@ -8758,7 +7720,7 @@ mod window_tests {
         let shown = lines(&drawn(&app, 200, 50));
         let row = shown
             .iter()
-            .position(|l| l.starts_with("│ chat ") && l.contains(" info "))
+            .position(|l| l.contains("│ chat ") && l.contains(" info "))
             .unwrap();
         let column = shown[row]
             .find(" info ")
@@ -8778,72 +7740,6 @@ mod window_tests {
     }
 
     #[test]
-    fn the_table_is_as_tall_as_its_rows_and_the_window_takes_the_rest() {
-        let app = on("4");
-        // Narrower than the column beside it needs.
-        let shown = lines(&drawn(&app, 179, 50));
-        // The window under the table takes the rest, down to the bar.
-        let window = shown
-            .iter()
-            .position(|l| l.starts_with("┌ Tree 4 "))
-            .unwrap();
-        assert!(shown[window - 1].starts_with('└'), "{}", shown.join("\n"));
-        // The table ends at its last tree, with no rows held empty under it.
-        assert!(
-            shown[window - 2].contains("me/port-menu"),
-            "{}",
-            shown.join("\n")
-        );
-        assert!(shown[48].starts_with('└'), "{}", shown.join("\n"));
-        // Wide enough for the column beside it, the table is as tall as
-        // ever, so the window under it keeps its height.
-        let wide = lines(&drawn(&app, 200, 50));
-        let below = wide
-            .iter()
-            .position(|l| l.starts_with("┌ Tree 4 "))
-            .unwrap();
-        assert_eq!(below, window, "{}", wide.join("\n"));
-        // Too short for both, the table takes the screen, and a tree's chat
-        // floats in a popup instead.
-        let short = lines(&drawn(&app, 200, 12));
-        assert!(
-            !short.iter().any(|l| l.contains("┌ Tree 4 ")),
-            "{}",
-            short.join("\n")
-        );
-        assert_eq!(window_chat_area(&app, Rect::new(0, 0, 200, 12)), None);
-    }
-
-    #[test]
-    fn the_window_takes_four_fifths_of_the_screen_while_it_has_the_keys() {
-        let mut app = on("4");
-        // Trees enough that the table is taller than a fifth of the screen.
-        app.trees.extend((20..30).map(|n| {
-            crate::marks::tests::tree(
-                &format!("/pool/{n}/app"),
-                &n.to_string(),
-                &format!("me/work-{n}"),
-                Vec::new(),
-            )
-        }));
-        let top = |app: &App| {
-            lines(&drawn(app, 200, 50))
-                .iter()
-                .position(|l| l.starts_with("┌ Tree 4 "))
-                .unwrap()
-        };
-        let table = top(&app);
-        // Given the keys, the window grows to four fifths of the 49 rows
-        // above the bar, and the table keeps the rest.
-        app.is_window_focused = true;
-        assert_eq!(top(&app), 9);
-        // Back on the table, the window is the size it was.
-        app.is_window_focused = false;
-        assert_eq!(top(&app), table);
-        assert!(table > 10, "the table is taller than a fifth: {table}");
-    }
-
-    #[test]
     fn a_tree_chat_floats_only_while_it_has_the_keys_where_the_window_cannot_show() {
         let mut app = on("4");
         let short = Rect::new(0, 0, 80, 10);
@@ -8851,7 +7747,7 @@ mod window_tests {
         // Shown in the window where there is one, keys or not.
         assert!(!floats(&app, false, tall));
         // With nowhere to show it and the keys elsewhere, it stays hidden
-        // rather than cover what has them: the table on a short terminal,
+        // rather than cover what has them: the panels on a small terminal,
         // the Issues screen or its picker.
         assert!(!floats(&app, false, short));
         app.is_issues = true;
@@ -8900,7 +7796,8 @@ mod window_tests {
         let doing = shown.iter().position(|l| l.contains("◌ Build it")).unwrap();
         assert!(shown[doing - 1].contains("✓ Audit it"));
         assert!(shown[doing + 1].contains("· Verify it"));
-        let x = u16::try_from(shown[doing].find("Build").unwrap()).unwrap();
+        let before = shown[doing].split("Build").next().unwrap();
+        let x = u16::try_from(before.chars().count()).unwrap();
         assert_eq!(
             buffer[(x, u16::try_from(doing).unwrap())].bg,
             theme().cursor.bg.unwrap_or_default(),
@@ -8913,7 +7810,7 @@ mod window_tests {
         let shown = lines(&drawn(&app, 200, 50));
         let title = shown
             .iter()
-            .position(|l| l.starts_with("┌ Tree 4 "))
+            .position(|l| l.contains("┌ [1] Tree 4 "))
             .unwrap();
         assert!(
             shown[title + 2].contains(" diff ") && shown[title + 2].contains("tree 4"),
@@ -8954,74 +7851,6 @@ mod window_tests {
     }
 
     #[test]
-    fn a_double_shows_two_windows_marked_and_one_at_a_time_when_narrow() {
-        let mut app = on("4");
-        app.handle_key(ratatui::crossterm::event::KeyEvent::new(
-            ratatui::crossterm::event::KeyCode::Char('\\'),
-            ratatui::crossterm::event::KeyModifiers::CONTROL,
-        ));
-        let cursor = app.window_tree().unwrap().name.clone();
-        let shown = lines(&drawn(&app, 200, 50));
-        let titles = shown
-            .iter()
-            .find(|l| l.starts_with("┌ ◧ Tree 4 "))
-            .unwrap_or_else(|| panic!("{}", shown.join("\n")));
-        assert!(
-            titles.contains(&format!("┌ ◨ Tree {cursor} ")),
-            "both side by side: {titles}"
-        );
-        let row = |name: &str| {
-            shown
-                .iter()
-                .find(|l| l.starts_with(&format!("│  {name}")))
-                .cloned()
-                .unwrap_or_default()
-        };
-        assert!(row("4◧").contains("leased"), "{}", shown.join("\n"));
-        // A tree shown in both windows carries both marks.
-        app.select_tree("4");
-        let shown = lines(&drawn(&app, 200, 50));
-        assert!(
-            shown.iter().any(|l| l.starts_with("│  4◧◨")),
-            "{}",
-            shown.join("\n")
-        );
-        app.select_tree(&cursor);
-        assert!(row(&format!("{cursor}◨")).contains("leased"));
-        // The other window's diff reads once it has the keys, and says so.
-        if let Some(other) = app.other.as_mut() {
-            other.tab = WindowTab::Diff;
-        }
-        let shown = lines(&drawn(&app, 200, 50)).join("\n");
-        assert!(
-            shown.contains("the diff reads once this window has the keys"),
-            "{shown}"
-        );
-        // Too narrow for both, the window the cursor drives shows alone.
-        let shown = lines(&drawn(&app, 120, 50)).join("\n");
-        assert!(
-            shown.contains(&format!("┌ ◨ 2 of 2 · Tree {cursor} ")),
-            "{shown}"
-        );
-        assert!(!shown.contains("┌ ◧"), "{shown}");
-    }
-
-    #[test]
-    fn the_two_windows_are_the_same_width_so_one_chat_size_fits_both() {
-        let mut app = on("4");
-        app.handle_key(ratatui::crossterm::event::KeyEvent::new(
-            ratatui::crossterm::event::KeyCode::Char('\\'),
-            ratatui::crossterm::event::KeyModifiers::CONTROL,
-        ));
-        for width in [200, 201] {
-            let (cursor, other) = pane_areas(&app, Rect::new(0, 0, width, 30));
-            let other = other.unwrap();
-            assert_eq!(cursor.width, other.width, "at {width} columns");
-            assert!(cursor.right().max(other.right()) <= width);
-        }
-    }
-
-    #[test]
     fn a_new_agents_form_and_its_start_take_the_window_the_cursor_drives() {
         let mut app = on("4");
         app.handle_key(ratatui::crossterm::event::KeyEvent::from(
@@ -9030,10 +7859,8 @@ mod window_tests {
         let shown = lines(&drawn(&app, 200, 50));
         let window = shown
             .iter()
-            .position(|l| l.starts_with("┌ New agent "))
+            .position(|l| l.contains("┌ [1] New agent "))
             .unwrap_or_else(|| panic!("{}", shown.join("\n")));
-        let table_ends = shown.iter().position(|l| l.starts_with('└')).unwrap();
-        assert!(window > table_ends, "under the table, not over it");
         assert!(
             shown[window..]
                 .iter()
@@ -9050,7 +7877,6 @@ mod window_tests {
             key: Some(key.clone()),
             failed: None,
             leases: true,
-            side: None,
         });
         app.job_step(key.clone(), "lease");
         app.job_step(key.clone(), "branch");
@@ -9083,7 +7909,6 @@ mod window_tests {
             key: Some("/pool/4/app".into()),
             failed: None,
             leases: false,
-            side: None,
         });
         let shown = lines(&drawn(&app, 200, 50)).join("\n");
         assert!(shown.contains("◌ start the agent"), "{shown}");
@@ -9091,32 +7916,14 @@ mod window_tests {
     }
 
     #[test]
-    fn a_prompt_opened_over_a_start_is_drawn_and_a_double_keeps_its_other_tree() {
+    fn a_prompt_opened_over_a_start_is_drawn() {
         let mut app = on("4");
-        app.handle_key(ratatui::crossterm::event::KeyEvent::new(
-            ratatui::crossterm::event::KeyCode::Char('\\'),
-            ratatui::crossterm::event::KeyModifiers::CONTROL,
-        ));
-        app.handle_key(ratatui::crossterm::event::KeyEvent::from(
-            ratatui::crossterm::event::KeyCode::Char('N'),
-        ));
-        let shown = lines(&drawn(&app, 200, 50));
-        let titles = shown
-            .iter()
-            .find(|l| l.contains("New agent"))
-            .unwrap_or_else(|| panic!("{}", shown.join("\n")));
-        assert!(
-            titles.contains("┌ ◧ Tree 4 "),
-            "the other window keeps its tree: {titles}"
-        );
-        app.prompt = None;
         app.opening = Some(Opening {
             agent: "fix login".into(),
             tree: "new".into(),
             key: Some("(new tree 1)".into()),
             failed: None,
             leases: true,
-            side: None,
         });
         app.handle_key(ratatui::crossterm::event::KeyEvent::from(
             ratatui::crossterm::event::KeyCode::Char(':'),
@@ -9127,112 +7934,17 @@ mod window_tests {
     }
 
     #[test]
-    fn a_start_stays_in_the_window_it_was_asked_from_and_the_form_in_its_borders() {
-        use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-        let ctrl = |app: &mut App, c: char| {
-            app.handle_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL));
-        };
-        let mut app = on("4");
-        ctrl(&mut app, '\\');
-        app.handle_key(KeyEvent::from(KeyCode::Char('N')));
-        app.handle_key(KeyEvent::from(KeyCode::Char('x')));
-        app.handle_key(KeyEvent::from(KeyCode::Enter));
-        assert!(app.window_start().is_some());
-        let started_on = app.side;
-        // The keys go round to the other window and back; the start stays.
-        for _ in 0..2 {
-            ctrl(&mut app, 'q');
-            let shown = lines(&drawn(&app, 200, 50));
-            let titles = shown
-                .iter()
-                .find(|l| l.contains("New agent"))
-                .unwrap_or_else(|| panic!("{}", shown.join("\n")));
-            let mark = SIDES[started_on];
-            assert!(titles.contains(&format!("┌ {mark} New agent ")), "{titles}");
-        }
-        // Esc reaches the window with the keys, not the start.
-        app.handle_key(KeyEvent::from(KeyCode::Esc));
-        assert!(app.window_start().is_some(), "the start is still shown");
+    fn a_new_agents_form_keeps_inside_its_windows_border() {
+        use ratatui::crossterm::event::{KeyCode, KeyEvent};
         // On a short terminal the form keeps inside its window's border.
         let mut app = on("4");
         app.handle_key(KeyEvent::from(KeyCode::Char('N')));
         let shown = lines(&drawn(&app, 80, 20));
         assert!(
-            shown.iter().any(|l| l.starts_with("┌ New agent ")),
+            shown.iter().any(|l| l.starts_with("┌ [1] New agent ")),
             "{}",
             shown.join("\n")
         );
-    }
-
-    #[test]
-    fn zoomed_to_the_windows_the_table_keeps_their_rows() {
-        let mut app = on("4");
-        // Zoomed to the windows, the table keeps only the window's tree.
-        app.zoom = Some(Zoom::Windows);
-        let shown = lines(&drawn(&app, 200, 50));
-        assert!(
-            shown[0].starts_with("┌ Trees · ^F shows them all "),
-            "{}",
-            shown[0]
-        );
-        assert!(
-            shown[2].contains("me/anb-41-inbox-rail"),
-            "{}",
-            shown.join("\n")
-        );
-        assert!(shown[3].starts_with('└'), "one row: {}", shown.join("\n"));
-        assert!(
-            shown[4].starts_with("┌ Tree 4 "),
-            "the window takes the rest"
-        );
-        // In a double, both windows' trees, however far apart in the list.
-        app.other = Some(crate::app::OtherWindow {
-            path: "/pool/9/app".into(),
-            tab: WindowTab::Info,
-        });
-        app.side = 0;
-        let shown = lines(&drawn(&app, 200, 50));
-        assert!(
-            shown[2].contains("me/anb-41-inbox-rail"),
-            "{}",
-            shown.join("\n")
-        );
-        assert!(shown[3].contains("me/port-menu"), "{}", shown.join("\n"));
-        assert!(shown[4].starts_with('└'), "{}", shown.join("\n"));
-    }
-
-    #[test]
-    fn zoomed_the_table_is_the_screen_treetop_had_before_its_windows() {
-        let mut app = on("4");
-        app.zoom = Some(Zoom::Table);
-        let shown = lines(&drawn(&app, 200, 50));
-        // The table's header at the top, unboxed, as it always was.
-        assert!(shown[0].starts_with("  #    STATUS"), "{}", shown[0]);
-        // The detail pane boxed under it, its last 12 rows above the bar.
-        assert!(shown[37].starts_with('┌'), "{}", shown.join("\n"));
-        assert!(shown[38].starts_with("│/pool/4/app"), "{}", shown[38]);
-        assert!(shown[48].starts_with('└'));
-        // Its bar names the table's mode, with no keys.
-        assert!(shown[49].starts_with(" TABLE "), "{}", shown[49]);
-        assert!(!shown[49].contains("^Q"), "{}", shown[49]);
-        // Zoomed to the windows on a terminal too short for them, nothing is
-        // folded away.
-        app.zoom = Some(Zoom::Windows);
-        let shown = lines(&drawn(&app, 200, 8)).join("\n");
-        assert!(!shown.contains("^F shows them all"), "{shown}");
-        assert!(shown.contains("me/fix-login"), "{shown}");
-    }
-
-    #[test]
-    fn zoomed_to_the_table_its_rows_carry_no_window_marks() {
-        let mut app = on("4");
-        app.handle_key(ratatui::crossterm::event::KeyEvent::new(
-            ratatui::crossterm::event::KeyCode::Char('\\'),
-            ratatui::crossterm::event::KeyModifiers::CONTROL,
-        ));
-        app.zoom = Some(Zoom::Table);
-        let shown = lines(&drawn(&app, 200, 50)).join("\n");
-        assert!(!shown.contains('◧') && !shown.contains('◨'), "{shown}");
     }
 
     #[test]
@@ -9293,7 +8005,7 @@ mod window_tests {
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(200, 50)).unwrap();
         terminal
-            .draw(|frame| draw(frame, &app, None, None, None))
+            .draw(|frame| draw(frame, &app, None, None))
             .unwrap();
         let cursor = terminal.get_cursor_position().unwrap();
         let shown = lines(terminal.backend().buffer());
@@ -9344,7 +8056,7 @@ mod window_tests {
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(200, 50)).unwrap();
         terminal
-            .draw(|frame| draw(frame, &app, None, None, None))
+            .draw(|frame| draw(frame, &app, None, None))
             .unwrap();
         let cursor = terminal.get_cursor_position().unwrap();
         let shown = lines(terminal.backend().buffer());
@@ -9372,12 +8084,12 @@ mod window_tests {
     #[test]
     fn the_table_is_not_marked_while_a_form_or_the_palette_has_the_keys() {
         let mut app = on("4");
-        // The table's corner.
+        // [2]'s corner.
         let table = |app: &App| {
             let buffer = drawn(app, 200, 50);
             buffer[(0, 1)].fg
         };
-        assert_eq!(table(&app), Mode::Normal.color(), "the table has the keys");
+        assert_eq!(table(&app), Mode::Normal.color(), "the panel has the keys");
         app.handle_key(ratatui::crossterm::event::KeyEvent::from(
             ratatui::crossterm::event::KeyCode::Char('N'),
         ));
@@ -9388,19 +8100,19 @@ mod window_tests {
     }
 }
 
-/// The panels layout (ANB-102): what `layout = "panels"` draws, and that a
-/// screen too small for it keeps the table layout.
+/// The panels (ANB-102, ANB-169): what they draw, side by side, stacked on
+/// a narrow screen and folded on a short one.
 #[cfg(test)]
 mod panels_tests {
     use super::*;
+    use crate::app::tests::press;
     use crate::marks::tests::app;
+    use ratatui::crossterm::event::KeyCode;
 
     fn screen(app: &App, width: u16, height: u16) -> Vec<String> {
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
-        terminal
-            .draw(|frame| draw(frame, app, None, None, None))
-            .unwrap();
+        terminal.draw(|frame| draw(frame, app, None, None)).unwrap();
         let buffer = terminal.backend().buffer().clone();
         (0..height)
             .map(|y| (0..width).map(|x| buffer[(x, y)].symbol()).collect())
@@ -9408,10 +8120,7 @@ mod panels_tests {
     }
 
     fn panels() -> App {
-        let mut app = app();
-        app.look = Look::Panels;
-        app.show_panels(true);
-        app
+        app()
     }
 
     #[test]
@@ -9436,13 +8145,121 @@ mod panels_tests {
     }
 
     #[test]
-    fn a_screen_too_small_for_the_panels_shows_the_table_layout() {
-        for (width, height) in [(119, 46), (160, 30)] {
-            let shown = screen(&panels(), width, height);
+    fn a_narrow_screen_stacks_the_panels_over_the_window() {
+        let shown = screen(&panels(), 119, 46);
+        let all = shown.join("\n");
+        let row = |start: &str| {
+            shown
+                .iter()
+                .position(|l| l.starts_with(start))
+                .unwrap_or_else(|| panic!("{start} is not on screen:\n{all}"))
+        };
+        let (trees, linear) = (row("┌ [2] Trees"), row("┌ [3] Linear"));
+        let (info, window) = (row("┌ [4] Info"), row("┌ [1] Tree 4"));
+        assert!(trees < linear && linear < info && info < window, "{all}");
+        assert!(shown.last().unwrap().starts_with(" PANEL 2 "));
+    }
+
+    #[test]
+    fn a_short_screen_folds_linear_and_info_and_their_number_opens_one_in_place() {
+        for (width, height) in [(100, 30), (200, 25)] {
+            let mut app = panels();
+            let shown = screen(&app, width, height);
             let all = shown.join("\n");
-            assert!(!all.contains("[2] Trees"), "{width}x{height}:\n{all}");
-            assert!(shown[0].starts_with("┌ Trees "), "{width}x{height}:\n{all}");
-            assert!(shown.last().unwrap().starts_with(" TABLE "));
+            let row = |shown: &[String], start: &str| {
+                shown
+                    .iter()
+                    .position(|l| l.starts_with(start) || l.contains(&format!("│{start}")))
+            };
+            assert!(row(&shown, "▸ [3] Linear · ANB-41").is_some(), "{all}");
+            assert!(row(&shown, "▸ [4] Info · tree 4").is_some(), "{all}");
+            let window = row(&shown, "┌ [1] Tree 4")
+                .or_else(|| shown.iter().position(|l| l.contains("┌ [1] Tree 4")))
+                .unwrap();
+            let window_rows =
+                |shown: &[String]| shown.iter().filter(|l| l.contains("│ chat  shell")).count();
+            assert_eq!(window_rows(&shown), 1, "{all}");
+
+            press(&mut app, KeyCode::Char('3'));
+            let shown = screen(&app, width, height);
+            let all = shown.join("\n");
+            assert!(
+                row(&shown, "┌ [3] Linear").is_some(),
+                "{width}x{height}:\n{all}"
+            );
+            assert!(row(&shown, "▸ [4] Info").is_some(), "{all}");
+            assert!(
+                shown[window].contains("┌ [1] Tree 4"),
+                "the window keeps its rows:\n{all}"
+            );
+
+            press(&mut app, KeyCode::Char('2'));
+            let shown = screen(&app, width, height);
+            assert!(row(&shown, "▸ [3] Linear").is_some(), "[2] folds it again");
+        }
+    }
+
+    /// A folded panel still reads: [3]'s title names the issue, and [4]'s
+    /// the tree, what its agent is doing and its unpushed commits.
+    #[test]
+    fn a_folded_panel_says_in_its_title_what_it_holds() {
+        let mut app = with_issue();
+        app.trees[0].work = Some(Work {
+            unpushed: 2,
+            ..Work::default()
+        });
+        let shown = screen(&app, 100, 30);
+        let all = shown.join("\n");
+        let folded = |start: &str| {
+            shown
+                .iter()
+                .find(|l| l.starts_with(start))
+                .unwrap_or_else(|| panic!("{start} is not on screen:\n{all}"))
+        };
+        assert!(
+            folded("▸ [3] Linear").starts_with("▸ [3] Linear · ANB-41 · ANB-41 title "),
+            "{all}"
+        );
+        assert!(
+            folded("▸ [4] Info").starts_with("▸ [4] Info · tree 4 · asks you · 2 unpushed "),
+            "{all}"
+        );
+    }
+
+    #[test]
+    fn a_s_d_f_leave_the_keys_where_they_are_on_a_small_screen() {
+        let mut app = panels();
+        let before = screen(&app, 100, 30);
+        for c in ['a', 's', 'd', 'f'] {
+            press(&mut app, KeyCode::Char(c));
+            assert_eq!((app.panel, app.is_window_focused), (Panel::Trees, false));
+        }
+        assert_eq!(screen(&app, 100, 30), before);
+    }
+
+    #[test]
+    fn a_tiny_screen_has_no_window_and_opens_a_chat_over_the_board() {
+        let mut app = panels();
+        let shown = screen(&app, 72, 18);
+        let all = shown.join("\n");
+        assert!(!all.contains("[1]"), "{all}");
+        assert!(
+            all.contains("[2] Trees") && all.contains("▸ [3] Linear"),
+            "{all}"
+        );
+        // Enter on tree 4 opens its agent's chat, which the main loop gives
+        // the keys; with no window to show it in, it floats over the board,
+        // ready to type to, where a 100x30 screen shows it in [1].
+        assert!(matches!(
+            press(&mut app, KeyCode::Enter),
+            crate::app::Outcome::Chat { ref tree, .. } if tree == "4"
+        ));
+        app.is_window_focused = true;
+        for (width, height, is_floating) in [(72, 18, true), (100, 30, false)] {
+            let screen = Rect::new(0, 0, width, height);
+            app.window_rows = window_chat_area(&app, screen).map_or(0, |area| area.height);
+            assert_eq!(floats(&app, false, screen), is_floating, "{width}x{height}");
+            assert_eq!(app.is_inserting(), is_floating, "{width}x{height}");
         }
     }
 
@@ -9452,9 +8269,7 @@ mod panels_tests {
         let (width, height) = (160, 46);
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
-        terminal
-            .draw(|frame| draw(frame, app, None, None, None))
-            .unwrap();
+        terminal.draw(|frame| draw(frame, app, None, None)).unwrap();
         let buffer = terminal.backend().buffer().clone();
         let mut boxes = Vec::new();
         for y in 0..height {
@@ -9530,7 +8345,7 @@ mod panels_tests {
     /// a terminal of `width` by `height`.
     fn issues_screen(app: &App, width: u16, height: u16) -> issues::Screen {
         let mut screen = issues::Screen::new(vec![std::sync::Arc::new(TwoIssues)], 0, Vec::new());
-        screen.set_panels(issues_on_panels(app, Rect::new(0, 0, width, height)));
+        screen.set_panels(issues_on_panels(Rect::new(0, 0, width, height)));
         for _ in 0..200 {
             screen.poll();
             if screen.current().is_some()
@@ -9576,7 +8391,7 @@ mod panels_tests {
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
         terminal
-            .draw(|frame| draw(frame, app, None, None, Some(screen)))
+            .draw(|frame| draw(frame, app, None, Some(screen)))
             .unwrap();
         terminal.backend().buffer().clone()
     }
@@ -9699,7 +8514,7 @@ mod panels_tests {
         sources: Vec<std::sync::Arc<dyn issues::Backend>>,
     ) -> issues::Screen {
         let mut screen = issues::Screen::new(sources, 0, Vec::new());
-        screen.set_panels(issues_on_panels(app, Rect::new(0, 0, 120, 31)));
+        screen.set_panels(issues_on_panels(Rect::new(0, 0, 120, 31)));
         settle_issues(app, &mut screen, "-1 text");
         screen
     }
@@ -9834,10 +8649,8 @@ mod panels_tests {
     }
 
     #[test]
-    fn issues_too_small_for_the_panels_or_in_the_table_layout_are_the_screen_of_their_own() {
-        let mut table = panels();
-        table.look = Look::Table;
-        for (app, width, height) in [(panels(), 100, 30), (panels(), 119, 45), (table, 160, 45)] {
+    fn issues_too_small_for_the_panels_are_the_screen_of_their_own() {
+        for (app, width, height) in [(panels(), 100, 30), (panels(), 119, 45)] {
             let mut app = app;
             app.is_issues = true;
             let issues = issues_screen(&app, width, height);
@@ -9900,7 +8713,7 @@ mod panels_tests {
     /// read into [1].
     fn writable_screen(app: &App) -> issues::Screen {
         let mut screen = issues::Screen::new(vec![std::sync::Arc::new(Writable)], 0, Vec::new());
-        screen.set_panels(issues_on_panels(app, Rect::new(0, 0, 160, 45)));
+        screen.set_panels(issues_on_panels(Rect::new(0, 0, 160, 45)));
         for _ in 0..200 {
             screen.poll();
             if drawn_issues(app, &screen, 160, 45).contains("END-1 text") {
@@ -10288,19 +9101,19 @@ mod panels_tests {
         assert!(title.contains("┌ [2] Trees · app ─"), "{title}");
         assert!(!title.contains("zeta"), "{title}");
         assert_eq!(
-            super::usage_tests::click_on(&mut app, 160, 46, "· app "),
+            super::click_tests::click_on(&mut app, 160, 46, "· app "),
             Some(Outcome::Workspaces)
         );
         // Not while a filter is typed, or under the palette.
         app.is_filtering = true;
         assert_eq!(
-            super::usage_tests::click_on(&mut app, 160, 46, "· app "),
+            super::click_tests::click_on(&mut app, 160, 46, "· app "),
             None
         );
         app.is_filtering = false;
         app.open_palette();
         assert_eq!(
-            super::usage_tests::click_on(&mut app, 160, 46, "· app "),
+            super::click_tests::click_on(&mut app, 160, 46, "· app "),
             None
         );
         app.palette = None;
@@ -10439,13 +9252,6 @@ mod panels_tests {
         let row = &rows[at("plan 1")];
         assert!(row.contains("asks you"), "{row}");
         assert!(rows[at("plan 2")].contains("idle"), "{all}");
-        // The table layout has them too, under STATUS and BRANCH.
-        app.look = Look::Table;
-        app.show_panels(false);
-        let shown = screen(&app, 160, 46);
-        let row = shown.iter().find(|l| l.contains("plan 1")).unwrap();
-        assert!(row.contains("asks you"), "{row}");
-        assert!(shown.iter().any(|l| l.contains("planning")), "{shown:?}");
     }
 
     #[test]
@@ -10463,7 +9269,7 @@ mod panels_tests {
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(160, 46)).unwrap();
         terminal
-            .draw(|frame| draw(frame, &app, None, None, None))
+            .draw(|frame| draw(frame, &app, None, None))
             .unwrap();
         let buffer = terminal.backend().buffer().clone();
         let row = |y: u16| {
@@ -10724,7 +9530,7 @@ mod panels_tests {
 
     #[test]
     fn a_click_on_linear_reads_its_issue_its_status_or_its_project() {
-        let click = super::usage_tests::click_on;
+        let click = super::click_tests::click_on;
         let mut app = with_issue();
         click(&mut app, 160, 46, "In Progress");
         assert!(app.statuses.is_some() && app.panel == Panel::Linear);
@@ -10859,7 +9665,7 @@ mod panels_tests {
         app.is_help = true;
         for (width, height) in [(120, 31), (160, 46), (220, 60)] {
             let shown = screen(&app, width, height).join("\n");
-            for (_, keys) in PANELS_HELP {
+            for (_, keys) in HELP {
                 for (hints, does) in keys {
                     let key = joined(&app.keymap, hints, " ");
                     assert!(
@@ -10868,6 +9674,70 @@ mod panels_tests {
                     );
                 }
             }
+        }
+    }
+
+    /// On a screen too short for it the `?` overlay scrolls with j and k,
+    /// its bottom border saying so, so every key is still reachable.
+    #[test]
+    fn the_help_scrolls_every_key_into_view_on_a_small_screen() {
+        for (width, height) in [(100, 30), (72, 18)] {
+            let mut app = panels();
+            app.is_help = true;
+            let first = screen(&app, width, height).join("\n");
+            assert!(first.contains("j/k scroll"), "{width}x{height}:\n{first}");
+            let mut seen = first;
+            for _ in 0..80 {
+                press(&mut app, KeyCode::Char('j'));
+                assert!(app.is_help, "j scrolls rather than closing");
+                seen.push_str(&screen(&app, width, height).join("\n"));
+            }
+            for (_, keys) in HELP {
+                for (hints, does) in keys {
+                    let key = joined(&app.keymap, hints, " ");
+                    assert!(
+                        seen.contains(&format!(" {key:<7} {does}")),
+                        "{width}x{height} {key} {does}"
+                    );
+                }
+            }
+            press(&mut app, KeyCode::Char('k'));
+            assert!(app.is_help, "k scrolls back");
+            press(&mut app, KeyCode::Esc);
+            assert!(!app.is_help, "any other key closes it");
+        }
+    }
+
+    /// Each of the overlay's layouts, drawn, heads its columns with the
+    /// groups it counts out and draws every group's heading once, so none
+    /// is left over for its last column to take.
+    #[test]
+    fn every_help_layout_places_each_group_once() {
+        let names: Vec<String> = HELP.iter().map(|(name, _)| format!(" {name}")).collect();
+        for sizes in HELP_COLUMNS {
+            let (lines, _) = help_layout(&HELP, &[sizes], usize::MAX, &Keymap::default());
+            let headings = |line: &Line| -> Vec<String> {
+                line.spans
+                    .iter()
+                    .map(|span| span.content.to_string())
+                    .filter(|content| names.contains(content))
+                    .collect()
+            };
+            let tops: Vec<String> = sizes
+                .iter()
+                .scan(0, |at, size| {
+                    let top = names[*at].clone();
+                    *at += size;
+                    Some(top)
+                })
+                .collect();
+            assert_eq!(headings(&lines[0]), tops, "{sizes:?}");
+            let mut drawn: Vec<String> = lines.iter().flat_map(headings).collect();
+            drawn.sort();
+            let mut all = names.clone();
+            all.sort();
+            assert_eq!(drawn, all, "{sizes:?}");
+            assert_eq!(sizes.iter().sum::<usize>(), HELP.len(), "{sizes:?}");
         }
     }
 
@@ -10943,10 +9813,6 @@ mod panels_tests {
             !bar.contains("1 waiting") && !bar.contains("  2 need you"),
             "{bar}"
         );
-        app.look = Look::Table;
-        app.show_panels(false);
-        let bar = screen(&app, 220, 46).pop().unwrap();
-        assert!(bar.contains("1 waiting  2 need you"), "{bar}");
     }
 
     #[test]
@@ -10990,7 +9856,7 @@ mod panels_tests {
     }
 
     #[test]
-    fn the_help_in_the_panels_is_theirs_and_in_the_table_layout_its_own() {
+    fn the_help_lists_the_panels_keys_and_not_the_retired_ones() {
         let mut app = panels();
         app.is_help = true;
         let shown = screen(&app, 220, 60).join("\n");
@@ -11015,13 +9881,6 @@ mod panels_tests {
         ] {
             assert!(!shown.contains(gone), "{gone}:\n{shown}");
         }
-        app.look = Look::Table;
-        app.show_panels(false);
-        let shown = screen(&app, 220, 60).join("\n");
-        assert!(
-            shown.contains("zoom table") && !shown.contains("next needing you"),
-            "{shown}"
-        );
     }
 
     #[test]
@@ -11155,9 +10014,7 @@ mod panels_tests {
         let (width, height) = (182, 46);
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
-        terminal
-            .draw(|frame| draw(frame, app, None, None, None))
-            .unwrap();
+        terminal.draw(|frame| draw(frame, app, None, None)).unwrap();
         let buffer = terminal.backend().buffer();
         let is_at = |x: u16, y: u16| {
             let mut cells = label.chars().zip(x..);

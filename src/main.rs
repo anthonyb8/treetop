@@ -87,12 +87,9 @@ type Term = Terminal<CrosstermBackend<Stdout>>;
 const TICK: Duration = Duration::from_millis(100);
 /// The tick while a chat is open, so what is typed echoes without a lag.
 const CHAT_TICK: Duration = Duration::from_millis(16);
-/// How long the cursor rests on a tree before the window under the table
+/// How long the cursor rests on a tree before the window
 /// opens its chat, so moving down the list starts no chat on the way.
 const WINDOW_REST: Duration = Duration::from_millis(300);
-/// How long before the second window of a double tries again to start a
-/// chat that would not start.
-const OTHER_RETRY: Duration = Duration::from_secs(5);
 /// How often the screen is drawn when nothing has changed, for the listing's
 /// age in the summary.
 const REDRAW: Duration = Duration::from_secs(1);
@@ -119,8 +116,8 @@ fn leave_screen() -> Result<()> {
     Ok(())
 }
 
-/// The size of the terminal a tree's chat runs in: the window under the
-/// table, under its tab bar. Where the screen is too short for that window,
+/// The size of the terminal a tree's chat runs in: the window, under its
+/// tab bar. Where the screen is too short for that window,
 /// the size a popup chat gets.
 fn chat_size(term: &Term, app: &App) -> Result<(u16, u16)> {
     let size = term.size()?;
@@ -161,8 +158,8 @@ fn is_window_chat(chat: &Chat, app: &App) -> bool {
         }
 }
 
-/// Opens an agent's chat with the keys: a tree's in the window under the
-/// table, its tree under the cursor, and the assistant's or a scratch one
+/// Opens an agent's chat with the keys: a tree's in the window, its tree
+/// under the cursor, and the assistant's or a scratch one
 /// in a popup over treetop. Says why where it could not.
 fn open_chat(
     term: &Term,
@@ -213,8 +210,8 @@ fn open_chat(
     Ok(())
 }
 
-/// Shows the chat of the tree under the cursor in the window under the
-/// table, without the keys, once the cursor has rested on it.
+/// Shows the chat of the tree under the cursor in the window, without the
+/// keys, once the cursor has rested on it.
 fn show_in_window(
     term: &Term,
     app: &App,
@@ -235,7 +232,7 @@ fn chat_closed(app: &mut App, agent: &str, tree: &str) -> Result<()> {
     leave_window(app)
 }
 
-/// The window's chat gives the keys back to the table and keeps running
+/// The window's chat gives the keys back to the panel and keeps running
 /// on screen.
 fn leave_window(app: &mut App) -> Result<()> {
     app.is_window_focused = false;
@@ -359,7 +356,7 @@ fn run(
     let mut issues: Option<issues::Screen> = None;
     let mut was_issues = false;
     // Drawn only when something changed, or every REDRAW: drawing the whole
-    // table ten times a second is most of what treetop costs while idle.
+    // screen ten times a second is most of what treetop costs while idle.
     let mut is_stale = true;
     let mut drawn_at = Instant::now();
     let mut keeper = Keeper::default();
@@ -369,12 +366,10 @@ fn run(
     // The sizes the chats' terminals were last given: the window's, and the
     // popup's for the one open in a popup.
     let mut chat_sized: Option<((u16, u16), (u16, u16))> = None;
-    // The tree and tab the window under the table shows, and since when:
+    // The tree and tab the window shows, and since when:
     // its chat, diff or PR opens once the cursor has rested there for
     // WINDOW_REST.
     let mut window_wants: (Option<(PathBuf, app::WindowTab)>, Instant) = (None, Instant::now());
-    // The second window's chat last started behind the screen, and when.
-    let mut other_tried: (Option<Vec<String>>, Instant) = (None, Instant::now());
     // A scratch chat starting, and those being deleted, off this thread.
     let mut starting_scratch: Option<mpsc::Receiver<Result<scratch::Scratch, String>>> = None;
     // The chat starting is a planning chat, for where its outcome is said.
@@ -582,7 +577,7 @@ fn run(
             if let Some(screen) = issues.as_mut() {
                 // Set before the keys that follow, as the screen is drawn.
                 let size = term.size()?;
-                let is_panels = ui::issues_on_panels(app, Rect::new(0, 0, size.width, size.height));
+                let is_panels = ui::issues_on_panels(Rect::new(0, 0, size.width, size.height));
                 screen.set_panels(is_panels);
                 if let Some(id) = app.open_issue.take() {
                     screen.show_issue(&id);
@@ -778,7 +773,7 @@ fn run(
                 }
             }
         }
-        // The window under the table follows the cursor: the chat of the
+        // The window follows the cursor: the chat of the
         // tree under it, once the cursor has rested there, so moving down
         // the list opens no chat on the way. Ctrl+Q with nothing open there
         // opens it at once. A chat already open on the window's tree stays,
@@ -788,10 +783,6 @@ fn run(
             let here = app.window_tree().map(|t| (t.path.clone(), app.shown_tab()));
             if here != window_wants.0 {
                 window_wants = (here, Instant::now());
-                // A double is kept as the cursor leaves it, for a restart.
-                if app.other.is_some() {
-                    app.save_layout();
-                }
             }
             let is_rested = app.is_window_focused || window_wants.1.elapsed() >= WINDOW_REST;
             let wanted = app.window_chat();
@@ -815,24 +806,6 @@ fn run(
             }
             if is_rested {
                 app.sync_window();
-            }
-            // The second window of a double shows its chat or shell live,
-            // run behind the one with the keys; one that will not start is
-            // tried again every OTHER_RETRY rather than on every pass.
-            if let Some((command, agent, tree)) = app.other_chat()
-                && chats.running(&command).is_none()
-                && (other_tried.0.as_ref() != Some(&command)
-                    || other_tried.1.elapsed() >= OTHER_RETRY)
-            {
-                let size = chat_size(term, app)?;
-                let hints = app.other_plugin().and_then(plugin::screen_of);
-                if chats
-                    .run_behind(&command, size, (agent, tree), hints)
-                    .is_ok()
-                {
-                    is_stale = true;
-                }
-                other_tried = (Some(command), Instant::now());
             }
         }
         let pumped = chats.pump();
@@ -861,8 +834,7 @@ fn run(
             }
             is_stale = true;
         }
-        // A resize, or the windows split or joined, changes the room a chat
-        // has, before it is drawn there.
+        // A resize changes the room a chat has, before it is drawn there.
         let sizes = (chat_size(term, app)?, popup_size(term)?);
         if chat_sized != Some(sizes) {
             let ((rows, cols), (popup_rows, popup_cols)) = sizes;
@@ -881,18 +853,6 @@ fn run(
             let size = term.size()?;
             app.window_rows = ui::window_chat_area(app, Rect::new(0, 0, size.width, size.height))
                 .map_or(0, |area| area.height);
-            app.measure_usage(ui::usage_overflow(
-                app,
-                Rect::new(0, 0, size.width, size.height),
-            ));
-            app.show_usage(ui::has_usage_column(
-                app,
-                Rect::new(0, 0, size.width, size.height),
-            ));
-            app.show_panels(ui::has_panels(
-                app,
-                Rect::new(0, 0, size.width, size.height),
-            ));
             // The window's chat asking a question, for number keys to answer.
             app.dialog = chats
                 .open()
@@ -909,10 +869,7 @@ fn run(
                 .filter(|c| app.is_window_focused && is_window_chat(c, app))
                 .and_then(|c| Some(chat::input(&c.screen().contents(), c.hints()?)))
                 .is_some_and(|input| matches!(input, chat::Input::Holding(_)));
-            let other = app
-                .other_chat()
-                .and_then(|(command, ..)| chats.running(&command));
-            term.draw(|frame| ui::draw(frame, app, chats.open(), other, issues.as_ref()))?;
+            term.draw(|frame| ui::draw(frame, app, chats.open(), issues.as_ref()))?;
             is_stale = false;
             drawn_at = Instant::now();
         }
@@ -926,7 +883,7 @@ fn run(
         // A key or a resize: either way the screen is drawn again.
         is_stale = true;
         let event = chat::as_high_f(event::read()?, &app.keymap);
-        // Over the window's chat while the table has the keys, the wheel
+        // Over the window's chat while the panel has the keys, the wheel
         // scrolls it and a click gives it the keys.
         if let &Event::Mouse(mouse) = &event
             && !chat_has_keys(chats, app)
@@ -961,24 +918,18 @@ fn run(
             let mut is_list_click = false;
             match &event {
                 &Event::Key(key) if key.kind != KeyEventKind::Release => {
-                    // Of the global keys a chat takes these four; the rest
+                    // Of the global keys a chat takes these two; the rest
                     // go to it. Claude Code binds no Ctrl+Q, and in raw mode
                     // it is no flow control, so the chat never needs it.
                     let global = app.keymap.action(keys::Context::Global, &key);
                     let is = |action| global == Some(action);
-                    // The palette and zoom are taken from an agent's chat; a
-                    // shell keeps Ctrl+P as its history's previous line,
-                    // and Ctrl+F as cursor-forward and page down.
+                    // The palette is taken from an agent's chat; a shell
+                    // keeps Ctrl+P as its history's previous line.
                     // From a tree's chat only: the assistant's and a scratch
                     // chat's popups belong to no tree, and would cover a
                     // command's dialog.
                     if is(keys::Action::Palette) && !is_popup && open.agent != app::SHELL {
                         app.open_palette();
-                    } else if is(keys::Action::Zoom)
-                        && !ui::is_popup_chat(open)
-                        && open.agent != app::SHELL
-                    {
-                        app.toggle_zoom(app::Zoom::Windows);
                     } else if is(keys::Action::ToWindow) && !is_popup {
                         // Ctrl+Q drops Insert to Normal, the window keeping
                         // the keys and the mouse, for the wheel and a click.
@@ -994,17 +945,6 @@ fn run(
                         let (agent, tree) = (open.agent.clone(), open.tree.clone());
                         chats.hide();
                         chat_closed(app, &agent, &tree)?;
-                    } else if is(keys::Action::Double) {
-                        let from = open.tree.clone();
-                        if let Some(Outcome::Chat {
-                            command,
-                            agent,
-                            tree,
-                        }) = app.next_chat(&from)
-                        {
-                            chats.hide();
-                            open_chat(term, app, chats, &command, agent, tree)?;
-                        }
                     } else {
                         if is_window_chat(open, app) {
                             app.typed_in_window();
@@ -1029,7 +969,7 @@ fn run(
                     let is_click = mouse.kind == MouseEventKind::Down(MouseButton::Left);
                     let is_over =
                         area.is_some_and(|a| a.contains(Position::new(mouse.column, mouse.row)));
-                    // A click outside the window gives the table the keys,
+                    // A click outside the window gives the panel the keys,
                     // and lands there as a click on the list.
                     is_list_click = !is_popup && is_click && !is_over;
                     if is_list_click {
@@ -1063,19 +1003,6 @@ fn run(
                 app.wheel_window(mouse.kind == MouseEventKind::ScrollDown);
                 continue;
             }
-            if is_wheel && ui::is_on_usage(app, screen, mouse) {
-                app.wheel_usage(mouse.kind == MouseEventKind::ScrollDown);
-                continue;
-            }
-            // A click on the Usage column gives it the keys, and a click
-            // anywhere else takes them from it, once nothing floats over it.
-            if mouse.kind == MouseEventKind::Down(MouseButton::Left) && !ui::is_floating(app) {
-                let is_on = ui::is_on_usage(app, screen, mouse);
-                app.click_usage(is_on);
-                if is_on {
-                    continue;
-                }
-            }
             match ui::click(app, screen, mouse) {
                 Some(outcome) => outcome,
                 None => continue,
@@ -1094,10 +1021,10 @@ fn run(
             if key.kind != KeyEventKind::Press {
                 continue;
             }
-            // treetop's help over the Issues panels closes on any key, as
+            // treetop's help over the Issues panels scrolls and closes as
             // it does over its own.
             if app.is_issues && app.is_help {
-                app.is_help = false;
+                app.help_key(key);
                 continue;
             }
             let on_issues = issues
@@ -1165,7 +1092,6 @@ fn run(
                     key: None,
                     failed: None,
                     leases: false,
-                    side: None,
                 });
                 let (done, result) = mpsc::channel();
                 let here = checkout.to_path_buf();
@@ -1182,7 +1108,6 @@ fn run(
                     key: None,
                     failed: None,
                     leases: false,
-                    side: None,
                 });
                 let (done, result) = mpsc::channel();
                 std::thread::spawn(move || {
@@ -1371,23 +1296,9 @@ fn show(
         if let Some(file) = state::asked_file(&checkout) {
             app.keep_asked_in(file);
         }
-        app.look = config::load().map(|c| c.layout).unwrap_or_default();
         app.keymap = keymap.clone();
-        // As the first draw will have it, so the cursor is placed by it.
-        let size = term.size()?;
-        app.show_panels(ui::has_panels(
-            &app,
-            Rect::new(0, 0, size.width, size.height),
-        ));
         // For the board's Planning rows before the first reports land.
         app.plan_chats = scratch::planning(&checkout);
-        // The panels layout shows one tree, so a double kept from the table
-        // waits in its file for it.
-        if app.look == config::Look::Table
-            && let Some(file) = state::layout_file(&checkout)
-        {
-            app.keep_layout_in(file);
-        }
         app.message = unsent.take().or_else(|| startup.take());
         app.ship_plugins = ship::plugins(&checkout).0;
         app.is_issues = std::mem::take(&mut is_issues);
@@ -1488,7 +1399,11 @@ fn main() -> Result<()> {
     };
     // What the config has that treetop ignores rather than stopping on,
     // said on the bar once the screen is up.
-    let warnings = keymap.warnings().to_vec();
+    let mut warnings = keymap.warnings().to_vec();
+    if is_screen && config::load().is_ok_and(|c| c.layout.is_some()) {
+        warnings
+            .push("layout: treetop has only the panels now, so it is ignored; delete it".into());
+    }
     let checkout = checkout_for(&start, is_screen)?;
     std::env::set_current_dir(&checkout)?;
     if !is_screen {

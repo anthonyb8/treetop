@@ -175,7 +175,7 @@ pub struct Command {
     run: Run,
 }
 
-/// What running a command does: its action, as its key on the table does,
+/// What running a command does: its action, as its key on [2] does,
 /// even with no key; or puts the cursor on a tree and opens it, as Enter
 /// there does.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -273,7 +273,7 @@ const NEW_PLAN_COMMAND: &str = "New planning chat";
 /// The commands read everywhere, each with the action that does it, or the
 /// fixed key that does; the menu leaves out those that do nothing where it
 /// is opened.
-const EVERYWHERE_COMMANDS: [(&str, Hint); 16] = [
+const EVERYWHERE_COMMANDS: [(&str, Hint); 14] = [
     ("Start a new agent", Hint::Bound(Action::NewAgent)),
     (
         "Start an agent in a fresh tree",
@@ -288,8 +288,6 @@ const EVERYWHERE_COMMANDS: [(&str, Hint); 16] = [
     ("Open the assistant's chat", Hint::Bound(Action::Assistant)),
     (CHECKOUT_COMMAND, Hint::Fixed("")),
     (NEW_PLAN_COMMAND, Hint::Fixed("")),
-    ("Two windows, or one", Hint::Bound(Action::Double)),
-    ("Zoom the table or the windows", Hint::Bound(Action::Zoom)),
     ("Restart on the newer treetop", Hint::Bound(Action::Update)),
     ("Every key", Hint::Bound(Action::Help)),
     ("Quit", Hint::Bound(Action::Quit)),
@@ -298,19 +296,6 @@ const EVERYWHERE_COMMANDS: [(&str, Hint); 16] = [
 /// The heading of the commands read everywhere, which the trees to open
 /// join once something is typed.
 const EVERYWHERE: &str = "Everywhere";
-
-/// The way `action`, Alt+H, J, K or L as treetop ships, moves the keys
-/// between the table and the windows, as vim's Ctrl+W does between its
-/// own. None for any other action.
-fn window_move(action: Action) -> Option<char> {
-    match action {
-        Action::KeysLeft => Some('h'),
-        Action::KeysDown => Some('j'),
-        Action::KeysUp => Some('k'),
-        Action::KeysRight => Some('l'),
-        _ => None,
-    }
-}
 
 /// How well `label` answers `query`: every word typed is in it, scored by
 /// where the first one falls, at its start, at a word's start, or within.
@@ -469,7 +454,7 @@ pub struct LogEntry {
     pub output: String,
 }
 
-/// What the window under the table shows of its tree, in the order its
+/// What the window shows of its tree, in the order its
 /// tab bar has them.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum WindowTab {
@@ -489,14 +474,6 @@ pub enum WindowTab {
     /// Where it is, its agents, ports and processes, and what its agent
     /// last said: the detail the pane under the list used to hold.
     Info,
-}
-
-/// What Ctrl+F zooms: the table over the whole screen, as treetop was
-/// before the windows, or the windows, the table folded to their trees.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Zoom {
-    Table,
-    Windows,
 }
 
 /// A numbered panel on the left of the panels layout, on its number key;
@@ -530,26 +507,8 @@ impl Panel {
     }
 }
 
-/// What a shell in the window under the table names as its agent.
+/// What a shell in the window names as its agent.
 pub const SHELL: &str = "shell";
-
-/// The second window of a double: the tree it keeps showing, and its tab,
-/// while the cursor drives the other. Kept per workspace, so a restart
-/// opens the double as it was left.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub struct OtherWindow {
-    pub path: PathBuf,
-    pub tab: WindowTab,
-}
-
-/// A double as it is kept between runs: the second window, the window the
-/// cursor drove and the side it was on.
-#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
-struct KeptLayout {
-    other: Option<OtherWindow>,
-    cursor: Option<OtherWindow>,
-    side: usize,
-}
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Outcome {
@@ -710,6 +669,11 @@ pub struct App {
     pub is_filtering: bool,
     /// The `?` overlay of every key is open.
     pub is_help: bool,
+    /// How far the `?` overlay is scrolled, on a screen too short for it.
+    pub help_scroll: u16,
+    /// The furthest the `?` overlay scrolls, as last drawn: none where it
+    /// fits.
+    pub help_rows: std::cell::Cell<u16>,
     /// The Issues screen is shown in place of the trees; the program
     /// around the app owns it and gives it the keys.
     pub is_issues: bool,
@@ -768,7 +732,7 @@ pub struct App {
     /// prints the id `claude attach` takes, so there is no waiting for the
     /// agent to be seen in its tree.
     started_chat: Option<Outcome>,
-    /// A chat on its way: its popup, or the window under the table for a
+    /// A chat on its way: its popup, or the window for a
     /// tree's agent, stands in from the moment the box is sent until the
     /// chat itself opens in the same place.
     pub opening: Option<Opening>,
@@ -846,11 +810,9 @@ pub struct App {
     landed: BTreeSet<PathBuf>,
     /// Follow-ups of merges, to hand to the worker.
     landings: Vec<Job>,
-    /// The Parked group is open, showing the trees set aside.
-    pub is_parked_open: bool,
     /// When an ask's chat last opened by itself.
     pub ask_opened: Option<Instant>,
-    /// The same in the panels, where it starts open.
+    /// The Parked group is folded to its heading; it starts open.
     pub is_parked_shut: bool,
     /// The groups folded to their heading, besides Parked.
     pub folded: BTreeSet<Group>,
@@ -862,43 +824,21 @@ pub struct App {
     is_cursor_placed: bool,
     /// An agent writing the handoff for the one that takes over from it.
     handing: Option<Handing>,
-    /// The tab the window under the table shows.
+    /// The tab the window shows.
     pub tab: WindowTab,
-    /// The window under the table has the keys, in Normal: treetop's keys
-    /// step its tabs and scroll it, and Ctrl+Q gives them back to the table.
+    /// The window has the keys, in Normal: treetop's keys
+    /// step its tabs and scroll it, and Ctrl+Q gives them back to the panel.
     pub is_window_focused: bool,
     /// The window with the keys is in Insert: its chat or shell takes every
     /// key but Ctrl+Q, which drops back to Normal.
     pub is_inserting: bool,
-    /// Rows inside the window under the table, under its tab bar, as last
+    /// Rows inside the window, under its tab bar, as last
     /// drawn: what a page of its diff scrolls by.
     pub window_rows: u16,
-    /// How far the Usage column scrolls at most, as last drawn: its lines
-    /// past its foot.
-    pub usage_overflow: u16,
-    /// How far the wheel has scrolled the Usage column, and for which tree:
-    /// another tree under the cursor starts it from the top.
-    usage_scroll: (Option<PathBuf>, u16),
-    /// The Usage column is on screen beside the table, as last drawn.
-    pub is_usage_shown: bool,
-    /// The Usage column has the keys, in Normal, to scroll it; a window
-    /// given the keys takes them from it.
-    pub is_usage_focused: bool,
-    /// The second window, in a double; None shows one window.
-    pub other: Option<OtherWindow>,
-    /// What Ctrl+F zoomed, while it is zoomed.
-    pub zoom: Option<Zoom>,
-    /// How the Trees screen is laid out, as the config says.
-    pub look: crate::config::Look,
     /// The keys each action is on, as the config's `[keys]` moves them.
     pub keymap: Keymap,
-    /// In the panels layout, the panel on the left that has the keys while
-    /// the window, [1], does not.
+    /// The panel that has the keys while the window, [1], does not.
     pub panel: Panel,
-    /// The panels layout is on screen, as last drawn: the config asks for
-    /// it and the screen has room. Its keys and rows follow this, so a
-    /// screen too small for it keeps the table layout's.
-    pub is_panels_shown: bool,
     /// The question dialog the window's chat shows, as its choices, while
     /// one has its keys and treetop can read it: one question, one choice.
     /// main reads it off the chat's screen each pass.
@@ -923,14 +863,6 @@ pub struct App {
     pub picking: HashSet<String>,
     /// The menu, while Ctrl+P has it open.
     pub palette: Option<Palette>,
-    /// In a double, the side of the window the cursor drives, the one that
-    /// last had the keys: 0 on the left, 1 on the right.
-    pub side: usize,
-    /// Where the double is kept. None keeps it in memory only.
-    layout_file: Option<PathBuf>,
-    /// The window the cursor drove when the double was kept, put back once
-    /// its tree is listed.
-    returning: Option<OtherWindow>,
     /// The cursor was put on its tree, so it stays on it as the list is
     /// first sorted by what its reads find.
     pub is_cursor_held: bool,
@@ -954,7 +886,7 @@ pub struct Opening {
     /// The tree's name, `new` until a new tree is leased.
     pub tree: String,
     /// The row of the start a tree's agent comes from, whose steps the
-    /// window under the table shows as they end; None for the assistant's
+    /// window shows as they end; None for the assistant's
     /// and a scratch chat, which open in a popup.
     pub key: Option<PathBuf>,
     /// Why its start failed, shown in the window until Esc.
@@ -962,9 +894,6 @@ pub struct Opening {
     /// Its start leases a tree, a fresh one or a free one, so it goes
     /// through every step; one in a tree already held only starts the agent.
     pub leases: bool,
-    /// In a double, the side of the window it was asked from, which it
-    /// stays in wherever the keys go; None with one window.
-    pub side: Option<usize>,
 }
 
 /// A tree an agent was just started in, and the agents already there, so
@@ -1043,7 +972,7 @@ fn is_plain(key: KeyEvent) -> bool {
     (key.modifiers - KeyModifiers::SHIFT).is_empty()
 }
 
-/// `action` does something to the tree under the table's cursor, which the
+/// `action` does something to the tree under [2]'s cursor, which the
 /// other panels leave alone.
 fn acts_on_tree(action: Action) -> bool {
     matches!(
@@ -1248,21 +1177,18 @@ impl App {
         })
     }
 
-    /// The group is folded to its heading. Parked starts folded in the table
-    /// layout, the rest open.
+    /// The group is folded to its heading. Every group starts open, Parked
+    /// too, as another workspace's are.
     pub fn is_folded(&self, group: &Group) -> bool {
         match group {
-            // Open in the panels, as another workspace's are, until folded.
-            Group::Parked if self.shows_panels() => self.is_parked_shut,
-            Group::Parked => !self.is_parked_open,
+            Group::Parked => self.is_parked_shut,
             _ => self.folded.contains(group),
         }
     }
 
     fn toggle_fold(&mut self, group: &Group) {
         match group {
-            Group::Parked if self.shows_panels() => self.is_parked_shut = !self.is_parked_shut,
-            Group::Parked => self.is_parked_open = !self.is_parked_open,
+            Group::Parked => self.is_parked_shut = !self.is_parked_shut,
             _ => {
                 if !self.folded.remove(group) {
                     self.folded.insert(group.clone());
@@ -1389,7 +1315,7 @@ impl App {
     /// Parked. Only a leased tree can be parked. The cursor follows the tree
     /// to its new group; Parked stays folded, its trees out of sight.
     fn toggle_park(&mut self) -> Outcome {
-        if self.shows_panels() && !self.marked.is_empty() {
+        if !self.marked.is_empty() {
             return self.park_marked();
         }
         let Some(tree) = self.current() else {
@@ -1509,7 +1435,7 @@ impl App {
         agents
     }
 
-    /// The tree the window under the table shows: the one under the
+    /// The tree the window shows: the one under the
     /// cursor.
     pub fn window_tree(&self) -> Option<&Tree> {
         self.current()
@@ -1553,7 +1479,7 @@ impl App {
         if tree.is_held() && !tree.is_main {
             tabs.extend([WindowTab::Diff, WindowTab::Pr]);
         }
-        if self.shows_panels() && self.issue_on(tree).is_some() {
+        if self.issue_on(tree).is_some() {
             tabs.push(WindowTab::Issue);
         }
         if self.holding_run(tree).is_some() {
@@ -1570,35 +1496,6 @@ impl App {
             self.tab
         } else {
             WindowTab::Info
-        }
-    }
-
-    /// The second window of a double, its tree and the tab it shows; None
-    /// while there is no double, or its tree has left the pool.
-    pub fn other_window(&self) -> Option<(&Tree, WindowTab)> {
-        let other = self.other.as_ref()?;
-        let tree = self.trees.iter().find(|t| t.path == other.path)?;
-        let tab = if self.tabs_of(tree).contains(&other.tab) {
-            other.tab
-        } else {
-            WindowTab::Info
-        };
-        Some((tree, tab))
-    }
-
-    /// The terminal the second window shows, kept running behind the one
-    /// with the keys: as `window_chat` has it for the cursor's window.
-    pub fn other_chat(&self) -> Option<(Vec<String>, String, String)> {
-        let (tree, tab) = self.other_window()?;
-        Self::terminal_of(tree, tab)
-    }
-
-    /// The plugin whose screen hints the second window's terminal is read
-    /// by, as `window_plugin` has it.
-    pub fn other_plugin(&self) -> Option<&str> {
-        match self.other_window()? {
-            (tree, WindowTab::Chat) => Self::chat_agent(tree)?.plugin.as_deref(),
-            _ => None,
         }
     }
 
@@ -1664,16 +1561,12 @@ impl App {
                     all.push(command(&group, label, key, Run::Action(action)));
                 }
             }
-            // In the panels a tree's issue is a group of its own; with
-            // none, `issue` picks one.
-            let issue = self.shows_panels().then(|| self.issue_on(tree)).flatten();
-            let pick = match (self.shows_panels(), &issue) {
-                (false, _) => Some("Open its issue, or pick one"),
-                (true, None) => Some("Pick an issue for this tree"),
-                (true, Some(_)) => None,
-            };
-            if let Some(label) = pick {
+            // A tree's issue is a group of its own; with none, `issue`
+            // picks one.
+            let issue = self.issue_on(tree);
+            if issue.is_none() {
                 let key = self.keymap.label(Action::Issue);
+                let label = "Pick an issue for this tree";
                 all.push(command(&group, label, key, Run::Action(Action::Issue)));
             }
             if !tree.served().is_empty() {
@@ -1705,8 +1598,6 @@ impl App {
             let applies = match (label, hint) {
                 (CHECKOUT_COMMAND, _) => has_checkout,
                 (_, Hint::Bound(Action::NewAgent)) => self.current().is_some(),
-                // The panels have neither the double nor zoom.
-                (_, Hint::Bound(Action::Double | Action::Zoom)) => !self.shows_panels(),
                 (_, Hint::Bound(Action::Update)) => self.newer.is_some() || self.replaced.is_some(),
                 _ => true,
             };
@@ -1772,7 +1663,7 @@ impl App {
                 stage,
                 Some(Stage::CiFailed | Stage::Failed | Stage::Changes)
             ),
-            Needs::Approved => self.shows_panels() && stage == Some(Stage::Approved),
+            Needs::Approved => stage == Some(Stage::Approved),
             Needs::Stopped => {
                 let agents = Self::agents_of(tree);
                 !agents.is_empty() && agents.iter().all(|a| a.pid.is_none())
@@ -1813,12 +1704,11 @@ impl App {
                 let picked = self.commands().into_iter().nth(selected);
                 self.palette = None;
                 if let Some(command) = picked {
-                    // A command runs as its key does on the table.
+                    // A command runs as its key does on [2].
                     self.is_window_focused = false;
                     return match command.run {
                         // On the tree it names, from whichever panel.
-                        Run::Action(action) if self.shows_panels() => self.run_on_trees(action),
-                        Run::Action(action) => self.run_action(action),
+                        Run::Action(action) => self.run_on_trees(action),
                         Run::Marked(action) => self.run_on_marked(action),
                         Run::ReadIssue => {
                             self.open_issue_tab(false);
@@ -1898,9 +1788,6 @@ impl App {
 
     /// The read of the trees' issues that is due, by source.
     pub fn wanted_issues(&mut self) -> Option<Vec<(Option<String>, Vec<String>)>> {
-        if !self.shows_panels() {
-            return None;
-        }
         let keys = self
             .trees
             .iter()
@@ -2107,13 +1994,12 @@ impl App {
         Some(Outcome::Continue)
     }
 
-    /// [3] Linear's keys in the panels layout: Enter shows the issue in the
+    /// [3] Linear's keys: Enter shows the issue in the
     /// window, its own actions are of the issue, and a key that acts on a
     /// tree, or marks one, does nothing. None for a key it leaves to the
     /// rest, the tree's `issue` among them.
     fn handle_linear_key(&mut self, key: KeyEvent) -> Option<Outcome> {
-        if !self.shows_panels()
-            || self.panel != Panel::Linear
+        if self.panel != Panel::Linear
             || self.is_window_focused
             || self.is_typing()
             // A start in a popup over it has the keys.
@@ -2181,16 +2067,12 @@ impl App {
         Some(Outcome::Continue)
     }
 
-    /// [4] Info's keys in the panels layout: Enter shows the tree's info in
+    /// [4] Info's keys: Enter shows the tree's info in
     /// the window, and the keys that would move a cursor do nothing, as it
     /// has none; a key that acts on a tree does nothing. None for a key it
     /// leaves to the rest.
     fn handle_info_key(&mut self, key: KeyEvent) -> Option<Outcome> {
-        if !self.shows_panels()
-            || self.panel != Panel::Info
-            || self.is_window_focused
-            || self.is_typing()
-        {
+        if self.panel != Panel::Info || self.is_window_focused || self.is_typing() {
             return None;
         }
         // Read before the plain keys, so one moved onto Ctrl or Alt counts.
@@ -2225,7 +2107,7 @@ impl App {
         };
         let choices = self.dialog.as_ref()?;
         let n = usize::from(c as u8 - b'0');
-        if !self.shows_panels() || !self.is_window_focused || !is_plain(key) || self.is_typing() {
+        if !self.is_window_focused || !is_plain(key) || self.is_typing() {
             return None;
         }
         // One pressed as the question opened was for something else.
@@ -2240,15 +2122,13 @@ impl App {
         Some(Outcome::Answer(c))
     }
 
-    /// Something typed or pasted into the window's chat in Insert: in the
-    /// panels, the bar moves on from what it said.
+    /// Something typed or pasted into the window's chat in Insert: the bar
+    /// moves on from what it said.
     pub fn typed_in_window(&mut self) {
-        if self.shows_panels() {
-            self.message = None;
-        }
+        self.message = None;
     }
 
-    /// The palette's `action` on the tree at `path`, as it is on the table:
+    /// The palette's `action` on the tree at `path`, as it is on [2]:
     /// the cursor goes there, unfolded and unfiltered if need be, with the
     /// marks set aside so `return` takes this tree alone.
     fn act_on(&mut self, path: PathBuf, action: Action) -> Outcome {
@@ -2300,7 +2180,6 @@ impl App {
             return;
         }
         self.is_inserting = false;
-        self.is_usage_focused = false;
         self.is_window_focused = true;
         self.sync_window();
     }
@@ -2540,6 +2419,24 @@ impl App {
         }
     }
 
+    /// A key while the `?` overlay is open: j and k, or the arrows, scroll
+    /// one too tall for the screen, and any other key closes it.
+    pub fn help_key(&mut self, key: KeyEvent) {
+        let most = self.help_rows.get();
+        match key.code {
+            KeyCode::Char('j') | KeyCode::Down if is_plain(key) && most > 0 => {
+                self.help_scroll = (self.help_scroll + 1).min(most);
+            }
+            KeyCode::Char('k') | KeyCode::Up if is_plain(key) && most > 0 => {
+                self.help_scroll = self.help_scroll.min(most).saturating_sub(1);
+            }
+            _ => {
+                self.is_help = false;
+                self.help_scroll = 0;
+            }
+        }
+    }
+
     /// Something takes typed text or keys of its own, so the panels' keys
     /// leave them alone.
     pub fn is_typing(&self) -> bool {
@@ -2556,16 +2453,15 @@ impl App {
             || self.shipping.is_some()
     }
 
-    /// In the panels layout, a number key from the table or a window in
-    /// Normal: 1 gives the keys to the window, 2 to 4 to that panel, so they
-    /// win over the PR tab's own 1 to 4, which h and l still step. False for
-    /// any other key, for the table layout, and while something takes typed
+    /// A number key from a panel or a window in Normal: 1 gives the keys to
+    /// the window, 2 to 4 to that panel, on the PR tab too, whose own tabs h
+    /// and l step. False for any other key, and while something takes typed
     /// text or a key of its own.
     fn focus_by_number(&mut self, key: KeyEvent) -> bool {
         let KeyCode::Char(c @ '1'..='4') = key.code else {
             return false;
         };
-        if !self.shows_panels() || !is_plain(key) || self.is_typing() {
+        if !is_plain(key) || self.is_typing() {
             return false;
         }
         match Panel::ALL
@@ -2575,7 +2471,6 @@ impl App {
             Some(panel) => {
                 self.is_window_focused = false;
                 self.is_inserting = false;
-                self.is_usage_focused = false;
                 self.panel = panel;
             }
             None if !self.is_window_focused => self.focus_window(),
@@ -2584,220 +2479,10 @@ impl App {
         true
     }
 
-    /// Ctrl+F: zooms `what`, the table from the table and the windows from
-    /// a window with the keys, or zooms back out.
-    pub fn toggle_zoom(&mut self, what: Zoom) {
-        // The panels layout has no zoom yet: its panels and window stay put.
-        if self.shows_panels() {
-            return;
-        }
-        self.zoom = match self.zoom {
-            Some(_) => None,
-            None => Some(what),
-        };
-    }
-
-    /// Ctrl+\: two windows, the one the cursor drives on the right and the
-    /// tree it was on kept on the left, with the cursor moved to the next
-    /// tree down; or back to one, keeping the window that had the keys.
-    pub fn toggle_double(&mut self) {
-        // The panels layout shows one tree in its window, for now.
-        if self.shows_panels() {
-            return;
-        }
-        // A double whose other tree has left the pool counts as none, so
-        // this opens a new one rather than only forgetting it.
-        let was_double = self.other_window().is_some();
-        self.other = None;
-        self.side = 0;
-        if was_double {
-            // Alone, a window keeps the keys only where it takes typing,
-            // as Ctrl+Q gives them to one window.
-            if !matches!(
-                self.shown_tab(),
-                WindowTab::Chat | WindowTab::Shell | WindowTab::Diff | WindowTab::Pr
-            ) {
-                self.is_window_focused = false;
-            }
-            self.save_layout();
-            return;
-        }
-        let Some(tree) = self.window_tree() else {
-            return;
-        };
-        let (path, tab) = (tree.path.clone(), self.tab);
-        let rows = self.rows();
-        let next = (self.selected + 1..rows.len())
-            .chain((0..self.selected).rev())
-            .find(|&at| matches!(rows[at], ListRow::Tree(_)));
-        let Some(at) = next else {
-            self.message = Some("one tree in the list: nothing to put beside it".into());
-            self.save_layout();
-            return;
-        };
-        self.other = Some(OtherWindow { path, tab });
-        self.side = 1;
-        self.selected = at;
-        self.save_layout();
-    }
-
-    /// The window on `side` takes the keys: where the cursor drives the
-    /// other one, the two change places, so the cursor drives this one and
-    /// the tree it was on stays in the other.
-    pub fn focus_side(&mut self, side: usize) {
-        if side != self.side
-            && let Some(other) = self.other.clone()
-            && let Some(name) = self
-                .trees
-                .iter()
-                .find(|t| t.path == other.path)
-                .map(|t| t.name.clone())
-            && let Some(here) = self.window_tree().map(|t| t.path.clone())
-        {
-            let tab = self.tab;
-            self.select_tree(&name);
-            // A filter or a folded group hides its tree from the cursor:
-            // the windows stay as they are rather than both show this one.
-            if self.window_tree().is_none_or(|t| t.path != other.path) {
-                self.message = Some(format!(
-                    "tree {name} is out of the list; clear the filter or open its group to give it the keys"
-                ));
-                return;
-            }
-            self.other = Some(OtherWindow { path: here, tab });
-            self.tab = other.tab;
-            self.side = side;
-            self.save_layout();
-        }
-        self.is_window_focused = true;
-        self.is_inserting = false;
-        self.sync_window();
-    }
-
-    /// Alt+J, K, H and L, as vim's Ctrl+W moves between its windows: down
-    /// from the table into the window under it, in Normal, as Ctrl+Q goes;
-    /// up from a window to the table; and to the left or right window of
-    /// two. Zoomed to the table there is no window to go to.
-    fn move_keys(&mut self, to: char) {
-        if self.zoom == Some(Zoom::Table) {
-            return;
-        }
-        match to {
-            'j' if !self.is_window_focused => self.cycle_keys(),
-            'k' => {
-                self.is_window_focused = false;
-                self.is_inserting = false;
-                self.is_usage_focused = false;
-            }
-            // Left of the Usage column is the table.
-            'h' if self.has_usage_keys() => self.is_usage_focused = false,
-            // Right of the table is the Usage column, where it shows.
-            'l' if !self.is_window_focused && !self.is_usage_focused && self.is_usage_shown => {
-                self.is_usage_focused = true;
-                self.is_inserting = false;
-            }
-            'h' | 'l' if self.other_window().is_some() && !self.is_usage_focused => {
-                self.focus_side(usize::from(to == 'l'))
-            }
-            _ => {}
-        }
-    }
-
-    /// The Usage column has the keys: it is on screen and no window has
-    /// taken them since it was given them.
-    pub fn has_usage_keys(&self) -> bool {
-        self.is_usage_focused && self.is_usage_shown && !self.is_window_focused
-    }
-
-    /// A left click: on the Usage column it gives the column the keys, from
-    /// the table or a window; anywhere else it takes them from the column.
-    pub fn click_usage(&mut self, is_on: bool) {
-        if is_on {
-            self.is_window_focused = false;
-            self.is_inserting = false;
-        }
-        self.is_usage_focused = is_on;
-    }
-
-    /// Takes whether the Usage column is on screen as just drawn; gone, it
-    /// gives up the keys to the table.
-    /// The panels layout is drawn, rather than the table layout it falls
-    /// back to on a small screen.
-    pub fn show_panels(&mut self, is_shown: bool) {
-        // The list's groups stand in another order there, the cursor on the
-        // same tree.
-        let cursor = self
-            .current()
-            .filter(|_| is_shown != self.is_panels_shown)
-            .map(|t| t.path.clone());
-        self.is_panels_shown = is_shown;
-        self.reselect(cursor);
-        if is_shown {
-            // Set on a screen too small for the panels, which have neither.
-            self.zoom = None;
-            self.other = None;
-            self.side = 0;
-        }
-    }
-
-    /// The panels layout is what is on screen.
-    pub fn shows_panels(&self) -> bool {
-        self.look == crate::config::Look::Panels && self.is_panels_shown
-    }
-
-    pub fn show_usage(&mut self, is_shown: bool) {
-        self.is_usage_shown = is_shown;
-        if !is_shown {
-            self.is_usage_focused = false;
-        }
-    }
-
-    /// The keys the Usage column takes while it has them: j and k scroll it
-    /// a line, g and G to its top and foot, `focus_left`, `leave` or Esc
-    /// give them back to the table, `focus_down` goes down to the window,
-    /// and `workspaces` and `help` work as on the table.
-    fn handle_usage_key(&mut self, key: KeyEvent) -> Outcome {
-        if let Some(action) = self.keymap.action(Context::Usage, &key) {
-            match action {
-                Action::FocusLeft | Action::Leave => self.is_usage_focused = false,
-                Action::FocusDown => {
-                    self.is_usage_focused = false;
-                    self.move_keys('j');
-                }
-                Action::Workspaces => {
-                    self.is_usage_focused = false;
-                    return Outcome::Workspaces;
-                }
-                Action::Help => self.is_help = true,
-                _ => {}
-            }
-            return Outcome::Continue;
-        }
-        match key.code {
-            KeyCode::Char('j') => self.scroll_usage(1),
-            KeyCode::Char('k') => self.scroll_usage(-1),
-            KeyCode::Char('g') => self.scroll_usage(isize::MIN),
-            KeyCode::Char('G') => self.scroll_usage(isize::MAX),
-            KeyCode::Esc => self.is_usage_focused = false,
-            _ => {}
-        }
-        Outcome::Continue
-    }
-
-    /// Ctrl+Q: with one window, gives it the keys where it has something to
-    /// take them, else gives them back to the table; with two, moves them
-    /// on round the table, the left window and the right one.
+    /// Ctrl+Q: gives the window the keys where it has something to take
+    /// them, else gives them back to the panel that had them.
     pub fn cycle_keys(&mut self) {
         self.is_inserting = false;
-        self.is_usage_focused = false;
-        if self.other_window().is_some() {
-            match (self.is_window_focused, self.side) {
-                (false, _) => self.focus_side(0),
-                (true, 0) => self.focus_side(1),
-                (true, _) => self.is_window_focused = false,
-            }
-            return;
-        }
         if self.is_window_focused {
             self.is_window_focused = false;
             return;
@@ -2811,57 +2496,6 @@ impl App {
             self.is_window_focused = true;
             self.sync_window();
         }
-    }
-
-    /// Keeps the double in `file`, opening it as that file left it.
-    pub fn keep_layout_in(&mut self, file: PathBuf) {
-        let layout = crate::state::read::<KeptLayout>(&file);
-        self.other = layout.other;
-        self.side = layout.side;
-        self.returning = layout.cursor.filter(|_| self.other.is_some());
-        self.layout_file = Some(file);
-    }
-
-    /// Keeps the double as it stands: both windows' trees and tabs, so a
-    /// restart opens it as it was left. main calls it as the cursor moves.
-    pub fn save_layout(&self) {
-        let Some(file) = &self.layout_file else {
-            return;
-        };
-        let cursor = self
-            .other
-            .as_ref()
-            .and(self.window_tree())
-            .map(|tree| OtherWindow {
-                path: tree.path.clone(),
-                tab: self.tab,
-            });
-        let layout = KeptLayout {
-            other: self.other.clone(),
-            cursor,
-            side: self.side,
-        };
-        crate::state::write(file, &layout);
-    }
-
-    /// Puts the cursor back where a double was left, once its tree is
-    /// listed and the agents read have sorted the list, which moves rows
-    /// under the cursor until then.
-    fn return_cursor(&mut self) {
-        let Some(cursor) = self.returning.clone().filter(|_| self.is_agents_read) else {
-            return;
-        };
-        let Some(name) = self
-            .trees
-            .iter()
-            .find(|t| t.path == cursor.path)
-            .map(|t| t.name.clone())
-        else {
-            return;
-        };
-        self.select_tree(&name);
-        self.tab = cursor.tab;
-        self.returning = None;
     }
 
     /// A shell left running in tree `name` stays while the tree is held,
@@ -3046,7 +2680,6 @@ impl App {
         }
         self.is_agents_read = true;
         self.reselect(cursor);
-        self.return_cursor();
     }
 
     /// Keeps the cursor on the same tree, keeps each surviving tree's probed
@@ -3085,7 +2718,6 @@ impl App {
             None => self.selected.min(last),
         };
         self.is_cursor_placed |= has_tree;
-        self.return_cursor();
     }
 
     /// The chat on its way is `job`'s: its window's start, or, for a popup
@@ -3102,7 +2734,7 @@ impl App {
         self.steps.entry(key).or_default().push(step);
     }
 
-    /// The start shown in the window under the table, while there is one.
+    /// The start shown in the window, while there is one.
     pub fn window_start(&self) -> Option<&Opening> {
         self.opening.as_ref().filter(|o| o.key.is_some())
     }
@@ -3170,11 +2802,7 @@ impl App {
                 job.kind.noun(),
                 job.tree.name,
                 last_line(&output),
-                if self.shows_panels() {
-                    "on its info tab"
-                } else {
-                    "in the pane below"
-                }
+                "on its info tab"
             ));
         } else if job.kind == Kind::Start
             && task.is_some()
@@ -3389,11 +3017,10 @@ impl App {
     }
 
     /// The keys a window takes in Normal, on a tab with no keys of its own:
-    /// Esc or `leave` gives them back to the table, the arrows, `prev_tab`
+    /// Esc or `leave` gives them back to the panel, the arrows, `prev_tab`
     /// and `next_tab` step its tabs, on a chat or shell `insert` or Enter
-    /// starts Insert while j, k, d and u scroll it, `focus_left` and
-    /// `focus_right` go to the left or right window of two, and
-    /// `workspaces` goes to the other workspaces.
+    /// starts Insert while j, k, d and u scroll it, and `workspaces` goes
+    /// to the other workspaces.
     fn handle_window_key(&mut self, key: KeyEvent) -> Outcome {
         let is_terminal = matches!(self.shown_tab(), WindowTab::Chat | WindowTab::Shell);
         let half = isize::try_from(self.window_rows / 2).map_or(1, |h| h.max(1));
@@ -3405,8 +3032,8 @@ impl App {
                 Action::Insert if is_terminal => {
                     self.is_inserting = self.window_chat().is_some();
                 }
-                Action::Issue if self.shows_panels() => self.show_issue(),
-                Action::Help if self.shows_panels() => self.is_help = true,
+                Action::Issue => self.show_issue(),
+                Action::Help => self.is_help = true,
                 _ => {}
             }
             return Outcome::Continue;
@@ -3428,63 +3055,21 @@ impl App {
 
     /// What `action` does in a window with the keys in Normal, whatever its
     /// tab; None for one a tab has its own way with. The diff and the PR
-    /// read their keys before the global ones are, so take those here too,
-    /// with no double.
+    /// read their keys before the global ones are, so take those here too.
     fn act_in_window(&mut self, action: Action) -> Option<Outcome> {
         match action {
             Action::Leave => self.is_window_focused = false,
             Action::NextTab => self.step_tab(true),
             Action::PrevTab => self.step_tab(false),
-            // These go to the left or right window, as from the table.
-            Action::FocusLeft => self.move_keys('h'),
-            Action::FocusRight => self.move_keys('l'),
             Action::Workspaces => {
                 self.is_window_focused = false;
                 return Some(Outcome::Workspaces);
             }
             Action::ToWindow => self.cycle_keys(),
-            Action::Zoom => self.toggle_zoom(Zoom::Windows),
             Action::Palette => self.open_palette(),
-            Action::Double => {}
-            action if let Some(to) = window_move(action) => self.move_keys(to),
             _ => return None,
         }
         Some(Outcome::Continue)
-    }
-
-    /// The wheel over the Usage column scrolls it, three lines at a time.
-    pub fn wheel_usage(&mut self, is_down: bool) {
-        self.scroll_usage(if is_down { 3 } else { -3 });
-    }
-
-    /// Scrolls the Usage column by `lines`, down for more, within its lines.
-    fn scroll_usage(&mut self, lines: isize) {
-        let lines = i64::try_from(lines).unwrap_or(if lines < 0 { i64::MIN } else { i64::MAX });
-        let at = i64::from(self.usage_offset())
-            .saturating_add(lines)
-            .clamp(0, i64::from(self.usage_overflow));
-        let at = u16::try_from(at).unwrap_or(self.usage_overflow);
-        self.usage_scroll = (self.window_tree().map(|t| t.path.clone()), at);
-    }
-
-    /// Takes how far the Usage column can scroll as just drawn; with
-    /// another tree under the cursor since the wheel, from the top.
-    pub fn measure_usage(&mut self, overflow: u16) {
-        self.usage_overflow = overflow;
-        let tree = self.window_tree().map(|t| t.path.clone());
-        if self.usage_scroll.0 != tree {
-            self.usage_scroll = (tree, 0);
-        }
-    }
-
-    /// How far the Usage column is scrolled for the tree it shows.
-    pub fn usage_offset(&self) -> u16 {
-        let (tree, at) = &self.usage_scroll;
-        if tree.as_ref() == self.window_tree().map(|t| &t.path) {
-            (*at).min(self.usage_overflow)
-        } else {
-            0
-        }
     }
 
     /// The wheel over the window's diff or PR, with the keys or without:
@@ -3521,7 +3106,7 @@ impl App {
         self.is_issues || self.window_rows == 0
     }
 
-    /// Gives the window under the table the keys in Insert, so what is
+    /// Gives the window the keys in Insert, so what is
     /// typed goes to its chat: a click in it.
     pub fn insert_in_window(&mut self) {
         self.is_window_focused = true;
@@ -3540,7 +3125,7 @@ impl App {
         self.is_inserting = false;
     }
 
-    /// Shows `tab` in the window under the table with the keys, where the
+    /// Shows `tab` in the window with the keys, where the
     /// tree under the cursor has it.
     fn show_tab(&mut self, tab: WindowTab) {
         if self.window_tabs().contains(&tab) {
@@ -3646,7 +3231,7 @@ impl App {
             self.step_tab(key.code == KeyCode::Right);
             return Outcome::Continue;
         }
-        // Esc gives the keys back to the table; the PR stays in its tab.
+        // Esc gives the keys back to the panel; the PR stays in its tab.
         if key.code == KeyCode::Esc {
             self.is_window_focused = false;
             return Outcome::Continue;
@@ -3675,12 +3260,6 @@ impl App {
             popup.selected[index] = popup.selected[index].saturating_add_signed(delta).min(last);
         };
         match key.code {
-            KeyCode::Char(c @ '1'..='4') => {
-                let wanted = usize::from(c as u8 - b'1');
-                if let Some(tab) = tabs.get(wanted) {
-                    popup.tab = *tab;
-                }
-            }
             KeyCode::Char('l') => popup.tab = tabs[(at + 1) % tabs.len()],
             KeyCode::Char('h') => {
                 popup.tab = tabs[(at + tabs.len() - 1) % tabs.len()];
@@ -3801,7 +3380,7 @@ impl App {
             self.step_tab(key.code == KeyCode::Right);
             return Outcome::Continue;
         }
-        // Esc gives the keys back to the table; the diff stays in its tab.
+        // Esc gives the keys back to the panel; the diff stays in its tab.
         if matches!(key.code, KeyCode::Esc | KeyCode::Tab) {
             self.is_window_focused = false;
             return Outcome::Continue;
@@ -3951,7 +3530,7 @@ impl App {
         if self.statuses.is_some() || self.prompt.as_ref().is_some_and(is_commenting) {
             return None;
         }
-        // A tree's chat opens in the window under the table, on its tree, so
+        // A tree's chat opens in the window, on its tree, so
         // a new tree's waits until the pool lists it, as long as AWAIT_CHAT.
         if let Some(Outcome::Chat { tree, .. }) = &self.started_chat
             && self.window_start().is_some()
@@ -4033,12 +3612,12 @@ impl App {
     fn is_free(&self) -> bool {
         // An ask waits, too, for a start shown in the window, which it
         // would swap out.
-        self.is_on_table() && self.opening.is_none()
+        self.is_on_panel() && self.opening.is_none()
     }
 
-    /// The table has the keys, with nothing over it but a start shown in the
+    /// A panel has the keys, with nothing over it but a start shown in the
     /// window, which holds none.
-    fn is_on_table(&self) -> bool {
+    fn is_on_panel(&self) -> bool {
         // A window with the keys holds them in Normal too, so an ask never
         // swaps out the chat or shell being read there.
         !self.is_window_focused
@@ -4123,17 +3702,12 @@ impl App {
         self.reselect(Some(path));
     }
 
-    /// The list is on screen with nothing over it but a dialog, and the
-    /// Usage column runs past its foot, for the wheel, or the panels are shown,
-    /// where a click on the project's name lists the workspaces. Elsewhere the
-    /// mouse is left to the terminal, so text selects as it always has.
+    /// The panels are on screen with nothing over them but a dialog, where a
+    /// click on the project's name lists the workspaces and a chat or shell
+    /// read in Normal takes the wheel. Elsewhere the mouse is left to the
+    /// terminal, so text selects as it always has.
     pub fn wants_mouse(&self) -> bool {
-        // A chat or shell read in Normal takes the wheel, to scroll it, and
-        // a click, to type to it.
-        let is_reading = self.is_window_focused
-            && matches!(self.shown_tab(), WindowTab::Chat | WindowTab::Shell);
-        (is_reading || self.usage_overflow > 0 || self.shows_panels())
-            && !self.is_issues
+        !self.is_issues
             && !self.has_keys_on(WindowTab::Diff)
             && !self.has_keys_on(WindowTab::Pr)
             && self.prompt.is_none()
@@ -4233,35 +3807,6 @@ impl App {
         if let Some(file) = &self.asked_file {
             crate::state::write(file, &self.asked);
         }
-    }
-
-    /// The chat of the next tree down the list, as filtered, that has one,
-    /// after tree `from`, wrapping past the end. The cursor moves to that
-    /// tree, so leaving the chat lands on it. None when no other tree has a
-    /// chat to open.
-    pub fn next_chat(&mut self, from: &str) -> Option<Outcome> {
-        let visible = self.visible();
-        let start = visible.iter().position(|t| t.name == from)?;
-        let (path, agent, command, tree) = (1..visible.len())
-            .map(|step| (start + step) % visible.len())
-            .find_map(|index| {
-                let tree = visible[index];
-                let agent = Self::agents_of(tree)
-                    .into_iter()
-                    .find(|a| a.attach.is_some())?;
-                Some((
-                    tree.path.clone(),
-                    agent.name.clone(),
-                    agent.attach.clone()?,
-                    tree.name.clone(),
-                ))
-            })?;
-        self.reselect(Some(path));
-        Some(Outcome::Chat {
-            command,
-            agent,
-            tree,
-        })
     }
 
     /// Takes the latest reports.
@@ -4651,11 +4196,6 @@ impl App {
                 Outcome::Continue
             }
         }
-    }
-
-    /// Trees waiting on you, for the summary.
-    pub fn needing_you(&self) -> usize {
-        self.trees.iter().filter(|t| self.needs_you(t)).count()
     }
 
     /// Opens the scratch chats' list on `chats`, the newest first, under a
@@ -5182,7 +4722,7 @@ impl App {
         }
         // A pick's task comes from its ticket when the job runs, so it is
         // never an idle start. A start from the compose box shows in the
-        // window under the table, its steps as they end, and its chat opens
+        // window, its steps as they end, and its chat opens
         // there once it runs; the assistant's opens only when idle, as it
         // answers in the background.
         let is_idle = launch.task.trim().is_empty();
@@ -5197,7 +4737,6 @@ impl App {
                 key: (!launch.is_assistant).then(|| tree.path.clone()),
                 failed: None,
                 leases: launch.is_new_tree,
-                side: self.other_window().is_some().then_some(self.side),
             });
             self.steps.remove(&tree.path);
             self.started_at = None;
@@ -5330,7 +4869,7 @@ impl App {
         let Some(tree) = self.current() else {
             return;
         };
-        let named = self.shows_panels().then(|| self.issue_on(tree)).flatten();
+        let named = self.issue_on(tree);
         let ticket = tree.sidecar.as_ref().and_then(|s| s.ticket.clone());
         match ticket.or(named.map(|key| key.id)) {
             Some(ticket) => {
@@ -5631,17 +5170,13 @@ impl App {
         if self.palette.is_some() {
             return self.handle_palette_key(key);
         }
-        // In the panels layout any key moves on from what the bar says, so
-        // it shows the keys of what has them again.
-        if self.shows_panels() && !self.is_typing() && !self.is_quitting {
+        // Any key moves on from what the bar says, so it shows the keys of
+        // what has them again.
+        if !self.is_typing() && !self.is_quitting {
             self.message = None;
         }
         // The top row's screens, from the window as from the panels.
-        if key.code == KeyCode::Tab
-            && is_plain(key)
-            && self.shows_panels()
-            && self.is_window_focused
-            && !self.is_typing()
+        if key.code == KeyCode::Tab && is_plain(key) && self.is_window_focused && !self.is_typing()
         {
             self.is_window_focused = false;
             self.is_issues = true;
@@ -5683,10 +5218,10 @@ impl App {
         if self.scratch_menu.is_some() {
             return self.handle_scratch_key(key);
         }
-        // A start shown in the window under the table holds no keys: Esc
+        // A start shown in the window holds no keys: Esc
         // hides it, and the start carries on; the rest work as ever, so a
         // second start can follow the first at once.
-        // Esc hides it from the table; a window with the keys takes its own.
+        // Esc hides it from the panel; a window with the keys takes its own.
         if self.window_start().is_some() && key.code == KeyCode::Esc && !self.is_window_focused {
             self.opening = None;
             self.awaiting_chat = None;
@@ -5729,23 +5264,11 @@ impl App {
                 }
                 return Outcome::Continue;
             }
-            Some(action @ (Action::Zoom | Action::Double)) => return self.act(action),
-            // `to_window` moves the keys on to the window under the table,
-            // or round the two of a double, once nothing else on screen
-            // waits on them.
+            // `to_window` moves the keys on to the window, or back to the
+            // panel, once nothing else on screen waits on them.
             Some(Action::ToWindow) => {
-                // Zoomed to the table there is no window to give the keys
-                // to, as before treetop had windows.
-                if is_unclaimed && self.zoom != Some(Zoom::Table) {
-                    self.cycle_keys();
-                }
-                return Outcome::Continue;
-            }
-            // Alt+H, J, K and L move the keys between the table and the
-            // windows, once nothing else on screen waits on them.
-            Some(action) if let Some(to) = window_move(action) => {
                 if is_unclaimed {
-                    self.move_keys(to);
+                    self.cycle_keys();
                 }
                 return Outcome::Continue;
             }
@@ -5758,11 +5281,7 @@ impl App {
             // A key moved onto Ctrl goes on to what has the keys, as a
             // plain one does; any other Ctrl key does nothing.
             let contexts: &[Context] = if !self.is_window_focused {
-                if self.has_usage_keys() {
-                    &[Context::Usage]
-                } else {
-                    &[Context::Trees]
-                }
+                &[Context::Trees]
             } else if self.shown_tab() == WindowTab::Issue {
                 &[Context::Linear, Context::Window]
             } else {
@@ -5776,20 +5295,17 @@ impl App {
             }
         }
         if self.is_help {
-            self.is_help = false;
+            self.help_key(key);
             return Outcome::Continue;
         }
         // A window with the keys but nothing to type into, its info or run,
-        // or a chat not open yet, keeps them from the table, so typing meant
-        // for it never runs a table command.
+        // or a chat not open yet, keeps them from the panel, so typing meant
+        // for it never runs a command of [2]'s.
         if self.is_window_focused {
             if let Some(outcome) = self.handle_issue_key(key) {
                 return outcome;
             }
             return self.handle_window_key(key);
-        }
-        if self.has_usage_keys() {
-            return self.handle_usage_key(key);
         }
         if let Some(review) = self.reviews.front_mut() {
             match key.code {
@@ -5898,7 +5414,7 @@ impl App {
         Outcome::Continue
     }
 
-    /// A palette command's `action`, as its key on the table does.
+    /// A palette command's `action`, as its key on [2] does.
     fn run_action(&mut self, action: Action) -> Outcome {
         if !self.is_quitting {
             self.message = None;
@@ -5906,23 +5422,12 @@ impl App {
         self.act(action)
     }
 
-    /// Does `action` as the table does, on the tree under the cursor or
+    /// Does `action` as [2] does, on the tree under the cursor or
     /// the marked ones; nothing for one read elsewhere.
     fn act(&mut self, action: Action) -> Outcome {
         match action {
-            // The table, or the window with the keys, zoomed.
-            Action::Zoom => {
-                let what = if self.is_window_focused {
-                    Zoom::Windows
-                } else {
-                    Zoom::Table
-                };
-                self.toggle_zoom(what);
-            }
-            // Two windows under the table, or one again.
-            Action::Double => self.toggle_double(),
             Action::Workspaces => return Outcome::Workspaces,
-            // The arrows do nothing on the table, so the hands stay on j and
+            // The arrows do nothing on [2], so the hands stay on j and
             // k; these step the window's tabs.
             Action::NextTab => self.step_tab(true),
             Action::PrevTab => self.step_tab(false),
@@ -5947,13 +5452,6 @@ impl App {
             Action::Quit => return self.quit(),
             Action::Update => return self.restart(),
             Action::Help => self.is_help = true,
-            // These move the keys as Alt+H, J, K and L do, on the left hand:
-            // the left window, down to the window, up to the table, the
-            // right window.
-            Action::FocusLeft => self.move_keys('h'),
-            Action::FocusDown => self.move_keys('j'),
-            Action::FocusUp => self.move_keys('k'),
-            Action::FocusRight => self.move_keys('l'),
             Action::Filter => self.is_filtering = true,
             Action::Mark => {
                 if let Some(path) = self.current().map(|t| t.path.clone()) {
@@ -5969,7 +5467,7 @@ impl App {
             Action::ShareCode => return self.choose_port(Reach::Code),
             Action::OpenPr => return self.open_pr(),
             Action::SendFailure => return self.read_failure(),
-            Action::Merge if self.shows_panels() => return self.ask_to_merge(),
+            Action::Merge => return self.ask_to_merge(),
             Action::Resume => return self.resume(),
             Action::HandOff => return self.hand_off(),
             Action::Ship => return self.ship(),
@@ -6047,6 +5545,11 @@ pub(crate) mod tests {
         app
     }
 
+    /// Trees waiting on you.
+    fn needing_you(app: &App) -> usize {
+        app.trees.iter().filter(|t| app.needs_you(t)).count()
+    }
+
     /// Puts the cursor on tree `name`.
     fn select(app: &mut App, name: &str) {
         let path = app
@@ -6121,16 +5624,10 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn number_keys_give_the_keys_to_a_panel_or_the_window_only_in_the_panels_layout() {
+    fn number_keys_give_the_keys_to_a_panel_or_the_window() {
         let mut app = crate::marks::tests::app();
         app.reselect(Some(app.trees[0].path.clone()));
         app.tab = WindowTab::Diff;
-        press(&mut app, KeyCode::Char('1'));
-        assert!(!app.is_window_focused, "the table layout has no panels");
-        app.look = crate::config::Look::Panels;
-        press(&mut app, KeyCode::Char('1'));
-        assert!(!app.is_window_focused, "nor a screen too small for them");
-        app.show_panels(true);
         press(&mut app, KeyCode::Char('3'));
         assert_eq!((app.panel, app.is_window_focused), (Panel::Linear, false));
         press(&mut app, KeyCode::Char('1'));
@@ -6170,8 +5667,6 @@ pub(crate) mod tests {
     #[test]
     fn marked_trees_are_parked_together_and_come_back_together() {
         let mut app = crate::marks::tests::app();
-        app.look = crate::config::Look::Panels;
-        app.show_panels(true);
         let two: Vec<PathBuf> = app.trees[..2].iter().map(|t| t.path.clone()).collect();
         let park = |app: &mut App| {
             app.marked.extend(two.iter().cloned());
@@ -6197,8 +5692,6 @@ pub(crate) mod tests {
     /// pool's base board lists under Planning.
     fn with_planning_chat() -> App {
         let mut app = crate::marks::tests::app();
-        app.look = crate::config::Look::Panels;
-        app.show_panels(true);
         app.checkout = PathBuf::from("/code/here");
         app.plan_chats = vec![crate::scratch::Scratch {
             job: "j1".into(),
@@ -6218,14 +5711,6 @@ pub(crate) mod tests {
             .iter()
             .position(|r| matches!(r, ListRow::Chat(c) if c.job == job))
             .expect("the chat is on the board");
-    }
-
-    #[test]
-    fn tab_goes_from_trees_to_issues_in_the_panels() {
-        // The table layout's Tab is tab_shows_the_issues_screen's.
-        let mut app = crate::marks::tests::in_panels();
-        assert_eq!(press(&mut app, KeyCode::Tab), Outcome::Continue);
-        assert!(app.is_issues);
     }
 
     #[test]
@@ -6326,7 +5811,6 @@ pub(crate) mod tests {
             key: None,
             failed: None,
             leases: false,
-            side: None,
         });
         let ctrl_p = KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL);
         assert_eq!(app.handle_key(ctrl_p), Outcome::Continue);
@@ -6608,10 +6092,6 @@ pub(crate) mod tests {
         assert!(!app.is_folded(&Group::Parked));
         app.toggle_fold(&Group::Parked);
         assert!(app.is_folded(&Group::Parked));
-        let mut app = crate::marks::tests::app();
-        assert!(app.is_folded(&Group::Parked), "the table's starts folded");
-        app.toggle_fold(&Group::Parked);
-        assert!(!app.is_folded(&Group::Parked));
     }
 
     #[test]
@@ -6686,15 +6166,6 @@ pub(crate) mod tests {
                 "{panel:?}"
             );
         }
-        // Neither the double nor zoom is offered where there is neither.
-        let mut app = crate::marks::tests::in_panels();
-        app.open_palette();
-        let labels: Vec<String> = app.commands().into_iter().map(|c| c.label).collect();
-        assert!(
-            !labels
-                .iter()
-                .any(|l| l.contains("Zoom") || l.contains("Two windows"))
-        );
     }
 
     #[test]
@@ -6744,37 +6215,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn in_the_table_layout_x_parks_the_tree_under_the_cursor_whatever_is_marked() {
-        let mut app = crate::marks::tests::app();
-        app.marked.insert(app.trees[1].path.clone());
-        app.reselect(Some(app.trees[0].path.clone()));
-        let Outcome::Record { path, .. } = press(&mut app, KeyCode::Char('x')) else {
-            panic!("x parks one");
-        };
-        assert_eq!(path, app.trees[0].path);
-        // On a heading, with no tree under it, nothing.
-        app.selected = app
-            .rows()
-            .iter()
-            .position(|r| matches!(r, ListRow::Heading { .. }))
-            .unwrap();
-        assert_eq!(press(&mut app, KeyCode::Char('x')), Outcome::Continue);
-    }
-
-    #[test]
-    fn a_zoom_or_double_from_a_screen_too_small_for_the_panels_is_not_in_them() {
-        let mut app = crate::marks::tests::in_panels();
-        app.show_panels(false);
-        app.reselect(Some(app.trees[0].path.clone()));
-        app.toggle_double();
-        assert!(app.other_window().is_some());
-        app.toggle_zoom(Zoom::Table);
-        app.show_panels(true);
-        assert!(app.other_window().is_none());
-        assert_eq!(app.zoom, None);
-    }
-
-    #[test]
     fn p_lands_on_the_new_tree_once_it_is_listed_unless_the_cursor_has_moved() {
         let picked = || {
             let mut app = crate::marks::tests::in_panels();
@@ -6806,8 +6246,6 @@ pub(crate) mod tests {
     #[test]
     fn m_asks_an_approved_prs_agent_to_merge_it_and_nothing_else() {
         let mut app = crate::marks::tests::app();
-        app.look = crate::config::Look::Panels;
-        app.show_panels(true);
         select(&mut app, "7");
         // Marks are not what M is of, and its PR failed: nothing to merge.
         app.marked.insert(app.trees[0].path.clone());
@@ -6824,32 +6262,6 @@ pub(crate) mod tests {
             to.iter().map(|r| r.tree.as_str()).collect::<Vec<_>>(),
             ["7"]
         );
-        // The table layout has no such key.
-        app.look = crate::config::Look::Table;
-        app.show_panels(false);
-        assert_eq!(press(&mut app, KeyCode::Char('M')), Outcome::Continue);
-    }
-
-    #[test]
-    fn the_panels_layout_has_no_zoom_or_double_yet() {
-        // On a tree, so the table layout opens both and only the layout
-        // keeps the panels' from opening.
-        for (look, opens) in [
-            (crate::config::Look::Table, true),
-            (crate::config::Look::Panels, false),
-        ] {
-            let mut app = crate::marks::tests::app();
-            app.reselect(Some(app.trees[0].path.clone()));
-            app.look = look;
-            app.show_panels(true);
-            app.toggle_zoom(Zoom::Table);
-            app.toggle_double();
-            assert_eq!(
-                (app.zoom.is_some(), app.other.is_some()),
-                (opens, opens),
-                "{look:?}"
-            );
-        }
     }
 
     fn names(jobs: &[Job]) -> Vec<(Kind, &str)> {
@@ -7307,7 +6719,7 @@ pub(crate) mod tests {
         assert_eq!(app.wanted_diff(), None, "in flight");
         app.diff_loaded(PathBuf::from("/p/4/app"), two_files());
         assert_eq!(app.wanted_diff(), None, "loaded");
-        // Esc gives the keys back to the table; the diff stays in its tab.
+        // Esc gives the keys back to the panel; the diff stays in its tab.
         press(&mut app, KeyCode::Esc);
         assert!(!app.is_window_focused);
         assert!(app.view.is_some());
@@ -7450,7 +6862,6 @@ pub(crate) mod tests {
             (PathBuf::from("/p/4/app"), parked),
             (PathBuf::from("/p/8/app"), elsewhere),
         ]));
-        app.show_panels(true);
         assert_eq!(shape(&app), ["▾parked 1", "4"], "tree 8 is on main's");
         app.selected = 0;
         press(&mut app, KeyCode::Enter);
@@ -7586,7 +6997,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn x_parks_a_tree_out_of_sight_and_x_again_brings_it_back() {
+    fn x_parks_a_tree_and_x_again_brings_it_back() {
         let mut app = app();
         let Outcome::Record { path, record } = press(&mut app, KeyCode::Char('x')) else {
             panic!("x records the park");
@@ -7594,13 +7005,14 @@ pub(crate) mod tests {
         assert_eq!(path, PathBuf::from("/p/4/app"));
         assert!(record.parked);
         assert_eq!(app.message.as_deref(), Some("parked tree 4"));
-        assert_eq!(shape(&app), ["8", "▸parked 1"]);
+        assert_eq!(shape(&app), ["8", "▾parked 1", "4"]);
         app.filter = "end-1".into();
         assert_eq!(shape(&app), ["▾parked 1", "4"], "a filter still finds it");
         app.filter.clear();
         app.selected = 1;
         press(&mut app, KeyCode::Enter);
-        assert_eq!(shape(&app), ["8", "▾parked 1", "4"], "Enter opens it");
+        assert_eq!(shape(&app), ["8", "▸parked 1"], "Enter folds it");
+        press(&mut app, KeyCode::Enter);
         press(&mut app, KeyCode::End);
         let Outcome::Record { record, .. } = press(&mut app, KeyCode::Char('x')) else {
             panic!("x records it back");
@@ -7637,7 +7049,7 @@ pub(crate) mod tests {
         app.set_cached(parse(&format!("[{}]", listing.join(","))).unwrap());
         assert_eq!(
             shape(&app),
-            ["9", "▸parked 2"],
+            ["9", "▾parked 2", "4", "8"],
             "before the git clock has read a single sidecar"
         );
         assert_eq!(app.current().map(|t| t.name.as_str()), Some("9"));
@@ -7661,6 +7073,13 @@ pub(crate) mod tests {
             (PathBuf::from("/p/8/app"), parked(Some("ask"))),
         ]));
         app.apply_reports(vec![report("ask", State::Blocked, "/p/8/app", 1)]);
+        assert_eq!(
+            shape(&app),
+            ["▾parked 2", "8", "4"],
+            "first, and still set aside"
+        );
+        app.selected = 0;
+        press(&mut app, KeyCode::Enter);
         assert_eq!(shape(&app), ["▸parked 2"]);
         assert!(
             app.rows().iter().any(|row| matches!(
@@ -7671,16 +7090,9 @@ pub(crate) mod tests {
                     ..
                 }
             )),
-            "the folded heading says one waits on you"
+            "the folded heading counts the one waiting on you"
         );
-        app.selected = 0;
-        press(&mut app, KeyCode::Enter);
-        assert_eq!(
-            shape(&app),
-            ["▾parked 2", "8", "4"],
-            "first, and still set aside"
-        );
-        assert_eq!(app.needing_you(), 1);
+        assert_eq!(needing_you(&app), 1);
     }
 
     fn scratch(job: &str, name: &str) -> Scratch {
@@ -7822,11 +7234,11 @@ pub(crate) mod tests {
         press(&mut app, KeyCode::Char('q'));
         assert!(
             !app.is_window_focused && !app.is_quitting && app.view.is_some(),
-            "q gives the table the keys, and leaves treetop and the diff open"
+            "q gives the panel the keys, and leaves treetop and the diff open"
         );
         app.wheel_window(false);
         assert_eq!(scroll(&app), 11, "the wheel: three lines a step");
-        assert!(!app.is_window_focused, "and the table keeps the keys");
+        assert!(!app.is_window_focused, "and the panel keeps the keys");
     }
 
     #[test]
@@ -7992,9 +7404,9 @@ pub(crate) mod tests {
         press(&mut app, KeyCode::Char('x'));
         app.selected = 1;
         press(&mut app, KeyCode::Char('l'));
-        assert_eq!(shape(&app)[1], "▾parked 1", "l opens the heading");
+        assert_eq!(shape(&app)[1], "▸parked 1", "l folds the heading");
         press(&mut app, KeyCode::Char('l'));
-        assert_eq!(shape(&app)[1], "▸parked 1", "and folds it again");
+        assert_eq!(shape(&app)[1], "▾parked 1", "and opens it again");
     }
 
     #[test]
@@ -8582,7 +7994,7 @@ pub(crate) mod tests {
         let eight = app.trees.iter().find(|t| t.name == "8").unwrap();
         assert_eq!(app.says(eight).unwrap().report.job, "ask");
         assert_eq!(rows(&app), ["8", "4"], "waiting on you, so first");
-        assert_eq!(app.needing_you(), 1);
+        assert_eq!(needing_you(&app), 1);
     }
 
     #[test]
@@ -8842,7 +8254,6 @@ pub(crate) mod tests {
             key: None,
             failed: None,
             leases: false,
-            side: None,
         });
         for key in ['s', 'c'] {
             press(&mut app, KeyCode::Char(key));
@@ -8951,13 +8362,11 @@ pub(crate) mod tests {
         assert!(app.is_window_focused);
         press(&mut app, KeyCode::Esc);
         assert_eq!((app.is_window_focused, app.panel), (false, Panel::Linear));
-        // A tree with none has no such tab, nor does the table layout.
+        // A tree with none has no such tab.
         app.reselect(Some(app.trees[1].path.clone()));
         assert!(!app.window_tabs().contains(&WindowTab::Issue));
         app.reselect(Some(app.trees[0].path.clone()));
         assert!(app.window_tabs().contains(&WindowTab::Issue));
-        app.show_panels(false);
-        assert!(!app.window_tabs().contains(&WindowTab::Issue));
     }
 
     #[test]
@@ -9255,7 +8664,7 @@ pub(crate) mod tests {
             vec![at_prompt],
         )]));
         app.apply_reports(vec![report]);
-        assert_eq!(app.needing_you(), 1);
+        assert_eq!(needing_you(&app), 1);
         assert_eq!(app.visible()[0].name, "8", "it sorts first");
         select(&mut app, "8");
         assert!(matches!(
@@ -9472,18 +8881,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_shell_read_in_normal_takes_the_wheel() {
-        let mut app = app();
-        app.tab = WindowTab::Shell;
-        assert_eq!(app.shown_tab(), WindowTab::Shell);
-        assert!(!app.wants_mouse(), "the table leaves the mouse alone");
-        app.is_window_focused = true;
-        assert!(app.wants_mouse(), "Normal on a shell scrolls it");
-        app.tab = WindowTab::Info;
-        assert!(!app.wants_mouse(), "nothing to scroll on the info");
-    }
-
-    #[test]
     fn an_ask_waits_while_a_window_shows_its_chat_in_normal() {
         let mut app = app();
         let asking = Agent {
@@ -9652,7 +9049,7 @@ pub(crate) mod tests {
         assert_eq!(
             press(&mut app, KeyCode::Char('h')),
             Outcome::Continue,
-            "h on the table hands nothing off"
+            "h on [2] hands nothing off"
         );
         assert!(!app.is_handing_off(&PathBuf::from("/p/4/app")));
         let Outcome::Send { to, text } = press(&mut app, KeyCode::Char('H')) else {
@@ -9772,32 +9169,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn next_chat_goes_down_the_list_skipping_trees_without_one_and_wraps() {
-        let mut app = app();
-        app.apply_agents(&HashMap::from([
-            (PathBuf::from("/p/4/app"), vec![attachable("a")]),
-            (PathBuf::from("/p/7/app"), vec![agent("pane-only")]),
-            (PathBuf::from("/p/8/app"), vec![attachable("b")]),
-        ]));
-        let chat_in = |outcome: Option<Outcome>| match outcome {
-            Some(Outcome::Chat { agent, tree, .. }) => (agent, tree),
-            other => panic!("expected a chat, got {other:?}"),
-        };
-        assert_eq!(chat_in(app.next_chat("4")), ("b".into(), "8".into()));
-        assert_eq!(app.current().unwrap().name, "8", "the cursor follows");
-        assert_eq!(
-            chat_in(app.next_chat("8")),
-            ("a".into(), "4".into()),
-            "wraps"
-        );
-        app.apply_agents(&HashMap::from([(
-            PathBuf::from("/p/4/app"),
-            vec![attachable("a")],
-        )]));
-        assert_eq!(app.next_chat("4"), None, "no other tree has a chat");
-    }
-
-    #[test]
     fn refresh_keeps_the_cursor_on_the_same_tree() {
         let mut app = app();
         press(&mut app, KeyCode::End);
@@ -9835,9 +9206,9 @@ pub(crate) mod tests {
         let review = ship("feature/end-2-b", Stage::Review, "#12 review");
         let failing = ship("feature/end-2-b", Stage::CiFailed, "#12 ✗ ci");
         app.apply_ship(ships(&[("/p/8/app", review)]));
-        assert_eq!(app.needing_you(), 0);
+        assert_eq!(needing_you(&app), 0);
         app.apply_ship(ships(&[("/p/8/app", failing)]));
-        assert_eq!(app.needing_you(), 1);
+        assert_eq!(needing_you(&app), 1);
         assert_eq!(app.visible()[0].name, "8", "it sorts first");
     }
 
@@ -9846,10 +9217,10 @@ pub(crate) mod tests {
         let mut app = app();
         let changes = ship("feature/end-2-b", Stage::Changes, "#12 changes");
         app.apply_ship(ships(&[("/p/8/app", changes)]));
-        assert_eq!(app.needing_you(), 1);
+        assert_eq!(needing_you(&app), 1);
         app.apply_ship(Err("gh is not installed".into()));
         assert_eq!(app.ship_error.as_deref(), Some("gh is not installed"));
-        assert_eq!(app.needing_you(), 1);
+        assert_eq!(needing_you(&app), 1);
         // One plugin that cannot say is said, though another could.
         let mut answer = ships(&[]).unwrap();
         answer.failures = vec!["github: auth: run gh auth login".into()];
@@ -10033,15 +9404,15 @@ pub(crate) mod tests {
                 ..pr.clone()
             })),
         );
-        press(&mut app, KeyCode::Char('4'));
+        press(&mut app, KeyCode::Char('h'));
         assert_eq!(
             app.pr_popup.as_ref().unwrap().tab,
-            Tab::Overview,
+            Tab::Comments,
             "no CodeRabbit tab here"
         );
 
         app.pr_loaded(path.clone(), Ok(Some(pr)));
-        press(&mut app, KeyCode::Char('4'));
+        press(&mut app, KeyCode::Char('l'));
         assert_eq!(app.pr_popup.as_ref().unwrap().tab, Tab::CodeRabbit);
         assert_eq!(press(&mut app, KeyCode::Char('f')), Outcome::Continue);
         assert_eq!(
@@ -10088,7 +9459,7 @@ pub(crate) mod tests {
             2,
             "z lists the nitpick"
         );
-        // Esc gives the keys back to the table; the PR stays in its tab.
+        // Esc gives the keys back to the panel; the PR stays in its tab.
         press(&mut app, KeyCode::Esc);
         assert!(!app.is_window_focused);
         assert!(app.pr_popup.is_some());
@@ -10096,7 +9467,7 @@ pub(crate) mod tests {
         assert_eq!(
             app.pr_popup.as_ref().unwrap().selected(),
             2,
-            "keys go to the table now, not the PR"
+            "keys go to the panel now, not the PR"
         );
     }
 
@@ -10221,8 +9592,7 @@ pub(crate) mod tests {
             app.ready_chat(),
             Some(Outcome::Chat { agent, tree, .. }) if agent == "no-mistakes" && tree == "4"
         ));
-        // A run with nothing to attach to says the key that shows it, S,
-        // since s on the table now moves the keys.
+        // A run with nothing to attach to says the key that shows it, S.
         let mut app = app_on_a_run();
         let job = queued(press(&mut app, KeyCode::Char('S'))).remove(0);
         app.job_finished(job, true, String::new());
@@ -10297,7 +9667,7 @@ pub(crate) mod tests {
         app.handle_key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::CONTROL));
         assert!(app.is_window_focused && !app.is_inserting(), "Normal");
         assert_eq!(press(&mut app, KeyCode::Char('w')), Outcome::Workspaces);
-        assert!(!app.is_window_focused, "the table has the keys again");
+        assert!(!app.is_window_focused, "the panel has the keys again");
         for (open, tab) in [('D', WindowTab::Diff), ('v', WindowTab::Pr)] {
             press(&mut app, KeyCode::Char(open));
             assert!(
@@ -10350,7 +9720,7 @@ pub(crate) mod tests {
         assert_eq!(app.shown_tab(), WindowTab::Chat);
         assert!(!app.is_inserting(), "a tab stepped to is in Normal");
         app.handle_key(ctrl_q);
-        assert!(!app.is_window_focused, "Ctrl+Q from Normal: the table");
+        assert!(!app.is_window_focused, "Ctrl+Q from Normal: the panel");
         app.handle_key(ctrl_q);
         assert!(app.is_window_focused && !app.is_inserting(), "and back");
         press(&mut app, KeyCode::Enter);
@@ -10360,80 +9730,6 @@ pub(crate) mod tests {
         assert!(!app.is_window_focused);
         app.handle_key(ctrl_q);
         assert!(app.is_window_focused && !app.is_inserting());
-    }
-
-    #[test]
-    fn alt_j_gives_the_window_the_keys_in_normal_and_alt_k_gives_them_back() {
-        let mut app = with_chat(Status::Idle);
-        app.window_rows = 20;
-        let tree = cursor_on(&app);
-        alt(&mut app, 'j');
-        assert_eq!(cursor_on(&app), tree, "Alt+J moves no cursor, as j would");
-        assert!(
-            app.is_window_focused && !app.is_inserting(),
-            "Alt+J: Normal"
-        );
-        alt(&mut app, 'j');
-        assert!(app.is_window_focused, "Alt+J in the window stays there");
-        alt(&mut app, 'k');
-        assert!(!app.is_window_focused, "Alt+K: the table");
-        alt(&mut app, 'k');
-        assert!(!app.is_window_focused, "Alt+K on the table stays there");
-        // With one window, Alt+H and L have nowhere to go.
-        alt(&mut app, 'l');
-        assert!(!app.is_window_focused);
-        // Plain h moves nothing in the window; l on the table opens the
-        // tree, as Enter does.
-        alt(&mut app, 'j');
-        assert_eq!(press(&mut app, KeyCode::Char('h')), Outcome::Continue);
-        assert!(app.is_window_focused, "h keeps the keys in the window");
-        // From a diff with the keys, Alt+K is the table too.
-        press(&mut app, KeyCode::Char('d'));
-        alt(&mut app, 'k');
-        press(&mut app, KeyCode::Char('D'));
-        assert!(app.has_keys_on(WindowTab::Diff));
-        alt(&mut app, 'k');
-        assert!(!app.is_window_focused, "Alt+K from the diff: the table");
-        // Where the tree has no chat, Alt+J keeps the keys on the table, as
-        // Ctrl+Q does.
-        let mut app = with_chat(Status::Idle);
-        select(&mut app, "8");
-        alt(&mut app, 'j');
-        assert!(
-            !app.is_window_focused,
-            "tree 8 has no chat to take the keys"
-        );
-    }
-
-    #[test]
-    fn with_two_windows_alt_h_and_alt_l_go_to_the_left_and_right_one() {
-        let mut app = with_chat(Status::Busy);
-        app.window_rows = 20;
-        ctrl(&mut app, '\\');
-        alt(&mut app, 'l');
-        assert!(app.is_window_focused);
-        assert_eq!((app.side, cursor_on(&app).as_str()), (1, "8"), "the right");
-        alt(&mut app, 'h');
-        assert_eq!((app.side, cursor_on(&app).as_str()), (0, "4"), "the left");
-        assert!(!app.is_inserting());
-        alt(&mut app, 'h');
-        assert_eq!(app.side, 0, "nothing further left");
-        alt(&mut app, 'k');
-        assert!(!app.is_window_focused, "Alt+K: the table");
-        alt(&mut app, 'j');
-        assert!(app.is_window_focused);
-        assert_eq!(app.side, 0, "Alt+J: the left window, as Ctrl+Q goes");
-    }
-
-    #[test]
-    fn zoomed_to_the_table_alt_j_gives_no_hidden_window_the_keys() {
-        let mut app = with_chat(Status::Busy);
-        ctrl(&mut app, '\\');
-        ctrl(&mut app, 'f');
-        for c in ['j', 'h', 'l'] {
-            alt(&mut app, c);
-            assert!(!app.is_window_focused, "Alt+{c}");
-        }
     }
 
     #[test]
@@ -10590,149 +9886,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn f_on_the_table_gives_the_usage_column_the_keys_to_scroll_it() {
-        let mut app = with_chat(Status::Busy);
-        app.window_rows = 20;
-        app.show_usage(true);
-        app.usage_overflow = 10;
-        press(&mut app, KeyCode::Char('f'));
-        assert!(app.has_usage_keys() && !app.is_window_focused, "f: Usage");
-        // j and k scroll it, g and G to its top and foot.
-        press(&mut app, KeyCode::Char('j'));
-        press(&mut app, KeyCode::Char('j'));
-        assert_eq!(app.usage_offset(), 2);
-        press(&mut app, KeyCode::Char('k'));
-        assert_eq!(app.usage_offset(), 1);
-        press(&mut app, KeyCode::Char('G'));
-        assert_eq!(app.usage_offset(), 10);
-        press(&mut app, KeyCode::Char('g'));
-        assert_eq!(app.usage_offset(), 0);
-        // The table's keys do nothing while it has them.
-        let row = app.selected;
-        press(&mut app, KeyCode::Char('r'));
-        assert!(app.pending.is_none(), "r returns nothing from Usage");
-        assert_eq!(app.selected, row, "j moved no cursor");
-        // a, q, Esc and Alt+H go back to the table.
-        for back in [KeyCode::Char('a'), KeyCode::Char('q'), KeyCode::Esc] {
-            press(&mut app, KeyCode::Char('f'));
-            assert!(app.has_usage_keys());
-            press(&mut app, back);
-            assert!(!app.has_usage_keys() && !app.is_window_focused, "{back:?}");
-        }
-        alt(&mut app, 'l');
-        assert!(app.has_usage_keys(), "Alt+L: Usage");
-        alt(&mut app, 'h');
-        assert!(!app.has_usage_keys(), "Alt+H: the table");
-        // s goes down to the window.
-        press(&mut app, KeyCode::Char('f'));
-        press(&mut app, KeyCode::Char('s'));
-        assert!(
-            app.is_window_focused && !app.has_usage_keys(),
-            "s: the window"
-        );
-        // Back on the table, the keys are the table's, not Usage's.
-        press(&mut app, KeyCode::Char('q'));
-        assert!(!app.has_usage_keys());
-        // Gone from the screen, the column gives the keys back.
-        press(&mut app, KeyCode::Char('f'));
-        app.show_usage(false);
-        assert!(!app.has_usage_keys());
-        // A click on the column takes the keys from a window too, and the
-        // next q gives them to the table, not back to the column.
-        press(&mut app, KeyCode::Char('s'));
-        assert!(app.is_window_focused);
-        app.show_usage(true);
-        app.click_usage(true);
-        assert!(
-            app.has_usage_keys() && !app.is_window_focused,
-            "click: Usage"
-        );
-        press(&mut app, KeyCode::Char('q'));
-        assert!(
-            !app.has_usage_keys() && !app.is_window_focused,
-            "q: the table"
-        );
-        // A click elsewhere takes them from the column.
-        app.click_usage(true);
-        app.click_usage(false);
-        assert!(!app.has_usage_keys());
-        app.show_usage(false);
-        // With no column, f goes to the right window of two, as before.
-        ctrl(&mut app, '\\');
-        press(&mut app, KeyCode::Char('f'));
-        assert_eq!((app.is_window_focused, app.side), (true, 1), "f: the right");
-    }
-
-    #[test]
-    fn with_two_windows_a_and_f_in_a_window_go_to_the_left_and_right_one() {
-        let mut app = with_chat(Status::Busy);
-        app.window_rows = 20;
-        ctrl(&mut app, '\\');
-        press(&mut app, KeyCode::Char('s'));
-        assert_eq!((app.is_window_focused, app.side), (true, 0), "s: the left");
-        // From the chat in Normal, as from the table.
-        press(&mut app, KeyCode::Char('f'));
-        assert_eq!(
-            (app.side, cursor_on(&app).as_str()),
-            (1, "8"),
-            "f: the right"
-        );
-        assert!(app.is_window_focused && !app.is_inserting());
-        press(&mut app, KeyCode::Char('a'));
-        assert_eq!(
-            (app.side, cursor_on(&app).as_str()),
-            (0, "4"),
-            "a: the left"
-        );
-        // From the diff with its keys too.
-        press(&mut app, KeyCode::Char(']'));
-        press(&mut app, KeyCode::Char(']'));
-        assert!(app.has_keys_on(WindowTab::Diff));
-        press(&mut app, KeyCode::Char('f'));
-        assert_eq!(app.side, 1, "f from the diff: the right");
-        press(&mut app, KeyCode::Char('a'));
-        assert_eq!(app.side, 0, "a from the diff: the left");
-        // d and u still scroll in the window.
-        app.tab = WindowTab::Chat;
-        assert_eq!(press(&mut app, KeyCode::Char('d')), Outcome::ScrollChat(10));
-        assert!(app.is_window_focused, "d keeps the keys in the window");
-    }
-
-    #[test]
-    fn a_s_d_f_on_the_table_move_the_keys_as_alt_h_j_k_l_do() {
-        let mut app = with_chat(Status::Busy);
-        app.window_rows = 20;
-        press(&mut app, KeyCode::Char('s'));
-        assert!(
-            app.is_window_focused && !app.is_inserting(),
-            "s: the window, in Normal"
-        );
-        alt(&mut app, 'k');
-        press(&mut app, KeyCode::Char('d'));
-        assert!(!app.is_window_focused, "d keeps the keys on the table");
-        assert!(app.view.is_none(), "and opens no diff, which D does");
-        ctrl(&mut app, '\\');
-        press(&mut app, KeyCode::Char('f'));
-        assert!(app.is_window_focused);
-        assert_eq!(
-            (app.side, cursor_on(&app).as_str()),
-            (1, "8"),
-            "f: the right"
-        );
-        alt(&mut app, 'k');
-        press(&mut app, KeyCode::Char('a'));
-        assert!(app.is_window_focused);
-        assert_eq!(
-            (app.side, cursor_on(&app).as_str()),
-            (0, "4"),
-            "a: the left"
-        );
-        // In the window they keep their own: d scrolls the chat.
-        assert_eq!(press(&mut app, KeyCode::Char('d')), Outcome::ScrollChat(10));
-        assert!(app.is_window_focused);
-    }
-
-    #[test]
     fn the_arrows_do_nothing_on_the_table_where_brackets_step_the_tabs() {
         let mut app = with_chat(Status::Idle);
         app.window_rows = 20;
@@ -10744,12 +9897,12 @@ pub(crate) mod tests {
         }
         press(&mut app, KeyCode::Char(']'));
         assert_eq!(app.shown_tab(), WindowTab::Shell, "] from the chat");
-        assert!(!app.is_window_focused, "the table keeps the keys");
+        assert!(!app.is_window_focused, "the panel keeps the keys");
         press(&mut app, KeyCode::Char('['));
         assert_eq!(app.shown_tab(), WindowTab::Chat, "[ back");
         // In the window, the brackets step the tabs on every one, the diff
         // and the PR with their own keys too, as the arrows still do there.
-        press(&mut app, KeyCode::Char('s'));
+        press(&mut app, KeyCode::Char('1'));
         press(&mut app, KeyCode::Char('['));
         assert_eq!(app.shown_tab(), WindowTab::Info, "[ from the chat wraps");
         press(&mut app, KeyCode::Char(']'));
@@ -10774,172 +9927,28 @@ pub(crate) mod tests {
         app.handle_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL));
     }
 
-    fn alt(app: &mut App, c: char) {
-        app.handle_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::ALT));
-    }
-
     fn cursor_on(app: &App) -> String {
         app.window_tree()
             .map(|t| t.name.clone())
             .unwrap_or_default()
     }
 
-    fn other_on(app: &App) -> Option<String> {
-        app.other_window().map(|(t, _)| t.name.clone())
-    }
-
-    #[test]
-    fn ctrl_backslash_puts_the_next_tree_beside_this_one_and_the_cursor_drives_it() {
-        let mut app = with_chat(Status::Busy);
-        ctrl(&mut app, '\\');
-        assert_eq!(
-            other_on(&app).as_deref(),
-            Some("4"),
-            "tree 4 stays on the left"
-        );
-        assert_eq!((cursor_on(&app).as_str(), app.side), ("8", 1));
-        // Moving the cursor back to tree 4 changes only the window it
-        // drives.
-        press(&mut app, KeyCode::Char('k'));
-        assert_eq!(cursor_on(&app), "4");
-        assert_eq!(other_on(&app).as_deref(), Some("4"));
-        // Without the terminal's extended keys, Ctrl+\ comes as Ctrl+4.
-        ctrl(&mut app, '4');
-        assert_eq!(other_on(&app), None, "one window again");
-    }
-
-    #[test]
-    fn ctrl_q_moves_the_keys_round_the_table_and_both_windows() {
-        let mut app = with_chat(Status::Busy);
-        ctrl(&mut app, '\\');
-        ctrl(&mut app, 'q');
-        assert!(app.is_window_focused);
-        assert_eq!(app.side, 0, "the left window has the keys");
-        assert_eq!(cursor_on(&app), "4", "and the cursor drives it");
-        assert_eq!(other_on(&app).as_deref(), Some("8"));
-        ctrl(&mut app, 'q');
-        assert_eq!((app.side, cursor_on(&app).as_str()), (1, "8"));
-        assert!(app.is_window_focused);
-        ctrl(&mut app, 'q');
-        assert!(!app.is_window_focused, "back to the table");
-        // Back to one window, the one that last had the keys stays.
-        ctrl(&mut app, 'q');
-        ctrl(&mut app, '\\');
-        assert_eq!((cursor_on(&app).as_str(), other_on(&app)), ("4", None));
-    }
-
-    #[test]
-    fn a_double_opens_again_as_it_was_left() {
-        let file = std::env::temp_dir().join(format!("treetop-layout-{}.json", std::process::id()));
-        let _ = std::fs::remove_file(&file);
-        let mut app = with_chat(Status::Busy);
-        app.keep_layout_in(file.clone());
-        ctrl(&mut app, '\\');
-        assert_eq!(cursor_on(&app), "8");
-        app.save_layout();
-        // At start the pool is listed before its agents are read, and the
-        // agents then sort it: the cursor goes back to its tree after both.
-        let mut again = App::new(None);
-        again.keep_layout_in(file.clone());
-        let trees = app.trees.clone();
-        again.set_trees(trees);
-        let mut busy = attachable("fixer");
-        busy.status = Some(Status::Waiting);
-        again.apply_agents(&HashMap::from([(PathBuf::from("/p/8/app"), vec![busy])]));
-        assert_eq!(other_on(&again).as_deref(), Some("4"));
-        assert_eq!(cursor_on(&again), "8", "both windows as they were left");
-        assert_eq!(again.side, 1);
-        ctrl(&mut again, '\\');
-        let mut single = with_chat(Status::Busy);
-        single.keep_layout_in(file.clone());
-        assert_eq!(other_on(&single), None, "one window, as it was left");
-        let _ = std::fs::remove_file(&file);
-    }
-
-    #[test]
-    fn a_double_keeps_its_trees_when_one_is_hidden_and_starts_afresh_once_one_is_gone() {
-        // Hidden by a filter, the other window's tree keeps its place, and
-        // the keys stay where they were.
-        let mut app = with_chat(Status::Busy);
-        ctrl(&mut app, '\\');
-        app.filter = "end-2".into();
-        app.reselect(Some("/p/8/app".into()));
-        ctrl(&mut app, 'q');
-        assert_eq!(other_on(&app).as_deref(), Some("4"));
-        assert_eq!(cursor_on(&app), "8");
-        assert!(!app.is_window_focused);
-        assert!(app.message.as_deref().unwrap_or("").contains("tree 4"));
-        // Its tree gone from the pool, Ctrl+\ opens a new double at once.
-        let mut app = with_chat(Status::Busy);
-        ctrl(&mut app, '\\');
-        let mut nine = app.trees.iter().find(|t| t.name == "8").unwrap().clone();
-        nine.name = "9".into();
-        nine.path = "/p/9/app".into();
-        app.trees.push(nine);
-        app.trees.retain(|t| t.name != "4");
-        select(&mut app, "8");
-        ctrl(&mut app, '\\');
-        assert_eq!(other_on(&app).as_deref(), Some("8"));
-    }
-
-    #[test]
-    fn ctrl_backslash_with_one_tree_listed_says_so_and_keeps_one_window() {
-        let mut app = with_chat(Status::Busy);
-        app.trees.retain(|t| t.name == "4");
-        select(&mut app, "4");
-        ctrl(&mut app, '\\');
-        assert_eq!(other_on(&app), None);
-        assert!(app.message.is_some());
-    }
-
     #[test]
     fn a_window_with_no_typing_to_take_keeps_the_keys_from_the_table() {
         // Tree 8's window shows its info, which takes no typing.
         let mut app = with_chat(Status::Busy);
-        ctrl(&mut app, '\\');
         select(&mut app, "8");
         app.tab = WindowTab::Info;
-        ctrl(&mut app, 'q');
-        ctrl(&mut app, 'q');
+        press(&mut app, KeyCode::Char('1'));
         assert!(app.is_window_focused);
         assert_eq!(cursor_on(&app), "8");
         for key in [KeyCode::Up, KeyCode::Char('n'), KeyCode::Enter] {
             assert_eq!(press(&mut app, key), Outcome::Continue);
         }
-        assert_eq!(cursor_on(&app), "8", "the table did not move");
+        assert_eq!(cursor_on(&app), "8", "[2] did not move");
         assert!(app.prompt.is_none(), "n started nothing");
         press(&mut app, KeyCode::Esc);
         assert!(!app.is_window_focused, "Esc gives the keys back");
-    }
-
-    #[test]
-    fn back_to_one_window_the_keys_stay_only_where_there_is_typing_to_take() {
-        let mut app = with_chat(Status::Busy);
-        ctrl(&mut app, '\\');
-        select(&mut app, "8");
-        app.tab = WindowTab::Info;
-        ctrl(&mut app, 'q');
-        ctrl(&mut app, 'q');
-        assert!(app.is_window_focused, "tree 8's info window has the keys");
-        ctrl(&mut app, '\\');
-        assert!(
-            !app.is_window_focused,
-            "alone, an info window gives them back"
-        );
-    }
-
-    #[test]
-    fn going_round_the_windows_keeps_the_tab_each_was_picked_on() {
-        let mut app = with_chat(Status::Busy);
-        ctrl(&mut app, '\\');
-        app.tab = WindowTab::Chat;
-        select(&mut app, "8");
-        assert_eq!(app.shown_tab(), WindowTab::Info, "tree 8 has no chat");
-        for _ in 0..3 {
-            ctrl(&mut app, 'q');
-        }
-        select(&mut app, "4");
-        assert_eq!(app.shown_tab(), WindowTab::Chat, "the chat tab was kept");
     }
 
     #[test]
@@ -10976,52 +9985,6 @@ pub(crate) mod tests {
         assert_eq!(app.started_at, None);
     }
 
-    #[test]
-    fn ctrl_f_zooms_the_table_from_the_table_and_the_windows_from_a_window() {
-        let mut app = with_chat(Status::Busy);
-        ctrl(&mut app, 'f');
-        assert_eq!(app.zoom, Some(Zoom::Table));
-        ctrl(&mut app, 'f');
-        assert_eq!(app.zoom, None, "again zooms back out");
-        // From a diff with the keys, the windows.
-        press(&mut app, KeyCode::Char('D'));
-        assert!(app.is_window_focused);
-        ctrl(&mut app, 'f');
-        assert_eq!(app.zoom, Some(Zoom::Windows));
-        assert!(app.is_window_focused, "the diff keeps the keys");
-        ctrl(&mut app, 'f');
-        assert_eq!(app.zoom, None);
-        // From the PR with the keys, the windows too.
-        app.tab = WindowTab::Pr;
-        app.sync_window();
-        assert!(app.has_keys_on(WindowTab::Pr));
-        ctrl(&mut app, 'f');
-        assert_eq!(app.zoom, Some(Zoom::Windows));
-        ctrl(&mut app, 'f');
-        assert_eq!(app.zoom, None);
-        // From a window with nothing to type into, the windows too.
-        press(&mut app, KeyCode::Esc);
-        ctrl(&mut app, '\\');
-        select(&mut app, "8");
-        app.tab = WindowTab::Info;
-        ctrl(&mut app, 'q');
-        ctrl(&mut app, 'q');
-        assert!(app.is_window_focused);
-        assert_eq!(app.shown_tab(), WindowTab::Info);
-        ctrl(&mut app, 'f');
-        assert_eq!(app.zoom, Some(Zoom::Windows));
-    }
-
-    #[test]
-    fn zoomed_to_the_table_ctrl_q_gives_no_hidden_window_the_keys() {
-        let mut app = with_chat(Status::Busy);
-        ctrl(&mut app, '\\');
-        ctrl(&mut app, 'f');
-        assert_eq!(app.zoom, Some(Zoom::Table));
-        ctrl(&mut app, 'q');
-        assert!(!app.is_window_focused, "the table keeps the keys");
-    }
-
     fn type_into_palette(app: &mut App, text: &str) {
         for c in text.chars() {
             press(app, KeyCode::Char(c));
@@ -11031,7 +9994,7 @@ pub(crate) mod tests {
     #[test]
     fn the_palette_finds_a_command_by_its_words_and_runs_it_as_its_key_does() {
         let mut app = with_chat(Status::Busy);
-        // From a chat with the keys, as from the table.
+        // From a chat with the keys, as from [2].
         app.is_window_focused = true;
         ctrl(&mut app, 'p');
         assert!(app.palette.is_some());
@@ -11044,7 +10007,7 @@ pub(crate) mod tests {
         press(&mut app, KeyCode::Enter);
         assert!(app.palette.is_none());
         assert!(app.pending.is_some(), "the return dialog, as r opens it");
-        assert!(!app.is_window_focused, "it ran on the table");
+        assert!(!app.is_window_focused, "it ran on [2]");
         // A command that starts with the word typed comes before one that
         // has it further in, wherever it sits in the list.
         app.pending = None;
@@ -11150,6 +10113,7 @@ pub(crate) mod tests {
         let mut record = Sidecar::leased_now();
         record.park(true);
         app.apply_sidecars(HashMap::from([(PathBuf::from("/p/4/app"), record)]));
+        app.toggle_fold(&Group::Parked);
         assert!(
             !app.rows()
                 .iter()

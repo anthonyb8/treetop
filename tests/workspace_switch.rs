@@ -1073,6 +1073,67 @@ fn a_retired_action_in_keys_opens_treetop_saying_so_on_the_bar() {
     let _ = fs::remove_dir_all(&root);
 }
 
+/// ANB-169: `layout` is retired; one left in the config opens treetop on
+/// the panels, the bar saying to delete it.
+#[test]
+fn a_retired_layout_opens_treetop_on_the_panels_saying_so_on_the_bar() {
+    let Workspaces { root, screen, .. } = two_workspaces("retired-layout", "layout = \"table\"\n");
+    screen.wait_for("the panels and the warning on the bar", |text| {
+        text.contains("[2] Trees")
+            && text
+                .lines()
+                .last()
+                .is_some_and(|bar| bar.contains("layout: treetop has only the panels now"))
+    });
+    drop(screen);
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// ANB-169: on a terminal under 120 columns and 31 rows the panels stack,
+/// [2] the whole width on top, [3] and [4] folded to their titles, then the
+/// window; `a`, `s`, `d` and `f` no longer move the keys, and `3` opens [3]
+/// where it is, the window keeping its rows.
+#[test]
+fn a_small_terminal_stacks_the_panels_and_only_the_numbers_move_the_keys() {
+    let Workspaces {
+        root, mut screen, ..
+    } = two_workspaces("small", "");
+    let bar = |text: &str| text.lines().last().unwrap_or_default().to_string();
+    let row = |text: &str, start: &str| text.lines().position(|l| l.starts_with(start));
+    screen.wait_for("the panels side by side", |text| {
+        text.contains("[1] Tree 1 · here-work") && bar(text).starts_with(" PANEL 2 ")
+    });
+    screen.resize(100, 30);
+    screen.wait_for("the panels stacked", |text| {
+        let at = |start| row(text, start).unwrap_or(usize::MAX);
+        let trees = at("┌ [2] Trees");
+        text.lines().nth(trees).is_some_and(|l| l.ends_with('┐'))
+            && trees < at("▸ [3] Linear")
+            && at("▸ [3] Linear") < at("▸ [4] Info")
+            && at("▸ [4] Info") < at("┌ [1] Tree 1 · here-work")
+            && at("┌ [1] Tree 1 · here-work") < usize::MAX
+    });
+    let stacked = screen.text();
+    println!("100x30, stacked:\n{stacked}");
+    for key in ["a", "s", "d", "f"] {
+        screen.press(key);
+        let shown = screen.text();
+        assert_eq!(shown, stacked, "{key} moved nothing");
+    }
+    println!("after a s d f:\n{}", screen.text());
+    let window = row(&stacked, "┌ [1] Tree 1").unwrap();
+    screen.press("3");
+    screen.wait_for("[3] open in place", |text| {
+        bar(text).starts_with(" PANEL 3 ")
+            && row(text, "┌ [3] Linear").is_some()
+            && row(text, "▸ [4] Info").is_some()
+            && row(text, "┌ [1] Tree 1") == Some(window)
+    });
+    println!("after 3:\n{}", screen.text());
+    drop(screen);
+    let _ = fs::remove_dir_all(&root);
+}
+
 /// ANB-134: the Issues screen follows `[keys]` as the rest of treetop does,
 /// so its bar names a rebound `pick_up`.
 #[test]
