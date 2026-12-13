@@ -21,8 +21,8 @@ use ratatui::widgets::{
 
 use crate::agents::{Agent, Status};
 use crate::app::{
-    App, DiffView, Group, Item, ListRow, LogEntry, Opening, Outcome, Panel, Pending, Phone, Picker,
-    PortMenu, Reach, Review, SCRATCH, ScratchMenu, Shipping, WindowTab,
+    App, DiffView, Group, IssueAt, Item, ListRow, LogEntry, Opening, Outcome, Panel, Pending,
+    Phone, Picker, PortMenu, Reach, Review, SCRATCH, ScratchMenu, Shipping, WindowTab,
 };
 use crate::assistant;
 use crate::chat::Chat;
@@ -259,7 +259,7 @@ pub fn draw(frame: &mut Frame, app: &App, chat: Option<&Chat>, issues: Option<&i
             // Numbered as their keys are; [2] holds the trees.
             let boxes = [
                 (Panel::Trees, windows.top),
-                (Panel::Linear, windows.linear),
+                (Panel::Issues, windows.linear),
                 (Panel::Info, windows.info),
             ];
             for (panel, area) in boxes {
@@ -283,15 +283,12 @@ pub fn draw(frame: &mut Frame, app: &App, chat: Option<&Chat>, issues: Option<&i
                         fg(theme().warning).add_modifier(Modifier::BOLD),
                     ));
                 }
-                if let (Panel::Linear, Some(key)) = (panel, app.shown_issue()) {
-                    title.push(Span::styled(format!("· {} ", key.id), fg(theme().muted)));
-                }
                 let block = window_block(focused.then_some(Mode::Normal)).title(Line::from(title));
                 let body = block.inner(area);
                 frame.render_widget(block, area);
                 match panel {
                     Panel::Trees => draw_table(frame, app, body),
-                    Panel::Linear => draw_linear(frame, app, body),
+                    Panel::Issues => draw_issue_list(frame, app, body, focused),
                     Panel::Info => draw_info(frame, app, body),
                 }
             }
@@ -1051,7 +1048,7 @@ fn assignee_of(app: &App, on: &Key, issue: &linear::Issue) -> String {
     }
 }
 
-/// A field of [3] Linear or [4] Info: its name, in a column of its own, then
+/// A field of [4] Info: its name, in a column of its own, then
 /// what it is.
 fn field(name: &str, value: Vec<Span<'static>>) -> Line<'static> {
     let mut spans = vec![Span::styled(format!(" {name:<9}"), fg(theme().muted))];
@@ -1062,104 +1059,160 @@ fn field(name: &str, value: Vec<Span<'static>>) -> Line<'static> {
 /// The columns a field's name takes.
 const FIELD: u16 = 10;
 
-/// [3] Linear: the issue the tree under the cursor works on, as last read:
-/// its status, priority, who has it and its project. Colour is for its status,
-/// what is urgent and a read that failed.
-fn draw_linear(frame: &mut Frame, app: &App, area: Rect) {
+/// [3] Issues' lines for the tree under the cursor, and the line of each
+/// that is an issue's, by its place in [`App::issue_rows`]: one line an
+/// issue, the one in progress with its stage, step title and step, the rest
+/// with what they wait on; or why there are none. Colour is for the one in
+/// progress and a read that failed, the cursor's line on the panel's
+/// cursor where it `has_keys`.
+fn issue_list(app: &App, width: usize, has_keys: bool) -> (Vec<Line<'static>>, Vec<Option<usize>>) {
     let t = theme();
-    let width = usize::from(area.width);
-    let room = width.saturating_sub(usize::from(FIELD) + 1);
-    let say = |frame: &mut Frame, line: Line<'static>| {
-        let line = Paragraph::new(line).wrap(Wrap { trim: false });
-        frame.render_widget(line, area);
-    };
-    let muted = |text: String| Line::styled(format!(" {text}"), fg(t.muted));
+    let muted = |text: &str| Span::styled(text.to_string(), fg(t.muted));
     let Some(tree) = app.window_tree() else {
-        return say(frame, muted("pick a tree to see its issue".into()));
+        return (
+            vec![Line::from(vec![
+                Span::raw(" "),
+                muted("pick a tree to see its issues"),
+            ])],
+            vec![None],
+        );
     };
-    let Some(key) = app.issue_on(tree) else {
-        let mut none = vec![Span::styled("none", fg(t.muted))];
+    let rows = app.issue_rows(tree);
+    let run = app.holding_run(tree);
+    let no_run = Line::from(vec![Span::raw(" "), muted("No keel run.")]);
+    if rows.is_empty() {
+        let mut none = vec![Span::raw(" "), muted("No issue on this tree.")];
         let picks = app.keymap.label(Action::Issue);
         if tree.is_held() && !tree.is_main && !picks.is_empty() {
             none.extend([
-                Span::styled(" · ", fg(t.muted)),
+                Span::raw(" "),
                 Span::styled(picks, fg(t.info).add_modifier(Modifier::BOLD)),
-                Span::styled(" picks one", fg(t.muted)),
+                Span::raw(" "),
+                muted("picks one."),
             ]);
         }
-        return say(frame, field("issue", none));
-    };
-    let error = app.tree_issues.error(&key);
-    let Some(issue) = app.tree_issues.issue(&key) else {
-        let id = &key.id;
-        return say(
-            frame,
-            match error {
-                Some(why) => Line::styled(format!(" {id} not read: {why}"), fg(t.danger)),
-                None => muted(format!("{id} reading…")),
-            },
-        );
-    };
-    let stage = app.tree_issues.stage(&key.source, issue);
-    let mut priority = vec![Span::styled(
-        issue.priority_label(),
-        match issue.priority {
-            1 => fg(t.danger),
-            2..=4 => Style::new(),
-            _ => fg(t.muted),
-        },
-    )];
-    if issue.labels.iter().any(|l| l.eq_ignore_ascii_case("bug")) {
-        priority.push(Span::raw(" · bug"));
+        let mut lines = vec![Line::from(none)];
+        if run.is_none() {
+            lines.push(no_run);
+        }
+        let places = vec![None; lines.len()];
+        return (lines, places);
     }
-    let owner = Span::raw(fit(&assignee_of(app, &key, issue), room));
-    let owner = match issue.assignee {
-        Some(_) => owner,
-        None => owner.style(fg(t.muted)),
-    };
-    let mut lines = vec![
-        Line::styled(
-            format!(" {}", fit(&issue.title, width.saturating_sub(2))),
-            Style::new().add_modifier(Modifier::BOLD),
-        ),
-        field(
-            "status",
-            vec![Span::styled(
-                fit(&issue.state, room),
-                fg(stage_color(stage)),
-            )],
-        ),
-        field("priority", priority),
-        field("owner", vec![owner]),
-        field("project", vec![project_span(app, issue, room)]),
-    ];
-    if let Some(why) = error {
-        let old = fit(&format!(" as last read: {why}"), width);
-        lines.push(Line::styled(old, fg(t.danger)));
+    let cursor = app.issue_at(&rows);
+    let id_width = widest(rows.iter().map(|r| r.key.id.as_str()));
+    // A space, the mark and a space, and the ID in its column and three
+    // spaces before what it says; then a space at the end.
+    let head = 3 + id_width + 3;
+    let mut lines = Vec::new();
+    let mut places = Vec::new();
+    for (at, row) in rows.iter().enumerate() {
+        let issue = app.tree_issues.issue(&row.key);
+        let reading = || match app.tree_issues.error(&row.key) {
+            Some(why) => Span::styled(format!("not read: {why}"), fg(t.danger)),
+            None => muted("reading…"),
+        };
+        let (mark, says, right) = match &row.at {
+            IssueAt::Going => {
+                let doing = run.map(crate::keel::Run::doing).unwrap_or_default();
+                let step = run.map(crate::keel::Run::step).unwrap_or_default();
+                (
+                    Span::styled("●", fg(t.warning).add_modifier(Modifier::BOLD)),
+                    Span::raw(doing),
+                    Span::styled(step, fg(t.warning).add_modifier(Modifier::BOLD)),
+                )
+            }
+            IssueAt::Unrun => (
+                Span::styled("○", fg(t.muted).add_modifier(Modifier::BOLD)),
+                issue.map_or_else(reading, |i| Span::raw(i.title.clone())),
+                muted(issue.map(|i| i.state.as_str()).unwrap_or_default()),
+            ),
+            other => {
+                let says = match other {
+                    IssueAt::Next => muted("next"),
+                    IssueAt::WaitsOn(id) => muted(&format!("waits on {id}")),
+                    IssueAt::Status(Some(state)) => muted(state),
+                    _ => reading(),
+                };
+                (
+                    Span::styled("○", fg(t.muted).add_modifier(Modifier::BOLD)),
+                    says,
+                    Span::raw(""),
+                )
+            }
+        };
+        let gap = if right.width() > 0 { 2 } else { 0 };
+        let room = width.saturating_sub(head + gap + right.width() + 1);
+        let says = Span::styled(fit(&says.content, room), says.style);
+        let fill = room.saturating_sub(says.width()) + gap;
+        let is_cursor = at == cursor;
+        let id = Style::new().add_modifier(if is_cursor {
+            Modifier::BOLD
+        } else {
+            Modifier::empty()
+        });
+        let line = Line::from(vec![
+            Span::raw(" "),
+            mark,
+            Span::raw(" "),
+            Span::styled(format!("{:<id_width$}   ", row.key.id), id),
+            says,
+            Span::raw(" ".repeat(fill)),
+            right,
+            Span::raw(" "),
+        ]);
+        lines.push(match (is_cursor, has_keys) {
+            (false, _) => line,
+            (true, true) => line.style(t.cursor),
+            (true, false) => line.style(Style::new().bg(t.header.bg.unwrap_or(Color::Reset))),
+        });
+        places.push(Some(at));
+        if row.at == IssueAt::Unrun {
+            lines.push(Line::from(vec![Span::raw("   "), muted("No keel run.")]));
+            places.push(None);
+        }
     }
-    frame.render_widget(Paragraph::new(lines), area);
+    // What the tree's own issue shows is old: read once, and the last
+    // read failed.
+    let own = &rows[0].key;
+    if app.tree_issues.issue(own).is_some()
+        && let Some(why) = app.tree_issues.error(own)
+    {
+        lines.push(Line::styled(
+            fit(&format!(" as last read: {why}"), width),
+            fg(t.danger),
+        ));
+        places.push(None);
+    }
+    (lines, places)
 }
 
-/// An issue's project in `room` columns, with how many of its issues are done
-/// once those are read.
-fn project_span(app: &App, issue: &linear::Issue, room: usize) -> Span<'static> {
-    let Some(name) = &issue.project else {
-        return Span::styled("none", fg(theme().muted));
-    };
-    let done = app.tree_issues.project(issue).map(|project| {
-        let (done, _, all) = TreeIssues::counts(project);
-        format!(" · {done} of {all} issues done")
-    });
-    let done = done.unwrap_or_default();
-    let name = fit(name, room.saturating_sub(Line::raw(done.as_str()).width()));
-    Span::raw(format!("{name}{done}"))
+/// The first of [3] Issues' lines, whose places are `places`, that it
+/// shows in `height` rows: the top, until its cursor's line would be below
+/// the last.
+fn issue_top(app: &App, places: &[Option<usize>], height: usize) -> usize {
+    let cursor = app
+        .window_tree()
+        .map(|tree| app.issue_at(&app.issue_rows(tree)))
+        .and_then(|at| places.iter().position(|p| *p == Some(at)))
+        .unwrap_or(0);
+    (cursor + 1).saturating_sub(height.max(1))
+}
+
+/// [3] Issues: the tree's issues, one line each, scrolled to keep its
+/// cursor in sight.
+fn draw_issue_list(frame: &mut Frame, app: &App, area: Rect, has_keys: bool) {
+    let (lines, places) = issue_list(app, usize::from(area.width), has_keys);
+    let top = issue_top(app, &places, usize::from(area.height));
+    let shown: Vec<Line> = lines.into_iter().skip(top).collect();
+    frame.render_widget(Paragraph::new(shown), area);
 }
 
 /// The issue tab: the issue's fields, text and comments, or its project's
 /// text and issues, wrapped to the window and scrolled.
 fn draw_issue_tab(frame: &mut Frame, app: &App, tree: &Tree, area: Rect) {
     let t = theme();
-    let Some(key) = app.issue_on(tree) else {
+    // The one under [3]'s cursor, which may be another of the project's.
+    let Some(key) = app.shown_issue() else {
         return;
     };
     let view = app.issue_view(&key);
@@ -1199,7 +1252,10 @@ fn draw_issue_tab(frame: &mut Frame, app: &App, tree: &Tree, area: Rect) {
             },
             fg(t.muted),
         )],
-        Some(issue) if view.is_project => project_lines(app, issue),
+        Some(issue) if view.is_project => {
+            let here = app.issue_on(tree).map(|key| key.id);
+            project_lines(app, issue, here.as_deref())
+        }
         Some(issue) => issue_lines(app, &key, issue),
     }
     .into_iter()
@@ -1318,8 +1374,8 @@ fn issue_lines(app: &App, key: &Key, issue: &linear::Issue) -> Vec<Line<'static>
 }
 
 /// An issue's project as the issue tab has it, before it is wrapped: its
-/// summary, its issues, this tree's marked, then its text.
-fn project_lines(app: &App, issue: &linear::Issue) -> Vec<Line<'static>> {
+/// summary, its issues, `here`, this tree's, marked, then its text.
+fn project_lines(app: &App, issue: &linear::Issue, here: Option<&str>) -> Vec<Line<'static>> {
     let t = theme();
     let Some(name) = &issue.project else {
         return vec![Line::styled(
@@ -1353,7 +1409,7 @@ fn project_lines(app: &App, issue: &linear::Issue) -> Vec<Line<'static>> {
     let id_width = widest(project.issues.iter().map(|i| i.id.as_str()));
     for row in &project.issues {
         let stage = crate::planned::stage(row.kind.as_deref(), &row.state);
-        let is_here = row.id == issue.id;
+        let is_here = Some(row.id.as_str()) == here;
         let mark = match stage {
             crate::planned::Stage::Done => "●",
             crate::planned::Stage::Going => "◑",
@@ -2013,7 +2069,7 @@ fn state_style(state: State) -> (&'static str, Style) {
 struct Windows {
     /// [2] Trees.
     top: Rect,
-    /// [3] Linear and [4] Info, each FOLDED to its title where a short
+    /// [3] Issues and [4] Info, each FOLDED to its title where a short
     /// screen has no room for it.
     linear: Rect,
     info: Rect,
@@ -2049,8 +2105,8 @@ const PANELS_SHARE: u16 = 36;
 const PANELS_MIN_COLUMNS: u16 = 48;
 const PANELS_MAX_COLUMNS: u16 = 72;
 
-/// The rows [3] Linear shows of an issue.
-const LINEAR_ROWS: u16 = 5;
+/// The fewest rows [3] Issues shows, a line an issue, past which it scrolls.
+const ISSUE_ROWS: u16 = 5;
 
 /// The rows [4] Info shows, a field each.
 const INFO_ROWS: u16 = 7;
@@ -2074,7 +2130,7 @@ fn panel_rows(app: &App, is_open: bool) -> (u16, u16) {
         }
     };
     (
-        rows(Panel::Linear, LINEAR_ROWS + 2),
+        rows(Panel::Issues, ISSUE_ROWS + 2),
         rows(Panel::Info, INFO_ROWS + 2),
     )
 }
@@ -2107,11 +2163,11 @@ fn windows(app: &App, screen: Rect) -> Windows {
                 window: Some(window),
             };
         }
-        // [4] Info is as tall as its fields and [3] Linear takes the
-        // difference, at least room for an issue and a line on why it is
-        // old, so [2] Trees' rows stay put as its cursor moves.
-        let linear = LINEAR_ROWS + 1 + 2;
-        let trees = (main.height.saturating_sub(LINEAR_ROWS + 2) * 2 / 3)
+        // [4] Info is as tall as its fields and [3] Issues takes the
+        // difference, at least a line more than its fewest, so [2] Trees'
+        // rows stay put as its cursor moves.
+        let linear = ISSUE_ROWS + 1 + 2;
+        let trees = (main.height.saturating_sub(ISSUE_ROWS + 2) * 2 / 3)
             .min(main.height.saturating_sub(linear + INFO_ROWS + 2));
         let [top, linear, info] = Layout::vertical([
             Constraint::Length(trees),
@@ -2129,7 +2185,7 @@ fn windows(app: &App, screen: Rect) -> Windows {
     let half = if has_window { main.height / 2 } else { 0 };
     let beside_open = main
         .height
-        .saturating_sub(TREES_MIN + LINEAR_ROWS + 2 + INFO_ROWS + 2)
+        .saturating_sub(TREES_MIN + ISSUE_ROWS + 2 + INFO_ROWS + 2)
         .min(half);
     let is_open = !is_short && (!has_window || beside_open >= STACKED_WINDOW_MIN);
     let window = if is_open && has_window {
@@ -2160,7 +2216,7 @@ fn draw_folded(frame: &mut Frame, app: &App, panel: Panel, area: Rect) {
     let mut title = format!("[{}] {}", panel.number(), panel.title());
     let tree = app.window_tree();
     match panel {
-        Panel::Linear => {
+        Panel::Issues => {
             if let Some(key) = app.shown_issue() {
                 title.push_str(&format!(" · {}", key.id));
                 if let Some(issue) = app.tree_issues.issue(&key) {
@@ -3042,17 +3098,18 @@ pub fn click(
         return Some(Outcome::Workspaces);
     }
     let windows = windows(app, screen);
-    // [3] Linear's issue, its status and its project, each on a row.
+    // An issue's line in [3] Issues puts its cursor there and shows it.
     if !app.is_typing() && app.palette.is_none() {
         let inner = Block::bordered().inner(windows.linear);
         if inner.contains(at) {
             app.is_window_focused = false;
-            app.panel = Panel::Linear;
-            match at.y - inner.y {
-                0 => app.open_issue_tab(false),
-                1 => app.open_statuses(),
-                4 => app.open_issue_tab(true),
-                _ => {}
+            app.panel = Panel::Issues;
+            let (_, places) = issue_list(app, usize::from(inner.width), true);
+            let top = issue_top(app, &places, usize::from(inner.height));
+            let line = top + usize::from(at.y - inner.y);
+            if let Some(Some(row)) = places.get(line) {
+                app.put_issue_cursor(*row);
+                app.open_issue_tab(false);
             }
             return Some(Outcome::Continue);
         }
@@ -8085,7 +8142,7 @@ mod panels_tests {
         };
         // Down the left in order, the window on the right.
         let trees = row("[2] Trees");
-        let (linear, info) = (row("[3] Linear"), row("[4] Info"));
+        let (linear, info) = (row("[3] Issues"), row("[4] Info"));
         assert!(trees < linear && linear < info);
         assert!(shown[trees].find("[1]").unwrap() > shown[trees].find("[2]").unwrap());
         // [2] holds the table, its trees between it and [3].
@@ -8105,7 +8162,7 @@ mod panels_tests {
                 .position(|l| l.starts_with(start))
                 .unwrap_or_else(|| panic!("{start} is not on screen:\n{all}"))
         };
-        let (trees, linear) = (row("┌ [2] Trees"), row("┌ [3] Linear"));
+        let (trees, linear) = (row("┌ [2] Trees"), row("┌ [3] Issues"));
         let (info, window) = (row("┌ [4] Info"), row("┌ [1] Tree 4"));
         assert!(trees < linear && linear < info && info < window, "{all}");
         assert!(shown.last().unwrap().starts_with(" PANEL 2 "));
@@ -8122,7 +8179,7 @@ mod panels_tests {
                     .iter()
                     .position(|l| l.starts_with(start) || l.contains(&format!("│{start}")))
             };
-            assert!(row(&shown, "▸ [3] Linear · ANB-41").is_some(), "{all}");
+            assert!(row(&shown, "▸ [3] Issues · ANB-41").is_some(), "{all}");
             assert!(row(&shown, "▸ [4] Info · tree 4").is_some(), "{all}");
             let window = row(&shown, "┌ [1] Tree 4")
                 .or_else(|| shown.iter().position(|l| l.contains("┌ [1] Tree 4")))
@@ -8135,7 +8192,7 @@ mod panels_tests {
             let shown = screen(&app, width, height);
             let all = shown.join("\n");
             assert!(
-                row(&shown, "┌ [3] Linear").is_some(),
+                row(&shown, "┌ [3] Issues").is_some(),
                 "{width}x{height}:\n{all}"
             );
             assert!(row(&shown, "▸ [4] Info").is_some(), "{all}");
@@ -8146,7 +8203,7 @@ mod panels_tests {
 
             press(&mut app, KeyCode::Char('2'));
             let shown = screen(&app, width, height);
-            assert!(row(&shown, "▸ [3] Linear").is_some(), "[2] folds it again");
+            assert!(row(&shown, "▸ [3] Issues").is_some(), "[2] folds it again");
         }
     }
 
@@ -8168,7 +8225,7 @@ mod panels_tests {
                 .unwrap_or_else(|| panic!("{start} is not on screen:\n{all}"))
         };
         assert!(
-            folded("▸ [3] Linear").starts_with("▸ [3] Linear · ANB-41 · ANB-41 title "),
+            folded("▸ [3] Issues").starts_with("▸ [3] Issues · ANB-41 · ANB-41 title "),
             "{all}"
         );
         assert!(
@@ -8195,7 +8252,7 @@ mod panels_tests {
         let all = shown.join("\n");
         assert!(!all.contains("[1]"), "{all}");
         assert!(
-            all.contains("[2] Trees") && all.contains("▸ [3] Linear"),
+            all.contains("[2] Trees") && all.contains("▸ [3] Issues"),
             "{all}"
         );
         // Enter on tree 4 opens its agent's chat, which the main loop gives
@@ -9285,93 +9342,183 @@ mod panels_tests {
         app.tree_issues.change(&key, issue);
     }
 
-    #[test]
-    fn linear_shows_the_issue_of_the_tree_under_the_cursor_and_its_project() {
-        let mut app = with_issue();
-        edit_41(&mut app, |issue| {
-            issue.labels = vec!["Bug".into()];
-            issue.priority = 1;
-            issue.assignee = Some("Anthony".into());
-            issue.assignee_id = Some("me".into());
-        });
-        for (width, height) in [(120, 31), (160, 46), (200, 50)] {
-            let shown = screen(&app, width, height);
-            let title = "[3] Linear · ANB-41 ";
-            assert!(
-                shown.iter().any(|l| l.contains(title)),
-                "{}",
-                shown.join("\n")
-            );
-            let rows = panel_rows(&shown, "[3] Linear");
-            assert!(rows.len() >= 5, "{width}: {rows:?}");
-            for (row, shown) in rows.iter().zip([
-                "│ ANB-41 title ",
-                "│ status   In Progress ",
-                "│ priority urgent · bug ",
-                "│ owner    me ",
-                "│ project  Inbox · 1 of 3 issues done ",
-            ]) {
-                assert!(row.contains(shown), "{width} {shown}: {rows:?}");
-            }
-        }
-        // What it has none of keeps its row.
-        edit_41(&mut app, |issue| {
-            issue.labels.clear();
-            issue.priority = 0;
-            issue.assignee = None;
-            issue.project = None;
-            issue.project_id = None;
-        });
-        let rows = panel_rows(&screen(&app, 160, 46), "[3] Linear");
-        for (row, shown) in rows[2..].iter().zip([
-            "│ priority none ",
-            "│ owner    unassigned ",
-            "│ project  none ",
-        ]) {
-            assert!(row.contains(shown), "{shown}: {rows:?}");
-        }
-        // Moving on, the next tree's, at once.
-        app.trees[1].sidecar = Some(Box::new(crate::sidecar::Sidecar {
-            ticket: Some("ANB-9".into()),
-            ..crate::sidecar::Sidecar::leased_now()
-        }));
-        app.select_tree("2");
-        let rows = panel_rows(&screen(&app, 160, 46), "[3] Linear").join("\n");
-        assert!(
-            rows.contains("ANB-9 reading…") && !rows.contains("41"),
-            "{rows}"
-        );
-        // With no run and nothing recorded, the issue its branch names is
-        // not its issue.
-        app.trees[1].sidecar = None;
-        app.trees[1].branch = Some("me/anb-41-inbox".into());
-        assert!(app.run_of(&app.trees[1]).is_none());
-        let rows = panel_rows(&screen(&app, 160, 46), "[3] Linear").join("\n");
-        assert!(
-            rows.contains("│ issue    none · I picks one ") && !rows.contains("41"),
-            "{rows}"
-        );
-        // One row of it or five, every panel as tall as it was.
-        let heights = |app: &App| {
-            let shown = screen(app, 160, 46);
-            ["[2] Trees", "[3] Linear", "[4] Info"].map(|title| panel_rows(&shown, title).len())
+    /// The project "Runs know their issues": ANB-154 done, ANB-155 under
+    /// way, ANB-156 and ANB-158 to do, and ANB-157 to do, blocked by
+    /// ANB-156 and by ANB-154, which is done.
+    fn runs_project() -> linear::Project {
+        let blocker = |id: &str, is_done: bool| linear::Link {
+            kind: "blocked by".into(),
+            id: id.into(),
+            title: format!("{id} title"),
+            state: if is_done { "Done" } else { "Todo" }.into(),
+            is_done,
         };
-        let before = heights(&app);
+        let row =
+            |id: &str, state: &str, kind: &str, blocked_by: Vec<linear::Link>| linear::Standing {
+                id: id.into(),
+                title: format!("{id} title"),
+                state: state.into(),
+                kind: Some(kind.into()),
+                blocked_by,
+                ..linear::Standing::default()
+            };
+        linear::Project {
+            id: "p".into(),
+            name: "Runs know their issues".into(),
+            issues: vec![
+                row("ANB-154", "Done", "completed", Vec::new()),
+                row("ANB-155", "In Progress", "started", Vec::new()),
+                row("ANB-156", "Todo", "unstarted", Vec::new()),
+                row(
+                    "ANB-157",
+                    "Todo",
+                    "unstarted",
+                    vec![blocker("ANB-154", true), blocker("ANB-156", false)],
+                ),
+                row("ANB-158", "Todo", "unstarted", Vec::new()),
+            ],
+            ..linear::Project::default()
+        }
+    }
+
+    /// Tree 4 under the cursor, building ANB-155 then ANB-156 in a keel
+    /// run on step 8 of 12, "Write its tests", at the checking stage; both
+    /// issues and their project read.
+    fn building_155() -> App {
+        let mut app = with_run();
+        app.trees[0].sidecar.as_mut().unwrap().ticket = None;
+        let run = app.runs.values_mut().next().unwrap();
+        run.issues = vec!["ANB-155".into(), "ANB-156".into()];
+        run.steps = (1..=12)
+            .map(|n| crate::keel::Step {
+                title: match n {
+                    8 => "Write its tests with `/keel-write-tests`, in a fresh agent".into(),
+                    n => format!("Step number {n}"),
+                },
+                state: if n < 8 { "done" } else { "pending" }.into(),
+                stage: None,
+            })
+            .collect();
+        run.current = Some(8);
+        run.stage = Some(crate::keel::Stage::Checking);
+        app.tree_issues = TreeIssues::default();
+        app.tree_issues.own = Some("anb".into());
+        let issue = crate::tree_issues::tests::issue;
+        app.tree_issues.apply(crate::tree_issues::Read {
+            asked: std::time::Instant::now(),
+            sources: vec![crate::tree_issues::SourceRead {
+                source: None,
+                ids: vec!["ANB-155".into(), "ANB-156".into()],
+                issues: Ok(vec![
+                    issue("ANB-155", "In Progress"),
+                    issue("ANB-156", "Todo"),
+                ]),
+                team: Ok(Some(crate::tree_issues::tests::team())),
+                projects: [("p".to_string(), Ok(runs_project()))].into(),
+            }],
+        });
+        // At its stage's heading now, so the cursor goes back to it.
         app.select_tree("4");
-        assert_eq!(heights(&app), before);
+        app
+    }
+
+    /// ANB-172's acceptance: on a tree building ANB-155 on step 8 of 12,
+    /// [3] reads its stage, step and count, and Enter on ANB-156 shows its
+    /// description in the issue tab.
+    #[test]
+    fn issues_says_the_step_the_run_is_on_and_enter_shows_the_issue_under_the_cursor() {
+        let mut app = building_155();
+        let rows = panel_rows(&screen(&app, 200, 50), "[3] Issues");
+        assert!(
+            rows[0].starts_with("│ ● ANB-155   Check · write its tests ")
+                && rows[0].ends_with(" 8/12 │"),
+            "{rows:#?}"
+        );
+        for (row, shown) in rows[1..].iter().zip([
+            "│ ○ ANB-156   next ",
+            "│ ○ ANB-157   waits on ANB-156 ",
+            "│ ○ ANB-158   next ",
+        ]) {
+            assert!(row.starts_with(shown), "{shown}: {rows:#?}");
+        }
+        assert!(
+            !rows.join("\n").contains("ANB-154"),
+            "a done one is left out"
+        );
+        // 3, then j onto ANB-156 and Enter.
+        press(&mut app, KeyCode::Char('3'));
+        press(&mut app, KeyCode::Char('j'));
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.shown_tab(), WindowTab::Issue);
+        assert_eq!(app.shown_issue().unwrap().id, "ANB-156");
+        assert_eq!(app.wanted_detail().unwrap().id, "ANB-156");
+        let detail = linear::Detail {
+            issue: linear::Issue {
+                description: Some("Each run lists the issues it works on.".into()),
+                ..linear::Issue::default()
+            },
+            ..linear::Detail::default()
+        };
+        let key = crate::tree_issues::tests::key("ANB-156");
+        app.tree_issues.apply_detail(key, Ok(Box::new(detail)));
+        let all = screen(&app, 200, 50).join("\n");
+        assert!(
+            all.contains("ANB-156  ANB-156 title")
+                && all.contains("Each run lists the issues it works on."),
+            "{all}"
+        );
+    }
+
+    #[test]
+    fn issues_says_when_a_tree_has_no_issue_or_no_run() {
+        let rows = |app: &App| panel_rows(&screen(app, 160, 46), "[3] Issues");
+        // No issue and no run.
+        let mut app = panels();
+        app.trees[0].sidecar.as_mut().unwrap().ticket = None;
+        app.select_tree("4");
+        let shown = rows(&app);
+        assert!(
+            shown[0].starts_with("│ No issue on this tree. I picks one. "),
+            "{shown:#?}"
+        );
+        assert!(shown[1].starts_with("│ No keel run. "), "{shown:#?}");
+        // A run on no issue.
+        let mut app = with_run();
+        app.trees[0].sidecar.as_mut().unwrap().ticket = None;
+        let shown = rows(&app).join("\n");
+        assert!(
+            shown.contains("No issue on this tree.") && !shown.contains("No keel run."),
+            "{shown}"
+        );
+        // An issue and no run: its title and status, then the project's
+        // open issues; ANB-40, done, is left out.
+        let app = with_issue();
+        let shown = rows(&app);
+        assert!(
+            shown[0].starts_with("│ ○ ANB-41   ANB-41 title ")
+                && shown[0].ends_with(" In Progress │"),
+            "{shown:#?}"
+        );
+        assert!(shown[1].starts_with("│   No keel run. "), "{shown:#?}");
+        assert!(shown[2].starts_with("│ ○ ANB-42   next "), "{shown:#?}");
+        assert!(!shown.join("\n").contains("ANB-40"));
         // On a heading, no tree.
+        let mut app = with_issue();
         app.trees[0].sidecar.as_mut().unwrap().parked = true;
         app.selected = app
             .rows()
             .iter()
             .position(|r| matches!(r, ListRow::Heading { .. }))
             .unwrap();
-        let rows = panel_rows(&screen(&app, 160, 46), "[3] Linear").join("\n");
-        assert!(rows.contains("pick a tree to see its issue"), "{rows}");
+        assert!(
+            rows(&app)
+                .join("\n")
+                .contains("pick a tree to see its issues")
+        );
     }
 
     #[test]
-    fn linear_says_why_what_it_shows_is_old_missing_or_not_there() {
+    fn issues_says_why_what_it_shows_is_old_or_missing() {
         let failed = |app: &mut App| {
             app.tree_issues.apply(crate::tree_issues::Read {
                 asked: std::time::Instant::now(),
@@ -9384,40 +9531,71 @@ mod panels_tests {
                 }],
             });
         };
-        let rows = |app: &App| panel_rows(&screen(app, 160, 46), "[3] Linear").join("\n");
+        let rows = |app: &App| panel_rows(&screen(app, 160, 46), "[3] Issues").join("\n");
         let mut app = with_issue();
         failed(&mut app);
         assert!(rows(&app).contains("ANB-41 title"), "{}", rows(&app));
-        assert!(rows(&app).contains("as last read: Linear: unreachable"));
-        assert!(rows(&app).contains("1 of 3 issues done"), "{}", rows(&app));
+        assert!(rows(&app).contains(" as last read: Linear: unreachable"));
         app.tree_issues = TreeIssues::default();
         failed(&mut app);
-        assert!(rows(&app).contains("ANB-41 not read: Linear: unreachable"));
+        assert!(rows(&app).contains("ANB-41   not read: Linear: unreachable"));
         app.tree_issues = TreeIssues::default();
         let none =
             crate::tree_issues::tests::found(&["ANB-41"], Vec::new(), std::time::Instant::now());
         app.tree_issues.apply(none);
-        assert!(rows(&app).contains("ANB-41 not read: the issue source does not have it"));
-        // No project, and a long title and project, cut where they say so.
+        assert!(
+            rows(&app).contains("ANB-41   not read: the issue source does not have …"),
+            "{}",
+            rows(&app)
+        );
+        // A long title is cut, its status kept whole.
         let mut app = with_issue();
         edit_41(&mut app, |issue| {
-            issue.project = None;
-            issue.project_id = None;
             issue.title = "a title far too long for the panel to show ".repeat(3);
         });
         let shown = rows(&app);
-        assert!(
-            shown.contains("project  none") && shown.contains('…'),
-            "{shown}"
-        );
-        edit_41(&mut app, |issue| {
-            issue.project = Some("a project far too long for the panel to show ".repeat(3));
-            issue.project_id = Some("p".into());
+        assert!(shown.contains("…  In Progress │"), "{shown}");
+    }
+
+    #[test]
+    fn issues_scrolls_to_keep_its_cursor_in_sight() {
+        let mut app = building_155();
+        let mut project = runs_project();
+        for n in 159..200 {
+            project.issues.push(linear::Standing {
+                id: format!("ANB-{n}"),
+                state: "Todo".into(),
+                kind: Some("unstarted".into()),
+                ..linear::Standing::default()
+            });
+        }
+        let issue = crate::tree_issues::tests::issue;
+        app.tree_issues.apply(crate::tree_issues::Read {
+            asked: std::time::Instant::now(),
+            sources: vec![crate::tree_issues::SourceRead {
+                source: None,
+                ids: vec!["ANB-155".into()],
+                issues: Ok(vec![issue("ANB-155", "In Progress")]),
+                team: Ok(Some(crate::tree_issues::tests::team())),
+                projects: [("p".to_string(), Ok(project))].into(),
+            }],
         });
+        let rows = |app: &App| panel_rows(&screen(app, 160, 46), "[3] Issues");
+        press(&mut app, KeyCode::Char('3'));
+        assert!(rows(&app)[0].contains("ANB-155"));
+        press(&mut app, KeyCode::Char('G'));
         let shown = rows(&app);
-        assert!(
-            shown.contains("a project far too long… · 1 of 3 issues done"),
-            "{shown}"
+        assert!(shown.last().unwrap().contains("ANB-199"), "{shown:#?}");
+        assert!(!shown.join("\n").contains("ANB-155"), "{shown:#?}");
+        press(&mut app, KeyCode::Char('g'));
+        assert!(rows(&app)[0].contains("ANB-155"));
+        for _ in 0..3 {
+            press(&mut app, KeyCode::Char('k'));
+        }
+        assert_eq!(
+            app.shown_issue().unwrap().id,
+            "ANB-155",
+            "k stops at the top"
         );
     }
 
@@ -9510,35 +9688,19 @@ mod panels_tests {
     }
 
     #[test]
-    fn a_click_on_linear_reads_its_issue_its_status_or_its_project() {
+    fn a_click_on_an_issue_in_issues_shows_it() {
         let click = super::click_tests::click_on;
-        let mut app = with_issue();
-        click(&mut app, 160, 46, "In Progress");
-        assert!(app.statuses.is_some() && app.panel == Panel::Linear);
-        let shown = screen(&app, 160, 46).join("\n");
-        assert!(
-            shown.contains(" Status of ANB-41 ") && shown.contains("● In Progress"),
-            "{shown}"
-        );
-        // Under the list, a click there does nothing. The issue's title is
-        // tree 4's task in [2] too, so [3]'s is the second on screen.
-        super::click_tests::click_on_nth(&mut app, 160, 46, "ANB-41 title", 1);
-        assert!(!app.is_window_focused);
-        app.statuses = None;
+        let mut app = building_155();
+        app.tab = WindowTab::Info;
+        click(&mut app, 160, 46, "waits on ANB-156");
+        assert_eq!(app.panel, Panel::Issues);
+        assert_eq!(app.shown_issue().unwrap().id, "ANB-157");
+        assert!(app.is_window_focused && app.shown_tab() == WindowTab::Issue);
         // Nor while a filter is typed.
+        app.is_window_focused = false;
         app.is_filtering = true;
-        click(&mut app, 160, 46, "In Progress");
-        assert!(app.statuses.is_none());
-        app.is_filtering = false;
-        let key = crate::tree_issues::tests::key("ANB-41");
-        for (text, nth, is_project) in [("ANB-41 title", 1, false), ("1 of 3 issues done", 0, true)]
-        {
-            app.is_window_focused = false;
-            app.tab = WindowTab::Info;
-            super::click_tests::click_on_nth(&mut app, 160, 46, text, nth);
-            assert!(app.is_window_focused && app.shown_tab() == WindowTab::Issue);
-            assert_eq!(app.issue_view(&key).is_project, is_project);
-        }
+        click(&mut app, 160, 46, "ANB-158");
+        assert_eq!(app.shown_issue().unwrap().id, "ANB-157");
     }
 
     /// A run at step 5 of 11 in the tree under the cursor, tree 4.
@@ -10084,23 +10246,15 @@ mod panels_tests {
     }
 
     #[test]
-    fn linear_is_in_colour_only_for_its_status_and_what_is_urgent() {
+    fn issues_is_in_colour_only_for_the_one_in_progress() {
         let t = theme();
-        let mut app = with_issue();
-        edit_41(&mut app, |issue| {
-            issue.labels = vec!["Bug".into()];
-            issue.priority = 1;
-        });
-        assert_eq!(color_of(&app, "In Progress"), t.warning);
-        assert_eq!(color_of(&app, "urgent"), t.danger);
-        for plain in ["ANB-41 title", "· bug", "Inbox · 1 of 3"] {
-            assert_eq!(color_of(&app, plain), t.text, "{plain}");
-        }
-        for muted in ["· ANB-41", "status  ", "unassigned"] {
-            assert_eq!(color_of(&app, muted), t.muted, "{muted}");
-        }
-        edit_41(&mut app, |issue| issue.priority = 2);
-        assert_eq!(color_of(&app, "high"), t.text);
+        let app = building_155();
+        // With its column's spaces, as [2]'s tree row has it too.
+        assert_eq!(color_of(&app, "● ANB-155   "), t.warning);
+        assert_eq!(color_of(&app, "8/12"), t.warning);
+        assert_eq!(color_of(&app, "Check · write"), t.text);
+        assert_eq!(color_of(&app, "next"), t.muted);
+        assert_eq!(color_of(&app, "waits on"), t.muted);
     }
 
     #[test]

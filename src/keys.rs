@@ -6,7 +6,7 @@
 //!
 //! A context is where a key is read. One key does one thing in a context,
 //! and a global key, read before any context, is on no other action, so it
-//! works everywhere. Contexts layer on purpose: [3] Linear's `s` sets the
+//! works everywhere. Contexts layer on purpose: [3] Issues' `s` sets the
 //! issue's status, and the Issues screen's `s` does the same for its own.
 
 use std::collections::BTreeMap;
@@ -23,7 +23,7 @@ pub enum Context {
     Global,
     /// The trees, [2] in the panels.
     Trees,
-    /// [3] Linear in the panels, and the window's issue tab.
+    /// [3] Issues in the panels, and the window's issue tab.
     Linear,
     /// The window in Normal.
     Window,

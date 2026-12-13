@@ -25,17 +25,6 @@ pub struct Planned {
     pub blocked_by: Vec<String>,
 }
 
-/// Each of `ids` as `backend` has it, in that order; one it does not have is
-/// left out. Why not, where it could read none.
-fn read(backend: &dyn Backend, ids: &[String]) -> Result<Vec<Planned>, String> {
-    if ids.is_empty() {
-        return Ok(Vec::new());
-    }
-    let mut found = backend.standings(ids)?;
-    found.sort_by_key(|s| ids.iter().position(|id| *id == s.id));
-    Ok(found.into_iter().map(Planned::from).collect())
-}
-
 impl From<linear::Standing> for Planned {
     fn from(s: linear::Standing) -> Self {
         Planned {
@@ -58,15 +47,37 @@ impl From<linear::Standing> for Planned {
 /// issues stands, what blocks it included, in the project's order: open
 /// being neither done nor canceled.
 pub fn project(backend: &dyn Backend, id: &str) -> Result<ProjectRead, String> {
-    let project = backend.project(id)?;
+    let project = with_blockers(backend, id)?;
+    let open = project
+        .issues
+        .iter()
+        .cloned()
+        .map(Planned::from)
+        .filter(|issue| is_open(issue.stage))
+        .collect();
+    Ok((project, open))
+}
+
+/// The project `id` as `backend` has it, with what blocks each of its open
+/// issues on its row. Linear refuses a project read that asks for every
+/// issue's relations as too large, so the open ones' are read apart.
+pub fn with_blockers(backend: &dyn Backend, id: &str) -> Result<linear::Project, String> {
+    let mut project = backend.project(id)?;
     let open: Vec<String> = project
         .issues
         .iter()
         .filter(|i| is_open(stage(i.kind.as_deref(), &i.state)))
         .map(|i| i.id.clone())
         .collect();
-    let open = read(backend, &open)?;
-    Ok((project, open))
+    if open.is_empty() {
+        return Ok(project);
+    }
+    for read in backend.standings(&open)? {
+        if let Some(row) = project.issues.iter_mut().find(|i| i.id == read.id) {
+            row.blocked_by = read.blocked_by;
+        }
+    }
+    Ok(project)
 }
 
 /// A project as read for the Issues screen's [3]: it, and its open issues.
@@ -206,27 +217,26 @@ mod tests {
 
     #[test]
     fn each_issue_stands_where_its_status_type_says_else_its_name() {
-        let ids: Vec<String> = (1..=5).map(|n| format!("ANB-{n}")).collect();
         for has_kinds in [true, false] {
             let fake = Fake {
                 has_kinds,
                 is_down: false,
             };
-            let read = read(&fake, &ids).unwrap();
+            let (project, _) = project(&fake, "p1").unwrap();
+            let read: Vec<Planned> = project.issues.into_iter().map(Planned::from).collect();
             let stages: Vec<(&str, Stage)> =
                 read.iter().map(|p| (p.id.as_str(), p.stage)).collect();
             assert_eq!(
                 stages,
                 [
-                    ("ANB-1", Stage::Done),
-                    ("ANB-2", Stage::Going),
-                    ("ANB-3", Stage::Canceled),
                     ("ANB-4", Stage::NotStarted),
+                    ("ANB-3", Stage::Canceled),
+                    ("ANB-2", Stage::Going),
+                    ("ANB-1", Stage::Done),
                 ],
-                "types: {has_kinds}; ANB-5 it does not have"
+                "types: {has_kinds}"
             );
-            assert_eq!(read[3].blocked_by, ["ANB-2"]);
-            assert_eq!(read[3].project.as_deref(), Some("treetop panels"));
+            assert_eq!(read[0].project.as_deref(), Some("treetop panels"));
         }
     }
 
@@ -236,15 +246,7 @@ mod tests {
             has_kinds: true,
             is_down: true,
         };
-        assert_eq!(
-            read(&fake, &["ANB-1".to_string()]),
-            Err("work: unavailable".into())
-        );
-        assert_eq!(
-            read(&fake, &[]),
-            Ok(Vec::new()),
-            "nothing made, nothing read"
-        );
+        assert_eq!(project(&fake, "p1").err(), Some("work: unavailable".into()));
     }
 
     /// ANB-123: [3] on Issues lists a project's open issues in its order,

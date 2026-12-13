@@ -401,7 +401,7 @@ fn with_no_layout_set_treetop_opens_on_numbered_panels_and_number_keys_move_the_
     screen.wait_for("the numbered panels and the window", |text| {
         [
             "[2] Trees",
-            "[3] Linear",
+            "[3] Issues",
             "[4] Info",
             "[1] Tree 1 · here-work",
         ]
@@ -431,18 +431,29 @@ fn with_no_layout_set_treetop_opens_on_numbered_panels_and_number_keys_move_the_
     let _ = fs::remove_dir_all(&root);
 }
 
-/// ANB-112, ANB-163: the Linear panel shows the issue of the tree under the
-/// cursor, and the next tree's as the cursor moves, with no Enter; a tree
-/// with no run and nothing recorded has none, whatever its branch names,
-/// until `I` picks one; Enter reads it in the window and Esc gives the keys
-/// back.
+/// ANB-112, ANB-163, ANB-172: [3] Issues shows the issue of the tree under
+/// the cursor, and the next tree's as the cursor moves, with no Enter; a
+/// tree with no run and nothing recorded has none, whatever its branch
+/// names, until `I` picks one; Enter reads it in the window and Esc gives
+/// the keys back. Once a keel run builds the tree's issues, [3] says the
+/// stage and step it is on, and Enter on the next issue reads that one.
 #[test]
-fn the_linear_panel_follows_the_cursor_and_its_issue_is_read_in_the_window() {
+fn the_issues_panel_follows_the_cursor_and_its_issue_is_read_in_the_window() {
     let Workspaces {
         root, mut screen, ..
     } = two_workspaces_with("linear", "", |root| {
         add_tree(root, "here", "2", Some("me/anb-91-second"));
         add_tree(root, "here", "3", Some("me/anb-41-inbox"));
+        // keel has no runs until one starts on tree 1.
+        fs::write(root.join("runs.json"), "[]").unwrap();
+        write_script(
+            &root.join("bin/keel"),
+            &format!(
+                "case \"$1\" in\nconfig) echo '{{\"value\":{{}},\"sources\":{{}}}}' ;;\n\
+                 status) cat {} ;;\n*) exit 1 ;;\nesac\n",
+                root.join("runs.json").display()
+            ),
+        );
         // Linear as a ticket plugin, which can be read and not changed.
         let plugins = root.join("config/treetop/plugins");
         fs::create_dir_all(&plugins).unwrap();
@@ -452,7 +463,7 @@ fn the_linear_panel_follows_the_cursor_and_its_issue_is_read_in_the_window() {
 case "$request" in
 *'"describe"'*) echo '{"ok":true,"result":{"protocol":1,"name":"tix","kind":"tickets","ops":["list","get"]}}' ;;
 *'"ANB-90"'*) echo '{"ok":true,"result":{"id":"ANB-90","title":"Show the rail","state":"In Progress","project":"Inbox","labels":["Bug"],"description":"Draw it as a rail."}}' ;;
-*'"ANB-91"'*) echo '{"ok":true,"result":{"id":"ANB-91","title":"Keep the rail","state":"Todo"}}' ;;
+*'"ANB-91"'*) echo '{"ok":true,"result":{"id":"ANB-91","title":"Keep the rail","state":"Todo","description":"Keep it where it was."}}' ;;
 *'"ANB-41"'*) echo '{"ok":true,"result":{"id":"ANB-41","title":"Fold the inbox","state":"Todo"}}' ;;
 *) echo '{"ok":true,"result":{"tickets":[{"id":"ANB-41","title":"Fold the inbox","state":"Todo"}]}}' ;;
 esac
@@ -485,7 +496,7 @@ esac
         }
     });
     let linear = |text: &str| -> String {
-        let rows = text.lines().skip_while(|l| !l.contains("[3] Linear"));
+        let rows = text.lines().skip_while(|l| !l.contains("[3] Issues"));
         rows.take(7)
             .map(|l| l.chars().take(72).collect::<String>() + "\n")
             .collect()
@@ -494,14 +505,15 @@ esac
         |mode: &'static str| move |text: &str| text.lines().last().unwrap_or("").starts_with(mode);
     screen.wait_for("tree 1's issue", |text| {
         let rows = linear(text);
-        rows.contains("[3] Linear · ANB-90 ")
-            && rows.contains("Show the rail")
-            && rows.contains("· bug")
+        rows.contains("○ ANB-90   Show the rail")
             && rows.contains("In Progress")
-            && rows.contains("Inbox")
+            && rows.contains("No keel run.")
     });
     // Back and forth, each at once: no key but the cursor's.
-    for (tree, has) in [("2", "Keep the rail"), ("3", "issue    none · I picks one")] {
+    for (tree, has) in [
+        ("2", "Keep the rail"),
+        ("3", "No issue on this tree. I picks one."),
+    ] {
         screen.press("j");
         screen.wait_for(tree, |text| {
             text.contains(&format!("[1] Tree {tree} ·")) && linear(text).contains(has)
@@ -510,7 +522,8 @@ esac
     // Tree 3's branch names ANB-41, which is not its issue.
     let shown = screen.text();
     assert!(
-        linear(&shown).contains("issue    none · I picks one") && !linear(&shown).contains("41"),
+        linear(&shown).contains("No issue on this tree. I picks one.")
+            && !linear(&shown).contains("41"),
         "{shown}"
     );
     // I picks one from the Issues list, and [3] shows it at once.
@@ -521,9 +534,7 @@ esac
     screen.press("\r");
     screen.wait_for("ANB-41 on tree 3", |text| {
         let rows = linear(text);
-        text.contains("[1] Tree 3 ·")
-            && rows.contains("[3] Linear · ANB-41 ")
-            && rows.contains("Fold the inbox")
+        text.contains("[1] Tree 3 ·") && rows.contains("○ ANB-41   Fold the inbox")
     });
     screen.press("kk");
     screen.press("3");
@@ -545,6 +556,48 @@ esac
             .last()
             .is_some_and(|bar| bar.contains("can list and read issues, not change them"))
     });
+    // A keel run starts on tree 1, building ANB-90 then ANB-91, checking at
+    // step 8 of 12.
+    let steps: Vec<_> = (1..=12)
+        .map(|n| {
+            let title = match n {
+                8 => "Write its tests, then audit them".to_string(),
+                n => format!("Step number {n}"),
+            };
+            let state = match n {
+                ..8 => "done",
+                8 => "doing",
+                _ => "pending",
+            };
+            serde_json::json!({ "title": title, "state": state })
+        })
+        .collect();
+    let runs = serde_json::json!([{ "tree": root.join("here-trees/1"), "playbook": "issue",
+        "state": "active", "steps": steps, "current": 8, "stage": "checking",
+        "issues": ["ANB-90", "ANB-91"] }]);
+    let file = root.join("runs.json");
+    fs::write(file.with_extension("new"), runs.to_string()).unwrap();
+    fs::rename(file.with_extension("new"), &file).unwrap();
+    screen.wait_for("the run's stage and step on ANB-90", |text| {
+        let rows: Vec<String> = linear(text).lines().map(str::to_string).collect();
+        rows.len() > 2
+            && rows[1].starts_with("│ ● ANB-90   Check · write its tests ")
+            && rows[1].ends_with(" 8/12 │")
+            && rows[2].starts_with("│ ○ ANB-91   next ")
+    });
+    let shown = screen.text();
+    println!("[3] with the run:\n{shown}");
+    assert!(!linear(&shown).contains("No keel run."), "{shown}");
+    // 3, then j onto ANB-91 and Enter reads it in the window.
+    for key in ["3", "j", "\r"] {
+        screen.press(key);
+    }
+    screen.wait_for("ANB-91 in the issue tab", |text| {
+        text.contains("ANB-91  Keep the rail")
+            && text.contains("Keep it where it was.")
+            && bar_is(" NORMAL ")(text)
+    });
+    println!("Enter on ANB-91:\n{}", screen.text());
     drop(screen);
     let _ = fs::remove_dir_all(&root);
 }
@@ -1218,8 +1271,8 @@ fn a_small_terminal_stacks_the_panels_and_only_the_numbers_move_the_keys() {
         let at = |start| row(text, start).unwrap_or(usize::MAX);
         let trees = at("┌ [2] Trees");
         text.lines().nth(trees).is_some_and(|l| l.ends_with('┐'))
-            && trees < at("▸ [3] Linear")
-            && at("▸ [3] Linear") < at("▸ [4] Info")
+            && trees < at("▸ [3] Issues")
+            && at("▸ [3] Issues") < at("▸ [4] Info")
             && at("▸ [4] Info") < at("┌ [1] Tree 1 · here-work")
             && at("┌ [1] Tree 1 · here-work") < usize::MAX
     });
@@ -1235,7 +1288,7 @@ fn a_small_terminal_stacks_the_panels_and_only_the_numbers_move_the_keys() {
     screen.press("3");
     screen.wait_for("[3] open in place", |text| {
         bar(text).starts_with(" PANEL 3 ")
-            && row(text, "┌ [3] Linear").is_some()
+            && row(text, "┌ [3] Issues").is_some()
             && row(text, "▸ [4] Info").is_some()
             && row(text, "┌ [1] Tree 1") == Some(window)
     });
@@ -1289,7 +1342,7 @@ fn b_switches_trees_to_the_board_of_another_base() {
     // [2] alone, its title and rows, as the left column draws it.
     let trees = |text: &str| -> String {
         let rows = text.lines().skip_while(|l| !l.contains("[2] Trees"));
-        rows.take_while(|l| !l.contains("[3] Linear"))
+        rows.take_while(|l| !l.contains("[3] Issues"))
             .map(|l| l.chars().take(72).collect::<String>() + "\n")
             .collect()
     };
@@ -1339,7 +1392,7 @@ fn a_tree_on_the_backburner_before_the_upgrade_is_parked_and_x_brings_it_back() 
         text.lines()
             .skip_while(|l| !l.contains("[2] Trees"))
             .skip(1)
-            .take_while(|l| !l.contains("[3] Linear"))
+            .take_while(|l| !l.contains("[3] Issues"))
             .map(|l| l.chars().take(72).collect::<String>())
             .filter(|l| l.chars().any(|c| c.is_alphanumeric()))
             .collect()
@@ -1577,7 +1630,7 @@ fn a_tree_asks_you_only_while_its_agent_waits_on_your_answer() {
         text.lines()
             .skip_while(|l| !l.contains("[2] Trees"))
             .skip(1)
-            .take_while(|l| !l.contains("[3] Linear"))
+            .take_while(|l| !l.contains("[3] Issues"))
             .map(|l| l.chars().take(72).collect::<String>())
             .filter(|l| l.chars().any(|c| c.is_alphanumeric()))
             .collect()

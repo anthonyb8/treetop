@@ -185,11 +185,13 @@ enum Run {
     Action(Action),
     /// The action on the marked trees, as its key does with them marked.
     Marked(Action),
-    /// Reads the tree's issue in the window's issue tab, as Enter on [3]
-    /// Linear does.
+    /// Reads the issue under [3]'s cursor in the window's issue tab, as
+    /// Enter on [3] Issues does.
     ReadIssue,
-    /// [3] Linear's action on the tree's issue.
+    /// [3] Issues' action on the issue under its cursor.
     EditIssue(Action),
+    /// Opens issue `id`, the one under [3]'s cursor, on the Issues screen.
+    ShowIssue(String),
     Open(String),
     Issues,
     /// A new planning chat for the open workspace.
@@ -257,8 +259,8 @@ const PORT_COMMANDS: [(&str, Action); 4] = [
     ("Show a shared port's QR code", Action::ShareCode),
 ];
 
-/// The commands on the issue of the tree under the cursor, [3] Linear's,
-/// whose keys are read there.
+/// The commands on the issue under [3] Issues' cursor, whose keys are
+/// read there.
 const ISSUE_COMMANDS: [(&str, Action); 3] = [
     ("Open it in Linear", Action::OpenIssue),
     ("Change its status", Action::IssueStatus),
@@ -481,24 +483,47 @@ pub enum WindowTab {
     Info,
 }
 
+/// An issue as [3] Issues lists it: one line each.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IssueRow {
+    pub key: Key,
+    pub at: IssueAt,
+}
+
+/// Where an issue in [3] Issues stands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IssueAt {
+    /// The one the tree's keel run is on, at its step.
+    Going,
+    /// The tree's issue with no keel run on it: its title and status.
+    Unrun,
+    /// Not started, and nothing still open blocks it.
+    Next,
+    /// Not started, and the first issue still open that blocks it.
+    WaitsOn(String),
+    /// Started, done or canceled though no run here is on it, by its
+    /// status; None until it is read.
+    Status(Option<String>),
+}
+
 /// A numbered panel on the left of the panels layout, on its number key;
 /// the window on the right is 1.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Panel {
     #[default]
     Trees,
-    Linear,
+    Issues,
     Info,
 }
 
 impl Panel {
-    pub const ALL: [Panel; 3] = [Panel::Trees, Panel::Linear, Panel::Info];
+    pub const ALL: [Panel; 3] = [Panel::Trees, Panel::Issues, Panel::Info];
 
     /// Its number key and title.
     pub fn number(self) -> u8 {
         match self {
             Panel::Trees => 2,
-            Panel::Linear => 3,
+            Panel::Issues => 3,
             Panel::Info => 4,
         }
     }
@@ -506,7 +531,7 @@ impl Panel {
     pub fn title(self) -> &'static str {
         match self {
             Panel::Trees => "Trees",
-            Panel::Linear => "Linear",
+            Panel::Issues => "Issues",
             Panel::Info => "Info",
         }
     }
@@ -631,8 +656,8 @@ pub struct ShownProject<'a> {
     pub project: &'a linear::Project,
     /// Its open issues, in its order.
     pub open: Vec<crate::planned::Planned>,
-    /// What blocks each of them is known: read for [3], not only for a
-    /// tree's issue.
+    /// What blocks each of them is as [3] read it, not only as a tree's
+    /// issue last read it.
     pub is_read: bool,
     /// Why the last read failed, the project being as read before.
     pub error: Option<&'a str>,
@@ -854,8 +879,11 @@ pub struct App {
     /// What each panel's cursor was on.
     /// The window's chat shows a draft in its input box, as last drawn.
     pub is_draft_shown: bool,
-    /// The issues the trees work on, for [3] Linear and the issue tab.
+    /// The issues the trees work on, for [3] Issues and the issue tab.
     pub tree_issues: TreeIssues,
+    /// [3] Issues' cursor in each tree's list: the issue it is on; on the
+    /// first until it moves.
+    issue_cursor: HashMap<PathBuf, Key>,
     /// When a comment refused was last put back in its box by itself.
     comment_reopened: Option<Instant>,
     /// The status list open over the panels, and whose it is.
@@ -1029,7 +1057,7 @@ impl App {
     }
 
     /// The keel run that holds `tree` in its current lease, if any.
-    fn holding_run(&self, tree: &Tree) -> Option<&crate::keel::Run> {
+    pub fn holding_run(&self, tree: &Tree) -> Option<&crate::keel::Run> {
         self.run_of(tree).filter(|run| run.holds_tree())
     }
 
@@ -1598,8 +1626,9 @@ impl App {
                     all.push(command("Ports", label, key, Run::Action(action)));
                 }
             }
-            if let Some(issue) = issue {
-                let group = format!("Issue {}", issue.id);
+            // The one under [3]'s cursor, the tree's own until it moves.
+            if let Some(shown) = issue.as_ref().and_then(|_| self.shown_issue()) {
+                let group = format!("Issue {}", shown.id);
                 let read = "Enter on [3]".to_string();
                 all.push(command(
                     &group,
@@ -1611,8 +1640,14 @@ impl App {
                     let key = self.on_linear(action);
                     all.push(command(&group, label, key, Run::EditIssue(action)));
                 }
-                let key = self.keymap.label(Action::Issue);
-                let run = Run::Action(Action::Issue);
+                // `issue` opens the tree's own, so its key is said only
+                // while the cursor is on that one.
+                let key = if issue.as_ref() == Some(&shown) {
+                    self.keymap.label(Action::Issue)
+                } else {
+                    String::new()
+                };
+                let run = Run::ShowIssue(shown.id);
                 all.push(command(&group, "Open it on the Issues screen", key, run));
             }
         }
@@ -1689,7 +1724,7 @@ impl App {
         }
     }
 
-    /// The key of [3] Linear's `action`, said to be read there, as the menu
+    /// The key of [3] Issues' `action`, said to be read there, as the menu
     /// is opened elsewhere; empty for one on no key.
     fn on_linear(&self, action: Action) -> String {
         match self.keymap.label(action) {
@@ -1734,6 +1769,11 @@ impl App {
                         }
                         Run::EditIssue(action) => {
                             self.edit_issue(action).unwrap_or(Outcome::Continue)
+                        }
+                        Run::ShowIssue(id) => {
+                            self.open_issue = Some(id);
+                            self.is_issues = true;
+                            Outcome::Continue
                         }
                         Run::NewPlan => Outcome::NewPlan,
                         Run::Checkout => {
@@ -1817,17 +1857,119 @@ impl App {
         issues
     }
 
-    /// The issue of the tree under the cursor.
+    /// [3] Issues' lines for `tree`: the issues it works on, then the open
+    /// ones of its issue's project, each once. With a keel run holding the
+    /// tree the first is the one in progress; without, its title and
+    /// status show. A project's issues done or canceled are left out.
+    pub fn issue_rows(&self, tree: &Tree) -> Vec<IssueRow> {
+        let on = self.issues_on(tree);
+        let Some(first) = on.first() else {
+            return Vec::new();
+        };
+        let project = self
+            .tree_issues
+            .issue(first)
+            .and_then(|issue| self.tree_issues.project(issue));
+        let standing = |id: &str| project.and_then(|p| p.issues.iter().find(|i| i.id == id));
+        let has_run = self.holding_run(tree).is_some();
+        let mut rows: Vec<IssueRow> = Vec::new();
+        for (at, key) in on.iter().enumerate() {
+            let at = match (at, has_run) {
+                (0, true) => IssueAt::Going,
+                (0, false) => IssueAt::Unrun,
+                _ => match standing(&key.id) {
+                    Some(row) => Self::standing_at(row),
+                    None => {
+                        let issue = self.tree_issues.issue(key);
+                        let stage = issue.map(|i| self.tree_issues.stage(&key.source, i));
+                        match stage {
+                            Some(crate::planned::Stage::NotStarted) => IssueAt::Next,
+                            _ => IssueAt::Status(issue.map(|i| i.state.clone())),
+                        }
+                    }
+                },
+            };
+            rows.push(IssueRow {
+                key: key.clone(),
+                at,
+            });
+        }
+        for row in project.map(|p| p.issues.as_slice()).unwrap_or_default() {
+            let stage = crate::planned::stage(row.kind.as_deref(), &row.state);
+            let key = Key {
+                source: first.source.clone(),
+                id: row.id.clone(),
+            };
+            if crate::planned::is_open(stage) && !on.contains(&key) {
+                rows.push(IssueRow {
+                    key,
+                    at: Self::standing_at(row),
+                });
+            }
+        }
+        rows
+    }
+
+    /// Where an issue no run here is on stands, as its project has it.
+    fn standing_at(row: &linear::Standing) -> IssueAt {
+        let planned = crate::planned::Planned::from(row.clone());
+        match (planned.stage, planned.blocked_by.into_iter().next()) {
+            (crate::planned::Stage::NotStarted, Some(by)) => IssueAt::WaitsOn(by),
+            (crate::planned::Stage::NotStarted, None) => IssueAt::Next,
+            _ => IssueAt::Status(Some(planned.state)),
+        }
+    }
+
+    /// The line [3] Issues' cursor is on in `rows`, the window tree's: the
+    /// issue it was put on, else the first.
+    pub fn issue_at(&self, rows: &[IssueRow]) -> usize {
+        self.window_tree()
+            .and_then(|tree| self.issue_cursor.get(&tree.path))
+            .and_then(|key| rows.iter().position(|row| row.key == *key))
+            .unwrap_or(0)
+    }
+
+    /// Moves [3] Issues' cursor `by` lines, stopping at either end.
+    fn move_issue_cursor(&mut self, by: isize) {
+        let Some(tree) = self.window_tree() else {
+            return;
+        };
+        let rows = self.issue_rows(tree);
+        let Some(last) = rows.len().checked_sub(1) else {
+            return;
+        };
+        let at = self.issue_at(&rows).saturating_add_signed(by).min(last);
+        let path = tree.path.clone();
+        self.issue_cursor.insert(path, rows[at].key.clone());
+    }
+
+    /// Puts [3] Issues' cursor on its `at`th line, if it has one.
+    pub fn put_issue_cursor(&mut self, at: usize) {
+        let Some(tree) = self.window_tree() else {
+            return;
+        };
+        if let Some(row) = self.issue_rows(tree).get(at) {
+            let path = tree.path.clone();
+            self.issue_cursor.insert(path, row.key.clone());
+        }
+    }
+
+    /// The issue under [3] Issues' cursor, which the issue tab shows and
+    /// its actions are of: the tree's own until the cursor moves.
     pub fn shown_issue(&self) -> Option<Key> {
-        self.issue_on(self.window_tree()?)
+        let rows = self.issue_rows(self.window_tree()?);
+        rows.get(self.issue_at(&rows)).map(|row| row.key.clone())
     }
 
     /// The read of the trees' issues that is due, by source.
     pub fn wanted_issues(&mut self) -> Option<Vec<(Option<String>, Vec<String>)>> {
+        // The one under [3]'s cursor too, which may be a project's that no
+        // tree is on, for the issue tab and its edits.
         let keys = self
             .trees
             .iter()
             .flat_map(|tree| self.issues_on(tree))
+            .chain(self.shown_issue())
             .collect();
         self.tree_issues.wanted(&keys)
     }
@@ -1850,8 +1992,8 @@ impl App {
             .unwrap_or_default()
     }
 
-    /// Shows the issue of the tree under the cursor, or its project, in the
-    /// window, with the keys.
+    /// Shows the issue under [3]'s cursor, or its project, in the window,
+    /// with the keys.
     pub fn open_issue_tab(&mut self, is_project: bool) {
         let Some(key) = self.shown_issue() else {
             self.message = Some("no issue on this tree: I picks one".into());
@@ -1865,7 +2007,7 @@ impl App {
         self.show_tab(WindowTab::Issue);
     }
 
-    /// `s` on [3] Linear or the issue tab: the statuses of its issue, for
+    /// `s` on [3] Issues or the issue tab: the statuses of its issue, for
     /// one to be picked.
     pub fn open_statuses(&mut self) {
         let Some((key, issue)) = self.issue_to_edit() else {
@@ -1893,7 +2035,7 @@ impl App {
         };
     }
 
-    /// `c` on [3] Linear or the issue tab: a comment on its issue.
+    /// `c` on [3] Issues or the issue tab: a comment on its issue.
     fn open_comment(&mut self) {
         let Some((key, issue)) = self.issue_to_edit() else {
             return;
@@ -1997,7 +2139,7 @@ impl App {
         }
     }
 
-    /// Opens the issue of the tree under the cursor in the browser.
+    /// Opens the issue under [3]'s cursor in the browser.
     fn open_issue_url(&mut self) -> Outcome {
         let Some((_, issue)) = self.issue_to_edit() else {
             return Outcome::Continue;
@@ -2011,15 +2153,15 @@ impl App {
         }
     }
 
-    /// What [3] Linear and the issue tab's keys share: `issue_status`,
+    /// What [3] Issues and the issue tab's keys share: `issue_status`,
     /// `issue_comment` and `open_issue`. None for any other.
     fn edit_issue_by(&mut self, key: &KeyEvent) -> Option<Outcome> {
         let action = self.keymap.action(Context::Linear, key)?;
         self.edit_issue(action)
     }
 
-    /// [3] Linear's `action` on the issue of the tree under the cursor, from
-    /// its key there or the menu. None for any other action.
+    /// [3] Issues' `action` on the issue under its cursor, from its key
+    /// there or the menu. None for any other action.
     fn edit_issue(&mut self, action: Action) -> Option<Outcome> {
         match action {
             Action::IssueStatus => self.open_statuses(),
@@ -2030,12 +2172,12 @@ impl App {
         Some(Outcome::Continue)
     }
 
-    /// [3] Linear's keys: Enter shows the issue in the
-    /// window, its own actions are of the issue, and a key that acts on a
-    /// tree, or marks one, does nothing. None for a key it leaves to the
-    /// rest, the tree's `issue` among them.
+    /// [3] Issues' keys: j and k move its cursor, Enter shows the issue
+    /// under it in the window, its own actions are of that issue, and a key
+    /// that acts on a tree, or marks one, does nothing. None for a key it
+    /// leaves to the rest, the tree's `issue` among them.
     fn handle_linear_key(&mut self, key: KeyEvent) -> Option<Outcome> {
-        if self.panel != Panel::Linear
+        if self.panel != Panel::Issues
             || self.is_window_focused
             || self.is_typing()
             // A start in a popup over it has the keys.
@@ -2059,7 +2201,11 @@ impl App {
         }
         match key.code {
             KeyCode::Enter | KeyCode::Char('l') => self.open_issue_tab(false),
-            KeyCode::Char('j' | 'k' | 'g' | 'G' | ' ') | KeyCode::Up | KeyCode::Down => {}
+            KeyCode::Char('j') | KeyCode::Down => self.move_issue_cursor(1),
+            KeyCode::Char('k') | KeyCode::Up => self.move_issue_cursor(-1),
+            KeyCode::Char('g') | KeyCode::Home => self.move_issue_cursor(isize::MIN),
+            KeyCode::Char('G') | KeyCode::End => self.move_issue_cursor(isize::MAX),
+            KeyCode::Char(' ') => {}
             _ => return None,
         }
         Some(Outcome::Continue)
@@ -2381,8 +2527,8 @@ impl App {
     /// `p` in [3] on the Issues screen: picks issue `id` of `source` up,
     /// or says why not, for the Issues screen's bar.
     pub fn pick_from_project(&mut self, id: &str, source: String) -> Result<Outcome, String> {
-        // A tree's copy of the project carries no blockers, so only [3]'s
-        // own read can say an issue is free to pick up.
+        // Only [3]'s own read, fresher than a tree's copy of the project,
+        // says an issue is free to pick up.
         let issue = self
             .shown_project()
             .filter(|shown| shown.is_read)
@@ -5643,7 +5789,7 @@ pub(crate) mod tests {
         let mut app = crate::marks::tests::in_panels();
         app.keymap = keymap_ok("rename = \"y\"");
         app.reselect(Some(app.trees[0].path.clone()));
-        app.panel = Panel::Linear;
+        app.panel = Panel::Issues;
         assert_eq!(press(&mut app, KeyCode::Char('y')), Outcome::Continue);
         assert!(app.prompt.is_none(), "no rename from [3]");
         app.panel = Panel::Trees;
@@ -5666,7 +5812,7 @@ pub(crate) mod tests {
         app.reselect(Some(app.trees[0].path.clone()));
         app.tab = WindowTab::Diff;
         press(&mut app, KeyCode::Char('3'));
-        assert_eq!((app.panel, app.is_window_focused), (Panel::Linear, false));
+        assert_eq!((app.panel, app.is_window_focused), (Panel::Issues, false));
         press(&mut app, KeyCode::Char('1'));
         assert!(app.is_window_focused, "1 gives the window the keys");
         press(&mut app, KeyCode::Char('1'));
@@ -6076,7 +6222,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_tree_key_on_linear_or_info_acts_on_no_tree() {
-        for panel in [Panel::Linear, Panel::Info] {
+        for panel in [Panel::Issues, Panel::Info] {
             for key in ['r', 'x', 'z', 'n', 'm', 't', 'D', 'P', 'F', 'M', 'S', ' '] {
                 let mut app = crate::marks::tests::in_panels();
                 app.reselect(Some(app.trees[0].path.clone()));
@@ -8390,7 +8536,7 @@ pub(crate) mod tests {
     }
 
     /// Tree 4 of the fixture on ANB-41, In Progress and read, with tree 2 on
-    /// none, and [3] Linear with the keys.
+    /// none, and [3] Issues with the keys.
     fn on_linear() -> App {
         let mut app = crate::marks::tests::in_panels();
         app.tree_issues = crate::tree_issues::tests::one_read();
@@ -8469,7 +8615,7 @@ pub(crate) mod tests {
         for key in ['1', 'q', 'W', 'r'] {
             press(&mut app, KeyCode::Char(key));
         }
-        assert!(app.statuses.is_some() && app.panel == Panel::Linear);
+        assert!(app.statuses.is_some() && app.panel == Panel::Issues);
         assert!(app.pending.is_none());
         press(&mut app, KeyCode::Esc);
         assert!(app.statuses.is_none());
@@ -8562,7 +8708,7 @@ pub(crate) mod tests {
         press(&mut app, KeyCode::Esc);
         assert!(app.is_window_focused);
         press(&mut app, KeyCode::Esc);
-        assert_eq!((app.is_window_focused, app.panel), (false, Panel::Linear));
+        assert_eq!((app.is_window_focused, app.panel), (false, Panel::Issues));
         // A tree with none has no such tab.
         app.reselect(Some(app.trees[1].path.clone()));
         assert!(!app.window_tabs().contains(&WindowTab::Issue));
@@ -8684,6 +8830,53 @@ pub(crate) mod tests {
             .collect();
         assert_eq!(ids, ["ANB-155"]);
         assert_eq!(app.shown_issue().unwrap().id, "ANB-155");
+    }
+
+    #[test]
+    fn issues_cursor_picks_the_issue_the_menu_and_its_keys_act_on_and_has_it_read() {
+        let mut app = on_linear();
+        // ANB-41, the tree's, then ANB-42 of its project.
+        press(&mut app, KeyCode::Char('j'));
+        assert_eq!(app.shown_issue().unwrap().id, "ANB-42");
+        let (_, wanted) = app.wanted_issues().unwrap().remove(0);
+        assert!(wanted.contains(&"ANB-42".to_string()), "{wanted:?}");
+        app.open_palette();
+        let groups: Vec<String> = app.commands().into_iter().map(|c| c.group).collect();
+        assert!(groups.contains(&"Issue ANB-42".to_string()), "{groups:?}");
+        // Its Issues screen entry opens ANB-42 too, not the tree's own.
+        let commands = app.commands();
+        let screen = commands
+            .iter()
+            .position(|c| c.group == "Issue ANB-42" && c.label == "Open it on the Issues screen");
+        let screen = screen.unwrap();
+        // I opens the tree's own, so it is not said to open this one.
+        assert_eq!(commands[screen].key, "");
+        app.palette.as_mut().unwrap().selected = screen;
+        press(&mut app, KeyCode::Enter);
+        assert!(app.is_issues);
+        assert_eq!(app.open_issue.as_deref(), Some("ANB-42"), "not ANB-41");
+        (app.is_issues, app.open_issue) = (false, None);
+        press(&mut app, KeyCode::Char('3'));
+        // Each tree keeps its own: another on the same project starts on
+        // its first.
+        app.trees[1].sidecar = Some(Box::new(Sidecar {
+            ticket: Some("ANB-41".into()),
+            ..Sidecar::leased_now()
+        }));
+        app.reselect(Some(app.trees[1].path.clone()));
+        assert_eq!(app.shown_issue().unwrap().id, "ANB-41");
+        app.reselect(Some(app.trees[0].path.clone()));
+        assert_eq!(app.shown_issue().unwrap().id, "ANB-42");
+        press(&mut app, KeyCode::Char('j'));
+        assert_eq!(
+            app.shown_issue().unwrap().id,
+            "ANB-42",
+            "j stops at the last"
+        );
+        // ANB-42 is not read yet, so s says so rather than changing ANB-41.
+        press(&mut app, KeyCode::Char('s'));
+        assert!(app.statuses.is_none());
+        assert_eq!(app.message.as_deref(), Some("ANB-42 is not read yet"));
     }
 
     #[test]

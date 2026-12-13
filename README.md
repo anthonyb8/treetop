@@ -39,15 +39,21 @@ Pushing a `v*` tag by hand still releases that tag, refused when it does not mat
 
 Run `treetop` from anywhere inside a pooled repository; run anywhere else, it opens the workspace you used last (see [Workspaces](#workspaces)).
 
-treetop opens on the Trees screen, laid out in numbered panels down the left, with the tree under the cursor in a window on the right, [1]: [2] Trees, which holds the table, [3] Linear and [4] Info.
+treetop opens on the Trees screen, laid out in numbered panels down the left, with the tree under the cursor in a window on the right, [1]: [2] Trees, which holds the table, [3] Issues and [4] Info.
 Its top row has the two screens, Trees and Issues.
 `2` to `4` give a panel the keys, from a panel or the window in Normal, and `1` gives them to the window; the bar names the panel with the keys, such as `PANEL 2`, then `^P menu` and `? keys`, which list what there is to do and every key.
 When the window's agent shows a question with choices, its bottom border offers them on the number keys, and pressing one answers it; a question that has just opened by itself takes no number for a moment.
-[3] Linear shows the issue the tree under the cursor works on, and follows it as it moves: its title, then a row each for its status, its priority with `bug` on one labelled so, who has it, and its project with how many of its issues are done; with no issue it is one row.
-The issue is the first the tree works on: its [keel run](#keel-runs)'s issues, in the order they joined it, then the one the tree was picked up from or given with `I`; a tree with neither has none.
-Enter, or a click on it, reads it in the window's issue tab, where `l` goes on to its project and `h` back; `s` (`issue_status`), or a click on its status, changes its status, `c` (`issue_comment`) comments on it and `O` (`open_issue`) opens it in the browser.
+[3] Issues lists the issues of the tree under the cursor, one line each, and follows it as it moves.
+First come the issues the tree works on: its [keel run](#keel-runs)'s issues, in the order they joined it, then the one the tree was picked up from or given with `I`; a tree with neither has none.
+Then come the open issues of the first one's Linear project; those done or canceled are left out.
+The first is the one in progress while a keel run holds the tree, such as `● ANB-155   Check · write its tests   8/12`: the run's stage, its step's title up to its first detail, and the step out of the playbook's.
+An issue not started reads `next`, or `waits on ANB-156` for the first issue still open that blocks it; one started with no run on it here reads its status.
+With no run, the tree's issue reads its title and status, with `No keel run.` under it.
+A tree on no issue reads `No issue on this tree. I picks one.`, and `No keel run.` under it when no run holds it either.
+When [3] has the keys, `j` and `k` move its cursor, `g` and `G` go to the first and last, and the list scrolls to keep the cursor in sight; each tree keeps its own cursor, on the first until it moves.
+Enter, or a click on an issue, reads the one under the cursor in the window's issue tab, where `l` goes on to its project and `h` back; `s` (`issue_status`) changes its status, `c` (`issue_comment`) comments on it and `O` (`open_issue`) opens it in the browser.
 A change shows at once, and one refused is put back and says why.
-Every issue of every tree is read together, on opening a workspace, after a change here and every five minutes; one that could not be read says so, and why.
+Every issue of every tree is read together, with the one under [3]'s cursor and what blocks each open issue of their projects, on opening a workspace, after a change here and every five minutes; one that could not be read says so, and why.
 [4] Info shows the tree under the cursor, the main checkout on its row, and follows it as it moves, a row each: `tree`, its number and where it is; `branch`; `PR`, its label and what its plugin says of it, or `none yet`; `ports`, each port it serves with `shared to phone` or `on the internet` on one shared; `git`, `clean`, or how many files are changed and commits unpushed, `nothing` for none, with how far the main checkout is behind; `agent`, its name, whether it is working, idle or asks you, and how full its context is; and `run`, the keel run's playbook with `paused`, `2 flagged` (decisions flagged for your attention) or `stale` where there is something, or `none`.
 Enter shows the tree's info tab in the window, and the steps of its run are in the run tab.
 [2] Trees names the project whose trees it lists and the base branch whose board it shows in its title, `[2] Trees · app · development`; `w`, or a click on that name, lists the workspaces to switch to another (see [Workspaces](#workspaces)).
@@ -71,8 +77,8 @@ A planning chat is a Claude session in no tree that can read the repository, for
 Each shows as a row under Understand, its name marked `◌` while it works, `○` idle, or `●` with what it asks on a second line, and Enter or `i` (`insert`) opens it in a popup, as a scratch chat opens.
 A folded Understand heading counts the chats asking you with the trees waiting on you.
 A chat started before planning chats existed shows on every workspace's board; the scratch chats `C` starts never do.
-On a screen under 120 columns the panels stack the whole width instead: [2] Trees on top, then [3] Linear, [4] Info and the window, [1], at the bottom.
-On a screen under 31 rows, or a stacked one too short to keep the window 12 rows tall under them, [3] Linear and [4] Info fold to a title line each that still says what they show in short: [3] the issue's ID and title, [4] the tree, what its agent is doing and how many commits are unpushed.
+On a screen under 120 columns the panels stack the whole width instead: [2] Trees on top, then [3] Issues, [4] Info and the window, [1], at the bottom.
+On a screen under 31 rows, or a stacked one too short to keep the window 12 rows tall under them, [3] Issues and [4] Info fold to a title line each that still says what they show in short: [3] the ID and title of the issue under its cursor, [4] the tree, what its agent is doing and how many commits are unpushed.
 Giving a folded one the keys, with `3` or `4`, opens it in place, taking its rows from [2] Trees rather than the window, and giving [2] the keys folds it again.
 A screen wide but short keeps the panels down the left beside the window, with only [3] and [4] folded.
 Under 80 columns or 20 rows there is no window: Enter on a tree opens its chat in a popup over the board.
@@ -81,7 +87,7 @@ Under 80 columns or 20 rows there is no window: Enter on a tree opens its chat i
 |---|---|---|
 | Enter, `l` |  | give the keys to the chat of the agent in the tree under the cursor, in the window, in Normal, where Enter again starts Insert, starting a cold one again, else go to the tree itself (see [Agent chats](#agent-chats) and [Entering a tree](#entering-a-tree)); on a group's heading, fold the group or open it again |
 | `i` | `insert` | as Enter, but the chat's window gets the keys in Insert, ready to type to the agent at once |
-| `1` to `4` |  | give the keys to the window, [1], or to [2] Trees, [3] Linear or [4] Info, from a panel or the window in Normal; while the window's agent shows a question with choices, `1` to `9` from the window answer it instead |
+| `1` to `4` |  | give the keys to the window, [1], or to [2] Trees, [3] Issues or [4] Info, from a panel or the window in Normal; while the window's agent shows a question with choices, `1` to `9` from the window answer it instead |
 | Ctrl+Q | `to_window` | give the keys to the window, in Normal; from Insert, drop to Normal; from Normal, give them back to the panel that had them (see [Normal and Insert](#normal-and-insert)) |
 | Ctrl+P | `palette` | open the menu: every action that applies where it is opened, grouped by what it acts on, each with its key, found by typing a few of its words, a tree number or a branch, and run with Enter (see [Agent chats](#agent-chats)) |
 | `[` `]` | `prev_tab` `next_tab` | from a panel or the window in Normal, where `←` `→` do too, step through the window's tabs: chat, shell, diff, PR, issue, run and info |
@@ -404,7 +410,7 @@ It refuses:
 These keys are fixed, so every screen keeps a way round and a way out whatever is rebound:
 
 - everywhere: movement on `j`, `k`, `g`, `G`, `up`, `down`, `home`, `end`, `pageup` and `pagedown`; `1` to `9`; Enter, Tab, Shift+Tab and Esc, which open, switch screen and go back; and Ctrl+C, which quits;
-- `l`, Enter's other key, on the trees, [3] Linear, the window, the diff and the PR;
+- `l`, Enter's other key, on the trees, [3] Issues, the window, the diff and the PR;
 - `h`, `left` and `right` in the window, the diff, the PR and on the Issues screen;
 - `d` and `u`, half a page, in the window, the diff and the PR;
 - `space` and `b`, a page, in the diff, and `space` on the Issues screen, where `J` and `K` scroll the issue and `backspace` goes back.
@@ -418,8 +424,8 @@ xterm, and the terminals that copy it, send Shift+F1 to Shift+F12 for F13 to F24
 A chat in Insert sends every key to its agent but `to_window`'s, and in most chats `palette`'s too, so a `global` action takes only a key with Ctrl or Alt, or an F key: a plain letter there could never be typed to the agent again, and is refused.
 
 `treetop keys` lists every action a line, as the config leaves it: where it is read, its name, its keys, or `none`, and what it does.
-The first column is one of `global`, read on every screen and from a chat; `trees`, [2] Trees; `linear`, [3] Linear and the window's issue tab; `window`, the window in Normal; `diff` and `pr`, the window's diff and PR tabs; and `issues`.
-An action on more than one is one action, with one name and one set of keys, such as `issue_status` in [3] Linear and on the Issues screen.
+The first column is one of `global`, read on every screen and from a chat; `trees`, [2] Trees; `linear`, [3] Issues and the window's issue tab; `window`, the window in Normal; `diff` and `pr`, the window's diff and PR tabs; and `issues`.
+An action on more than one is one action, with one name and one set of keys, such as `issue_status` in [3] Issues and on the Issues screen.
 Run it after editing `[keys]` to see the result, or why it is refused.
 
 An action left on no key can still be run from the menu, Ctrl+P, where it is listed with no key: it offers most of the Trees screen's actions by name, each with the key it is on, such as `share_code` above.
@@ -521,7 +527,7 @@ The window names the tree and its branch in its border, and has its tabs in a ba
 - **shell**: a shell in a held tree, live, in `$SHELL`, run in a terminal of treetop's own as a chat is; Ctrl+Q gives it the keys, and it keeps running behind the screen as a chat does, and while `w` is on another workspace, until treetop quits or the tree is returned.
 - **diff**: the tree's diff, as `D` shows it (see [The diff](#the-diff)), on a held tree; the main checkout's row has no diff or PR tab, as `D` and `v` do nothing there.
 - **PR**: the tree's PR, as `v` shows it (see [The PR view](#the-pr-view)), on a held tree, named with what [4] Info's PR row says of it.
-- **issue**: the issue the tree works on, with its text and comments, images by their names, and its project, with every issue's status; `h` and `l` go between them, and `s`, `c` and `O` are as in [3] Linear
+- **issue**: the issue under [3]'s cursor, the tree's own until it moves, with its text and comments, images by their names, and its project, with every issue's status; `h` and `l` go between them, and `s`, `c` and `O` are as in [3] Issues
 - **run**: the steps of the keel run that holds the tree, the one under way picked out, while an active or paused run holds it (see [keel runs](#keel-runs)).
 - **info**: the tree in full (see [The info tab](#the-info-tab)).
 
@@ -529,7 +535,7 @@ A window given the keys with nothing in it to type into, its info or run, keeps 
 
 **Ctrl+P** opens the menu over whatever is on screen, with the actions that apply there grouped under headings, each with the key that does the same at its right, so the menu teaches the keys.
 First the tree under the cursor, headed with its number and what its row says it works on, such as `Tree 2 · Runs know their issues`; with trees marked, `2 marked trees` in its place, with only what takes marks: return, message and park.
-Then the tree's ports, where it serves any; then its issue, such as `Issue ANB-155`, whose keys are read on [3] Linear and say so, as `s on [3]`; then what works everywhere.
+Then the tree's ports, where it serves any; then the issue under [3]'s cursor, such as `Issue ANB-155`, whose keys are read on [3] Issues and say so, as `s on [3]`; then what works everywhere.
 An action only shows where it applies: the PR's, `v` and `O`, on a tree with a PR, `M` on an approved one, `F` where checks failed, a run failed or changes were asked for, and `R` where the tree's agents have all stopped.
 An action on no key, such as `rename`, shows with none, and runs from the menu all the same.
 Typing narrows it to the commands with every word typed, each group keeping its place, and picks the best answer, one starting with the first word before one with it further in; a tree number or a branch offers to open that tree, under the last group, as Enter on it does, clearing a filter or opening a folded group that hid it.
@@ -889,9 +895,9 @@ A Linear source gets all of this; an issue source on another ticket plugin lists
 2. an agent starts there, its session named for the ticket (`END-123 fix the login redirect`), its first message the ticket's id, title, text and link;
 3. once it runs, the ticket is marked started and assigned to you.
 
-The tree's `treetop.json` records the ticket, so [3] Linear shows it, the filter finds it, and `p` on a ticket already in a tree goes to that tree rather than starting a second agent.
+The tree's `treetop.json` records the ticket, so [3] Issues shows it, the filter finds it, and `p` on a ticket already in a tree goes to that tree rather than starting a second agent.
 On the trees, `I` opens the issue the tree under the cursor works on, on the whole screen, and Esc comes back to the trees.
-A tree started without an issue gets one the same way: `I` on it shows the Issues list to choose from, with search and filters, and Enter records the issue in the tree's `treetop.json`, so [3] Linear shows it at once.
+A tree started without an issue gets one the same way: `I` on it shows the Issues list to choose from, with search and filters, and Enter records the issue in the tree's `treetop.json`, so [3] Issues shows it at once.
 A step that fails undoes the ones before it, as any start does; marking the ticket started is the exception, and a failure there only shows in the info tab, since the agent is already working.
 `treetop pick END-123` does the same from a shell.
 
@@ -918,7 +924,7 @@ Each workspace has its own assistant; a stopped one is only ever taken up again 
 ## On your phone
 
 `treetop serve` puts treetop on your phone as an app on its home screen: every tree grouped by the base it was cut from, as [2] Trees has a board per base, though not split by stage as [2] is, each card its row in [2] Trees, the mark, the task and the second line while it needs you, with its git state, ports and PR, the trees waiting on you first.
-A tree's screen and chat are headed with the issue it works on, as [3] Linear has it, and its branch's last segment, such as `END-123 fix-login`; a tree on no issue shows the segment alone.
+A tree's screen and chat are headed with the issue it works on, as [3] Issues has it first, and its branch's last segment, such as `END-123 fix-login`; a tree on no issue shows the segment alone.
 It is a web app served by treetop itself, with nothing to install on the phone but Tailscale.
 The Issues tab beside the trees is the Issues screen for your thumb: the same views and sources, who is working on each issue, status, assignee, labels, comments and new issues, and Pick up to put an agent on one.
 

@@ -1,4 +1,4 @@
-//! The issues the open workspace's trees work on, for the Linear panel and
+//! The issues the open workspace's trees work on, for [3] Issues and
 //! the window's issue tab: which each tree is on, what its source last said
 //! of it and of its project, and the changes made to it here.
 //!
@@ -99,7 +99,7 @@ fn read_source(source: Option<String>, ids: Vec<String>, backend: &dyn Backend) 
         projects: projects
             .into_iter()
             .map(|id| {
-                let read = backend.project(&id);
+                let read = planned::with_blockers(backend, &id);
                 (id, read)
             })
             .collect(),
@@ -869,6 +869,97 @@ pub mod tests {
             self.0.lock().unwrap().push(format!("{} {to}", on.id));
             Ok(issue(&on.id, to.trim_start_matches("s-")))
         }
+    }
+
+    /// A source with the project of `project()`, whose issues' blockers
+    /// only a standings read gives: ANB-42 is blocked by ANB-41; that read
+    /// fails while it `is_down`.
+    struct Blocks {
+        is_down: bool,
+    }
+
+    impl Backend for Blocks {
+        fn name(&self) -> &str {
+            "anb"
+        }
+
+        fn list(&self, _: &issues::Filters) -> Result<Vec<Issue>, String> {
+            Ok(Vec::new())
+        }
+
+        fn detail(&self, id: &str) -> Result<Detail, String> {
+            Err(format!("no {id}"))
+        }
+
+        fn issues(&self, _: &[String]) -> Result<Vec<Issue>, String> {
+            Ok(vec![issue("ANB-41", "In Progress")])
+        }
+
+        fn project(&self, _: &str) -> Result<Project, String> {
+            Ok(project())
+        }
+
+        fn standings(&self, ids: &[String]) -> Result<Vec<Standing>, String> {
+            assert_eq!(ids, ["ANB-41", "ANB-42"], "the open ones only");
+            if self.is_down {
+                return Err("Linear: unreachable".into());
+            }
+            let link = linear::Link {
+                kind: "blocked by".into(),
+                id: "ANB-41".into(),
+                title: "ANB-41 title".into(),
+                state: "In Progress".into(),
+                is_done: false,
+            };
+            Ok(vec![Standing {
+                id: "ANB-42".into(),
+                blocked_by: vec![link],
+                ..Standing::default()
+            }])
+        }
+    }
+
+    #[test]
+    fn a_read_gives_what_blocks_each_open_issue_of_the_project() {
+        let read = read(vec![(None, vec!["ANB-41".into()])], Instant::now(), |_| {
+            Ok(Arc::new(Blocks { is_down: false }))
+        });
+        let project = read.sources[0].projects["p"].as_ref().unwrap();
+        let blockers: Vec<(&str, Vec<&str>)> = project
+            .issues
+            .iter()
+            .map(|i| {
+                (
+                    i.id.as_str(),
+                    i.blocked_by.iter().map(|l| l.id.as_str()).collect(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            blockers,
+            [
+                ("ANB-40", vec![]),
+                ("ANB-41", vec![]),
+                ("ANB-42", vec!["ANB-41"])
+            ]
+        );
+    }
+
+    /// A project whose blockers could not be read keeps what it was last
+    /// read with, rather than saying a blocked issue is next.
+    #[test]
+    fn a_project_whose_blockers_cannot_be_read_stays_as_last_read() {
+        let mut all = TreeIssues::default();
+        for is_down in [false, true] {
+            let asked = vec![(None, vec!["ANB-41".into()])];
+            all.apply(read(asked, Instant::now(), |_| {
+                Ok(Arc::new(Blocks { is_down }))
+            }));
+        }
+        let blocked = &all.project_by_id("p").unwrap().issues[2];
+        assert_eq!(blocked.id, "ANB-42");
+        assert_eq!(blocked.blocked_by.len(), 1, "{blocked:?}");
+        assert_eq!(all.project_errors["p"], "Linear: unreachable");
     }
 
     #[test]
