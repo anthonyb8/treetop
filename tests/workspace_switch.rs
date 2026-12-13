@@ -706,14 +706,23 @@ fn a_tree_moves_from_check_to_ship_as_its_run_does_with_the_cursor_on_it() {
             .iter()
             .map(|row| match row.strip_prefix('▾') {
                 Some(heading) => heading.trim().to_string(),
+                None if row.starts_with("Free · ") => row.clone(),
                 None => row.rsplit(' ').next().unwrap_or("").to_string(),
             })
             .collect()
     };
     screen.wait_for("tree 1 under Check, tree 0 under Ship", |text| {
-        groups(text) == ["Check · 1", "here-work", "Ship · 1", "here-zero"]
+        groups(text)
+            == [
+                "Check · 1",
+                "here-work",
+                "Ship · 1",
+                "here-zero",
+                "Free · 0",
+            ]
     });
-    screen.press("G");
+    // The last tree, above the free trees' line.
+    screen.press("Gk");
     screen.wait_for("the cursor on tree 0", |text| {
         text.contains("[1] Tree 0 · here-zero")
     });
@@ -723,7 +732,7 @@ fn a_tree_moves_from_check_to_ship_as_its_run_does_with_the_cursor_on_it() {
     });
     runs(&root, "shipping");
     screen.wait_for("tree 1 under Ship, below tree 0", |text| {
-        groups(text) == ["Ship · 2", "here-zero", "here-work"]
+        groups(text) == ["Ship · 2", "here-zero", "here-work", "Free · 0"]
     });
     let shown = screen.text();
     assert!(
@@ -823,7 +832,8 @@ fn a_dialog_open_over_the_panels_has_a_bar_of_its_mode_alone() {
         root, mut screen, ..
     } = two_workspaces("dialog", "");
     screen.wait_for("the panels", |text| text.contains("[2] Trees"));
-    screen.press("G");
+    // The last tree, above the free trees' line.
+    screen.press("Gk");
     screen.press("n");
     screen.wait_for("the new agent dialog", |text| {
         text.lines()
@@ -1063,18 +1073,27 @@ fn add_tree(root: &Path, name: &str, number: &str, branch: Option<&str>) {
         Some(branch) => git(&checkout, &["worktree", "add", "-q", "-b", branch, path]),
         None => git(&checkout, &["worktree", "add", "-q", "--detach", path]),
     }
+    relist(root, name, |trees| {
+        let mut added = trees[0].clone();
+        added["name"] = number.into();
+        added["branch"] = branch.into();
+        added["path"] = path.into();
+        if branch.is_none() {
+            added["status"] = "available".into();
+            added["lease_holder"] = serde_json::Value::Null;
+        }
+        trees.as_array_mut().unwrap().push(added);
+    });
+}
+
+/// The pool of the workspace `name` as `edit` changes it, in its cached
+/// listing and what the stand-in treehouse says.
+fn relist(root: &Path, name: &str, edit: impl FnOnce(&mut serde_json::Value)) {
+    let checkout = root.join(name);
     let cache = root.join(format!("cache/treetop/{}.json", cache_key(&checkout)));
     let before = fs::read_to_string(&cache).unwrap();
     let mut trees: serde_json::Value = serde_json::from_str(&before).unwrap();
-    let mut added = trees[0].clone();
-    added["name"] = number.into();
-    added["branch"] = branch.into();
-    added["path"] = path.into();
-    if branch.is_none() {
-        added["status"] = "available".into();
-        added["lease_holder"] = serde_json::Value::Null;
-    }
-    trees.as_array_mut().unwrap().push(added);
+    edit(&mut trees);
     fs::write(&cache, trees.to_string()).unwrap();
     let stub = root.join("bin/treehouse");
     let said = fs::read_to_string(&stub).unwrap();
@@ -1407,9 +1426,13 @@ fn a_tree_on_the_backburner_before_the_upgrade_is_parked_and_x_brings_it_back() 
         ) else {
             return false;
         };
-        work < parked && parked < later && later == rows.len() - 1
+        work < parked
+            && parked < later
+            && later == rows.len() - 2
+            && rows[rows.len() - 1].contains("Free · 0")
     });
-    screen.press("G");
+    // The last tree, above the free trees' line.
+    screen.press("Gk");
     screen.wait_for("the cursor on tree 2", |text| {
         text.contains("[1] Tree 2 · here-later")
     });
@@ -1814,5 +1837,155 @@ fn a_claude_attach_viewer_in_the_checkout_is_not_its_agent() {
     let started = Standing::start(&root, &[], &here);
     screen.wait_for("the checkout's row for its agent", has_checkout_row);
     drop((viewer, working, started, screen));
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// Tree `number`'s row in [2] Trees, the border and marks before its number
+/// left out; empty where it has none.
+fn tree_row(text: &str, number: &str) -> String {
+    text.lines()
+        .skip_while(|l| !l.contains("[2] Trees"))
+        .skip(1)
+        .take_while(|l| !l.contains("[3] Issues"))
+        .map(|l| {
+            l.chars()
+                .skip(1)
+                .take(72)
+                .collect::<String>()
+                .trim_start_matches(['@', ' '])
+                .to_string()
+        })
+        .find(|r| r.starts_with(&format!("{number} ")))
+        .unwrap_or_default()
+}
+
+/// ANB-181: a background session started in tree 2 that took tree 3 with
+/// `EnterWorktree` is on tree 3, where it works, and not on tree 2, which
+/// treetop's record of the lease still names it in; `i` on tree 3 opens its
+/// chat.
+#[test]
+fn a_session_that_enters_another_tree_is_on_the_tree_it_entered() {
+    let wrote = now() - 60;
+    let mut job = None;
+    let Workspaces {
+        root, mut screen, ..
+    } = two_workspaces_with("entered", "", |root| {
+        add_tree(root, "here", "2", Some("here-started"));
+        add_tree(root, "here", "3", Some("here-entered"));
+        let (started, entered) = (root.join("here-trees/2"), root.join("here-trees/3"));
+        // treehouse leased tree 3 to the session as it entered it.
+        relist(root, "here", |trees| {
+            trees[2]["leased_at"] = timestamp(wrote - 3600).into();
+        });
+        write_script(
+            &root.join("bin/claude"),
+            &format!(
+                "[ \"$1\" = attach ] || exit 1\necho \"$@\" >> {}\n\
+                 echo \"chat $2 is open\"\nexec sleep 120\n",
+                root.join("claude-calls").display()
+            ),
+        );
+        let reply = serde_json::json!({"type": "assistant", "cwd": entered,
+            "timestamp": timestamp(wrote), "message": {"model": "claude-opus-5-5",
+                "content": [{"type": "text", "text": "Fixing it in tree 3."}]}});
+        let mut started_here = Job::start(
+            &root.join("home/.claude"),
+            "c0ffee12",
+            &started,
+            "busy",
+            (
+                serde_json::json!({"state": "working", "detail": "fixing it",
+                    "name": "c0ffee12", "output": null,
+                    "cwd": started, "worktreePath": entered}),
+                wrote,
+                "",
+            ),
+            &[reply],
+        );
+        // Claude Code's session record follows it into the tree it entered.
+        started_here.session["cwd"] = entered.to_str().unwrap().into();
+        started_here.set_status("busy");
+        job = Some(started_here);
+    });
+    // The tree it left is idle, its report gone with it.
+    screen.wait_for("the session on tree 3 and not on tree 2", |text| {
+        tree_row(text, "3").contains("◐ c0ffee12") && tree_row(text, "2").contains("○ here-started")
+    });
+    for _ in 0..4 {
+        if screen.text().contains("[1] Tree 3 · here-entered") {
+            break;
+        }
+        screen.press("j");
+    }
+    screen.wait_for("the cursor on tree 3", |text| {
+        text.contains("[1] Tree 3 · here-entered")
+    });
+    screen.press("i");
+    screen.wait_for("its chat with the keys", |text| {
+        text.contains("chat c0ffee12 is open")
+            && text.lines().last().unwrap_or("").starts_with(" INSERT ")
+    });
+    let calls = fs::read_to_string(root.join("claude-calls")).unwrap_or_default();
+    assert!(calls.lines().any(|l| l == "attach c0ffee12"), "{calls}");
+    drop(screen);
+    drop(job);
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// ANB-181: [2] Trees ends with a count of the pool's free trees, which are
+/// not listed, and `n` on it leases the next one for a new agent, as `N`
+/// does.
+#[test]
+fn the_free_trees_are_counted_last_and_n_there_leases_one() {
+    let Workspaces {
+        root, mut screen, ..
+    } = two_workspaces_with("free", "", |root| {
+        add_tree(root, "here", "2", None);
+        add_tree(root, "here", "3", None);
+        // The stand-in treehouse writes down what it is asked.
+        let bin = root.join("bin");
+        fs::rename(bin.join("treehouse"), bin.join("treehouse-listing")).unwrap();
+        write_script(
+            &bin.join("treehouse"),
+            &format!(
+                "echo \"$@\" >> {}\nexec {} \"$@\"\n",
+                root.join("treehouse-calls").display(),
+                bin.join("treehouse-listing").display()
+            ),
+        );
+    });
+    screen.wait_for("the free trees counted, not listed", |text| {
+        let rows: Vec<String> = text
+            .lines()
+            .skip_while(|l| !l.contains("[2] Trees"))
+            .skip(1)
+            .take_while(|l| !l.contains("[3] Issues"))
+            .map(|l| {
+                l.chars()
+                    .take(72)
+                    .collect::<String>()
+                    .trim_matches(['│', ' '])
+                    .to_string()
+            })
+            .filter(|l| l.chars().any(char::is_alphanumeric))
+            .collect();
+        rows.last().is_some_and(|r| r == "Free · 2")
+            && tree_row(text, "2").is_empty()
+            && tree_row(text, "3").is_empty()
+    });
+    screen.press("G");
+    screen.press("n");
+    screen.wait_for("the box for a new agent in a fresh tree", |text| {
+        text.contains("New agent in a fresh tree")
+    });
+    screen.press("\r");
+    let calls = root.join("treehouse-calls");
+    screen.wait_for("treehouse asked for a tree", |_| {
+        fs::read_to_string(&calls)
+            .unwrap_or_default()
+            .lines()
+            .any(|l| l.starts_with("get --lease --json --lease-holder treetop"))
+    });
+    drop(screen);
     let _ = fs::remove_dir_all(&root);
 }

@@ -375,7 +375,8 @@ pub enum Group {
     Parked,
 }
 
-/// A row of the list: a group's heading, a tree, or a planning chat.
+/// A row of the list: a group's heading, a tree, a planning chat, or the
+/// count of the pool's free trees.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ListRow<'a> {
     Heading {
@@ -388,6 +389,9 @@ pub enum ListRow<'a> {
     },
     Tree(&'a Tree),
     Chat(&'a Scratch),
+    /// The pool's free trees, counted and not listed, below every group:
+    /// `n` on it starts a new agent in the next one, as `N` does.
+    Free(usize),
 }
 
 /// The scratch chats `C` lists, under a first line that starts a new one.
@@ -1275,7 +1279,7 @@ impl App {
     /// waiting on you come first, then trees by most recent activity, those
     /// with none in pool order, then the chats. A folded group shows its
     /// heading alone; a filter opens every group and leaves out those it
-    /// finds nothing in.
+    /// finds nothing in. Last, the count of the pool's free trees.
     pub fn rows(&self) -> Vec<ListRow<'_>> {
         let board = self.board();
         let needle = self.filter.to_lowercase();
@@ -1323,6 +1327,15 @@ impl App {
                 rows.extend(members.into_iter().map(|(_, row)| row));
             }
         }
+        // Not before the pool is listed, where none free is not a full pool.
+        if self.is_loaded {
+            let free = self
+                .trees
+                .iter()
+                .filter(|t| !t.is_main && !t.is_held())
+                .count();
+            rows.push(ListRow::Free(free));
+        }
         rows
     }
 
@@ -1341,7 +1354,7 @@ impl App {
             .into_iter()
             .filter_map(|row| match row {
                 ListRow::Tree(tree) => Some(tree),
-                ListRow::Heading { .. } | ListRow::Chat(_) => None,
+                ListRow::Heading { .. } | ListRow::Chat(_) | ListRow::Free(_) => None,
             })
             .collect()
     }
@@ -1358,6 +1371,15 @@ impl App {
     pub fn current_heading(&self) -> Option<Group> {
         match self.rows().get(self.selected) {
             Some(ListRow::Heading { group, .. }) => Some(*group),
+            _ => None,
+        }
+    }
+
+    /// How many trees are free, with the cursor on the line that counts
+    /// them; None elsewhere.
+    pub fn current_free(&self) -> Option<usize> {
+        match self.rows().get(self.selected) {
+            Some(ListRow::Free(free)) => Some(*free),
             _ => None,
         }
     }
@@ -1655,7 +1677,9 @@ impl App {
         for (label, hint) in EVERYWHERE_COMMANDS {
             let applies = match (label, hint) {
                 (CHECKOUT_COMMAND, _) => has_checkout,
-                (_, Hint::Bound(Action::NewAgent)) => self.current().is_some(),
+                (_, Hint::Bound(Action::NewAgent)) => {
+                    self.current().is_some() || self.current_free().is_some()
+                }
                 (_, Hint::Bound(Action::Update)) => self.newer.is_some() || self.replaced.is_some(),
                 _ => true,
             };
@@ -4522,10 +4546,17 @@ impl App {
     }
 
     /// Opens the compose box for a new agent in the tree under the cursor,
-    /// on its branch.
+    /// on its branch; on the free trees' line, the one for a new agent in
+    /// the next free tree, as `N` opens it, or why there is none to start in.
     fn open_start(&mut self) {
-        if let Some(tree) = self.current().cloned() {
-            self.start_in(tree);
+        match self.current_free() {
+            Some(0) => self.message = Some("the pool is full: no free tree to start in".into()),
+            Some(_) => self.open_dispatch(),
+            None => {
+                if let Some(tree) = self.current().cloned() {
+                    self.start_in(tree);
+                }
+            }
         }
     }
 
@@ -6967,14 +6998,16 @@ pub(crate) mod tests {
         );
     }
 
-    /// The list as rows read: `▾name count` for an open heading, `▸` for a
-    /// folded one, else the tree's name.
+    /// The groups as rows read: `▾name count` for an open heading, `▸` for
+    /// a folded one, else the tree's name; the free trees' line below them
+    /// is left out.
     fn shape(app: &App) -> Vec<String> {
         app.rows()
             .into_iter()
-            .map(|row| match row {
-                ListRow::Tree(tree) => tree.name.clone(),
-                ListRow::Chat(chat) => chat.name.clone(),
+            .filter_map(|row| match row {
+                ListRow::Free(_) => None,
+                ListRow::Tree(tree) => Some(tree.name.clone()),
+                ListRow::Chat(chat) => Some(chat.name.clone()),
                 ListRow::Heading {
                     group,
                     count,
@@ -6986,7 +7019,10 @@ pub(crate) mod tests {
                         Group::Idle => "idle".into(),
                         Group::Parked => "parked".into(),
                     };
-                    format!("{}{name} {count}", if is_folded { "▸" } else { "▾" })
+                    Some(format!(
+                        "{}{name} {count}",
+                        if is_folded { "▸" } else { "▾" }
+                    ))
                 }
             })
             .collect()
@@ -7355,7 +7391,9 @@ pub(crate) mod tests {
         press(&mut app, KeyCode::Enter);
         assert_eq!(shape(&app), ["▾idle 1", "8", "▸parked 1"], "Enter folds it");
         press(&mut app, KeyCode::Enter);
+        // Up from the free trees' line, the last.
         press(&mut app, KeyCode::End);
+        press(&mut app, KeyCode::Char('k'));
         let Outcome::Record { record, .. } = press(&mut app, KeyCode::Char('x')) else {
             panic!("x records it back");
         };
@@ -8054,6 +8092,29 @@ pub(crate) mod tests {
             press(&mut app, KeyCode::Char('p')),
             Outcome::Unshare(5173),
             "p takes a public port down too, as one unshare does both"
+        );
+    }
+
+    #[test]
+    fn n_on_the_free_trees_line_starts_in_the_next_free_tree_or_says_the_pool_is_full() {
+        let unlisted = App::new(None);
+        assert_eq!(unlisted.rows(), [], "no count before the pool is listed");
+        let mut one = app();
+        press(&mut one, KeyCode::End);
+        assert_eq!(one.current_free(), Some(1), "tree 7, last and unlisted");
+        press(&mut one, KeyCode::Char('n'));
+        assert_eq!(one.prompt.as_ref().unwrap().target(), Some(Target::NewTree));
+        let mut full = app();
+        let mut trees = full.trees.clone();
+        trees[1].status = "leased".into();
+        full.set_trees(trees);
+        press(&mut full, KeyCode::End);
+        assert_eq!(full.current_free(), Some(0));
+        press(&mut full, KeyCode::Char('n'));
+        assert!(full.prompt.is_none());
+        assert_eq!(
+            full.message.as_deref(),
+            Some("the pool is full: no free tree to start in")
         );
     }
 
@@ -9643,7 +9704,9 @@ pub(crate) mod tests {
     #[test]
     fn refresh_keeps_the_cursor_on_the_same_tree() {
         let mut app = app();
+        // Up from the free trees' line, the last.
         press(&mut app, KeyCode::End);
+        press(&mut app, KeyCode::Char('k'));
         let mut trees = app.trees.clone();
         trees.remove(1);
         app.set_trees(trees);

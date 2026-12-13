@@ -218,11 +218,12 @@ pub fn usage() -> Option<Usage> {
 /// sources counts once, where the more specific one saw it: a Claude Code
 /// session that started in one tree and moved to another still stands in the
 /// first, but works in the second. An agent a plugin reports, running or
-/// cold, counts in the tree whose sidecar names its job, else in the tree it
-/// last worked in, if that was since the tree's lease began, by `active`,
-/// when each last worked: a tree that has been returned and handed out again
-/// is not still the old agent's, even while that agent runs on. Its process
-/// is then not counted there by another source either.
+/// cold, counts in the tree it last worked in, if that was since the tree's
+/// lease began, by `active`, when each last worked, else in the tree whose
+/// sidecar names its job: a tree that has been returned and handed out again
+/// is not still the old agent's, even while that agent runs on, and one it
+/// entered after treetop started it elsewhere is where it works now. Its
+/// process is then not counted there by another source either.
 fn place(
     trees: &[Tree],
     sightings: Vec<Sighting>,
@@ -250,7 +251,10 @@ fn place(
                         .zip(t.lease_began(sidecars.get(&t.path)))
                         .is_some_and(|(at, began)| *at >= began)
             });
-            named.or(worked_in)
+            // Where it works now wins over where treetop started it: a
+            // session that took another tree with `EnterWorktree` leaves its
+            // job named in the first tree's sidecar.
+            worked_in.or(named)
         } else {
             pool::holding(trees, &dir)
         };
