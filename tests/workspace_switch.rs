@@ -418,7 +418,7 @@ fn with_no_layout_set_treetop_opens_on_numbered_panels_and_number_keys_move_the_
     });
     screen.press("2");
     screen.wait_for("panel 2 with the keys", |text| {
-        bar(text).starts_with(" PANEL 2 ") && bar(text).contains("j/k move")
+        bar(text).starts_with(" PANEL 2 ") && bar(text).contains("^P menu")
     });
     drop(screen);
     let _ = fs::remove_dir_all(&root);
@@ -638,7 +638,7 @@ fn the_palette_starts_a_planning_chat_that_can_read_the_repository() {
         ),
     );
     screen.press("\x10");
-    screen.wait_for("the palette", |text| text.contains("┌ Commands"));
+    screen.wait_for("the menu", |text| text.contains("┌ Menu"));
     screen.press("new planning\r");
     screen.wait_for("the start's failure on the bar", |text| {
         text.lines()
@@ -671,10 +671,7 @@ fn a_dialog_open_over_the_panels_has_a_bar_of_its_mode_alone() {
     });
     // What the bar would offer, [2] Trees' keys, would only type into it.
     let bar = screen.text().lines().last().unwrap_or("").to_string();
-    assert!(
-        !bar.contains("j/k move") && !bar.contains("1-4 panels"),
-        "{bar}"
-    );
+    assert!(!bar.contains("^P menu") && !bar.contains("? keys"), "{bar}");
     drop(screen);
     let _ = fs::remove_dir_all(&root);
 }
@@ -883,7 +880,7 @@ fn the_palette_opens_the_planning_chat_it_started_not_the_one_under_the_cursor()
     // Down to the last of them, the oldest.
     screen.press("G");
     screen.press("\x10");
-    screen.wait_for("the palette", |text| text.contains("┌ Commands"));
+    screen.wait_for("the menu", |text| text.contains("┌ Menu"));
     screen.press("new planning\r");
     screen.wait_for("the new chat", |text| text.contains("chat new4 is open"));
     screen.press("hello\r");
@@ -942,7 +939,10 @@ fn a_message_on_the_bar_gives_way_to_the_keys_at_the_next_one() {
     screen.press("F");
     screen.wait_for("why not", bar_has("nothing has failed on tree 1's PR"));
     screen.press("4");
-    screen.wait_for("[4]'s keys", bar_has("Enter info"));
+    screen.wait_for("[4]'s keys", |text| {
+        let bar = text.lines().last().unwrap_or("");
+        bar.starts_with(" PANEL 4 ") && bar.contains("^P menu") && !bar.contains("failed")
+    });
     drop(screen);
     let _ = fs::remove_dir_all(&root);
 }
@@ -962,7 +962,7 @@ fn a_planning_chat_left_starting_joins_the_board() {
     );
     screen.wait_for("the panels", |text| text.contains("[2] Trees"));
     screen.press("\x10");
-    screen.wait_for("the palette", |text| text.contains("┌ Commands"));
+    screen.wait_for("the menu", |text| text.contains("┌ Menu"));
     screen.press("new planning\r");
     screen.wait_for("it starting", |text| {
         text.contains("starting") || text.contains("opening")
@@ -998,8 +998,8 @@ fn the_palettes_rename_is_of_the_tree_it_names_from_any_panel() {
     for panel in ["4", "3", "2"] {
         screen.press(panel);
         screen.press("\x10");
-        screen.wait_for("the palette", |text| {
-            text.contains("Rename the branch of tree 1")
+        screen.wait_for("the menu", |text| {
+            text.contains("│ Tree 1 · ") && text.contains("Rename the branch")
         });
         screen.press("rename");
         screen.press("\r");

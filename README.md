@@ -41,7 +41,7 @@ Run `treetop` from anywhere inside a pooled repository; run anywhere else, it op
 
 treetop opens on the Trees screen, laid out in numbered panels down the left, with the tree under the cursor in a window on the right, [1]: [2] Trees, which holds the table, [3] Linear and [4] Info.
 Its top row has the two screens, Trees and Issues.
-`2` to `4` give a panel the keys, from a panel or the window in Normal, and `1` gives them to the window; the bar names the panel with the keys, such as `PANEL 2`, and shows its keys.
+`2` to `4` give a panel the keys, from a panel or the window in Normal, and `1` gives them to the window; the bar names the panel with the keys, such as `PANEL 2`, then `^P menu` and `? keys`, which list what there is to do and every key.
 When the window's agent shows a question with choices, its bottom border offers them on the number keys, and pressing one answers it; a question that has just opened by itself takes no number for a moment.
 [3] Linear shows the issue the tree under the cursor works on, and follows it as it moves: its title, then a row each for its status, its priority with `bug` on one labelled so, who has it, and its project with how many of its issues are done; with no issue it is one row. The issue is the one the tree was picked up from or given with `I`, else the one its keel run's goal or its branch names in the issue source's team. Enter, or a click on it, reads it in the window's issue tab, where `l` goes on to its project and `h` back; `s` (`issue_status`), or a click on its status, changes its status, `c` (`issue_comment`) comments on it and `O` (`open_issue`) opens it in the browser. A change shows at once, and one refused is put back and says why. Every tree's issue is read together, on opening a workspace, after a change here and every five minutes; one that could not be read says so, and why.
 [4] Info shows the tree under the cursor, the main checkout on its row, and follows it as it moves, a row each: `tree`, its number and where it is; `branch`; `PR`, its label and what its plugin says of it, or `none yet`; `ports`, each port it serves with `shared to phone` or `on the internet` on one shared; `git`, `clean`, or how many files are changed and commits unpushed, `nothing` for none, with how far the main checkout is behind; `agent`, its name, whether it is working, idle or asks you, and how full its context is; and `run`, the keel run's playbook with `paused`, `2 decisions flagged` or `stale` where there is something, or `none`.
@@ -53,8 +53,8 @@ A board's trees come first, then on the pool's base board the workspace's planni
 Its table keeps only the `#` and AGENT columns, [4] Info and the window showing the rest.
 AGENT says why each held tree waits, `asks you`, `ci failed` or `agent died`, that it is `done`, or what its agent is doing, then its branch; a shelf's heading's name is in it too.
 In a repository with ship plugins it says `merged` in place of anything but what waits on you, `closed`, `approved`, `changes` or `gate` in place of `done` or of an agent that is not at work, and `in review` or `checks` in place of one that is not at work.
-The bar shows the key that moves the PR of the tree under the cursor on: `F` sends a failure to its agent, `S` shows a ship run waiting on you, and `M` asks an approved PR's agent to `/merge squash` it.
-With trees marked, `z` and `x` park them or put them on the Backburner together, or bring them all back when all are there already, and the bar shows what the marked trees can be given.
+Ctrl+P on a tree offers what moves its PR on where it applies: `F` sends failed checks, a failed run or changes asked for to its agent, `M` asks an approved PR's agent to `/merge squash` it, and `S` ships the branch, or shows a ship run waiting on you.
+With trees marked, `z` and `x` park them or put them on the Backburner together, or bring them all back when all are there already, and Ctrl+P offers what the marked trees can be given.
 In the panels the PR tab's sections step with `h` and `l` only, and the double, zoom and the Usage column are off; they stay in the table layout (see [Config](#config)).
 A planning chat is a Claude session in no tree that can read the repository, for planning a project before any tree is leased.
 "New planning chat" on Ctrl+P starts one and opens it, ready to type to; type `/keel-spec` into it to turn what was planned into Linear issues.
@@ -71,7 +71,7 @@ On a screen under 120 columns or 31 rows the table layout shows instead, the tab
 | Ctrl+Q | `to_window` | (or F13 to F24, such as a Caps Lock remapped to F19) give the keys to the window, in Normal; from Insert, drop to Normal; from Normal, give them back to the panel that had them, or the table in the table layout; in the table layout with two windows, move them round the table, the left window and the right one (see [Normal and Insert](#normal-and-insert)) |
 | Alt+J Alt+K (`M-j` `M-k`) | `keys_down` `keys_up` | as vim's Ctrl+W `j` and `k`: Alt+J gives the keys to the window, in Normal, as Ctrl+Q does, and Alt+K from a window in Normal gives them back to the panels, or the table in the table layout |
 | Alt+H Alt+L (`M-h` `M-l`) | `keys_left` `keys_right` | in the table layout, with two windows, give the keys to the left one or the right one, in Normal, from the table or from a window in Normal |
-| Ctrl+P | `palette` | open the command palette: every action, the tree under the cursor's first, found by typing a few of its words, a tree number or a branch, and run with Enter |
+| Ctrl+P | `palette` | open the menu: every action that applies where it is opened, grouped by what it acts on, each with its key, found by typing a few of its words, a tree number or a branch, and run with Enter (see [Agent chats](#agent-chats)) |
 | Ctrl+F | `zoom` | in the table layout, zoom: on the table, the table over the whole screen; in a window, the windows, with the table folded to their trees' rows; again, back |
 | Ctrl+\\ | `double` | in the table layout, show two windows under the table, the tree under the cursor on the left and the next tree down on the right, or one again |
 | `a` `s` `d` `f` | `focus_left` `focus_down` `focus_up` `focus_right` | as Alt+H, J, K and L, unmodified on the left hand: `s` gives the keys to the window and `d` keeps them on the panels or the table; in the table layout, from the table, `a` gives the keys to the left window and `f` to the Usage column where it shows, else to the right window, and with two windows `a` and `f` move between them from a window in Normal too, except `f` on the PR tab, which sends |
@@ -416,7 +416,7 @@ The first column is one of `global`, read on every screen and from a chat; `tree
 An action on more than one is one action, with one name and one set of keys, such as `issue_status` in [3] Linear and on the Issues screen.
 Run it after editing `[keys]` to see the result, or why it is refused.
 
-An action left on no key can still be run from the command palette, Ctrl+P, where the palette lists it: it offers most of the Trees screen's actions by name, each with the key it is on, such as `fold_parked` above.
+An action left on no key can still be run from the menu, Ctrl+P, where it is listed with no key: it offers most of the Trees screen's actions by name, each with the key it is on, such as `fold_parked` above.
 One it does not list, such as an Issues screen action, needs a key to be used.
 
 ## Plugins
@@ -529,9 +529,14 @@ A terminal too narrow for both shows the window the cursor drives alone, its tit
 The double is kept per workspace under `$XDG_STATE_HOME/treetop`, so treetop opens it again as it was left.
 Inside a chat, Ctrl+\\ still goes to the next agent's chat (see [Agent chats](#agent-chats)).
 
-**Ctrl+P** opens the command palette over whatever is on screen: every action treetop has, those on the tree under the cursor first and then the pool's, each with the key that does the same at its right.
-Typing narrows it to the commands with every word typed, those starting with the first word first; a tree number or a branch offers to open that tree, as Enter on it does, clearing a filter or opening a folded group that hid it.
-Up and Down pick a command, Enter runs it as its key does on the table, and Esc closes it.
+**Ctrl+P** opens the menu over whatever is on screen, with the actions that apply there grouped under headings, each with the key that does the same at its right, so the menu teaches the keys.
+First the tree under the cursor, headed with its number and what its row says it works on, such as `Tree 2 · Runs know their issues`; with trees marked, `2 marked trees` in its place, with only what takes marks: return, message, park and the Backburner.
+Then the tree's ports, where it serves any; then in the panels its issue, such as `Issue ANB-155`, whose keys are read on [3] Linear and say so, as `s on [3]`; then what works everywhere.
+An action only shows where it applies: the PR's, `v` and `O`, on a tree with a PR, `M` on an approved one in the panels, `F` where checks failed, a run failed or changes were asked for, and `R` where the tree's agents have all stopped.
+An action on no key, such as `rename`, shows with none, and runs from the menu all the same.
+Typing narrows it to the commands with every word typed, each group keeping its place, and picks the best answer, one starting with the first word before one with it further in; a tree number or a branch offers to open that tree, under the last group, as Enter on it does, clearing a filter or opening a folded group that hid it.
+Up and Down pick a command, as the menu's bottom border says, Enter runs it as its key does on the table, and Esc closes it.
+A menu too long for the screen scrolls, the heading of the group at its top kept over it.
 In a tree's agent chat treetop takes Ctrl+P for it, as it takes Ctrl+Q; a shell keeps it, as its history's previous line, and so do the assistant's and scratch chats.
 
 In the table layout, **Ctrl+F** zooms: on the table, to the screen treetop had before its windows, the table unboxed over the screen above the bar with the tree under the cursor in full in a pane under it, and the keys; in a window, the windows take it, the table folded to the rows of their trees where the terminal has room for them.
@@ -588,7 +593,8 @@ An agent running in a tmux pane, such as an interactive `claude`, belongs to tha
 
 A window with the keys is in one of two modes, as in vim, and the bottom bar names it at its left, as Neovim's status line does: `NORMAL` in green, or `INSERT` in blue; with a panel holding the keys it names the panel, such as `PANEL 2`, or how many trees are marked, such as `3 MARKED`, and in the table layout, with the table holding them, it says `TABLE`, in grey.
 The border of what has the keys takes the same colour.
-In the panels layout the bar lists the keys of what has them; in the table layout it lists none, and `?` shows them all in either.
+In the panels layout the bar offers `^P menu` and `? keys`, except in Insert, where it says the key back to Normal, and over a question, where it says the keys that answer it; a diff or a PR with the keys lists its own on its own bar, and `?` is not read there.
+In the table layout the bar lists no keys, and `?` shows them all in either.
 
 **Normal** gives the keys to treetop.
 `[` and `]` (`prev_tab`, `next_tab`), or `←` and `→`, step through the window's tabs, from a chat as from any other.
@@ -618,7 +624,7 @@ Alt+H, Alt+J, Alt+K and Alt+L go to the chat, so Insert never moves the keys by 
 `i` on a tree gives its chat's window the keys in Insert at once.
 Ctrl+Q from the panels or the table, and Enter on a tree, land in Normal, so nothing typed reaches an agent by accident; a second Enter starts Insert, and a click in the chat lands in Insert, ready to type.
 The diff, PR, run and info tabs have nothing to type into, so they are only ever in Normal.
-The bar at the bottom lists the mode's keys while a window has them.
+In Insert the bar at the bottom says the key back to Normal.
 The mouse wheel over a window scrolls what it shows, from the panels, or the table while the Usage column runs past its foot, and from Normal on a chat or shell; on a diff or PR with the keys, the terminal keeps the mouse, so text selects there as ever.
 
 ## The assistant and dispatch

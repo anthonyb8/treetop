@@ -154,20 +154,24 @@ impl Picker {
     }
 }
 
-/// The command palette Ctrl+P opens: what has been typed to narrow it,
-/// and the command picked.
+/// The menu Ctrl+P opens: what has been typed to narrow it, and the
+/// command picked.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Palette {
     pub query: String,
     pub selected: usize,
 }
 
-/// A command the palette offers: what it says it does, the key that does
-/// the same, and what running it does.
+/// A command the menu offers: what it does, the key that does the same,
+/// the group it is listed under, and what running it does.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Command {
     pub label: String,
+    /// Its key, with where it is read when that is not where the menu was
+    /// opened, as `s on [3]`; empty for an action on no key.
     pub key: String,
+    /// The heading of the group it is listed under.
+    pub group: String,
     run: Run,
 }
 
@@ -177,6 +181,13 @@ pub struct Command {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Run {
     Action(Action),
+    /// The action on the marked trees, as its key does with them marked.
+    Marked(Action),
+    /// Reads the tree's issue in the window's issue tab, as Enter on [3]
+    /// Linear does.
+    ReadIssue,
+    /// [3] Linear's action on the tree's issue.
+    EditIssue(Action),
     Open(String),
     Issues,
     /// A new planning chat for the open workspace.
@@ -185,29 +196,77 @@ enum Run {
     Checkout,
 }
 
-/// The commands on the tree under the cursor, `{}` its name, each with the
-/// action that does it.
-const TREE_COMMANDS: [(&str, Action); 20] = [
-    ("Return tree {} to the pool", Action::Return),
-    ("New agent in tree {}", Action::NewAgent),
-    ("Write to tree {}'s agent", Action::Message),
-    ("Show the diff of tree {}", Action::Diff),
-    ("Show the PR of tree {}", Action::Pr),
-    ("Open tree {}'s PR on GitHub", Action::OpenPr),
-    ("Send tree {}'s failure to its agent", Action::SendFailure),
-    ("Start a ship run of tree {}", Action::Ship),
-    ("Resume tree {}'s agent", Action::Resume),
-    ("Hand tree {}'s work to a new agent", Action::HandOff),
-    ("Go to tree {} itself", Action::GoToTree),
-    ("Rename the branch of tree {}", Action::Rename),
-    ("Park tree {}", Action::Park),
-    ("Put tree {} on the Backburner", Action::Backburner),
-    ("Mark tree {}", Action::Mark),
-    ("Open tree {}'s port in the browser", Action::OpenPort),
-    ("Share tree {}'s port with the phone", Action::SharePort),
-    ("Put tree {}'s port on the internet", Action::PublishPort),
-    ("Open tree {}'s issue", Action::Issue),
-    ("Type to tree {}'s agent", Action::Insert),
+/// What a command on the tree under the cursor needs of it to be offered,
+/// beyond its being held.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Needs {
+    Nothing,
+    /// A PR, not a pipeline's run, which a ship plugin says of a tree too.
+    Pr,
+    /// What `send_failure` sends: failed checks, a failed run or changes
+    /// asked for.
+    Failure,
+    /// An approved PR, in the panels, where `merge` is read.
+    Approved,
+    /// An agent, none of them running, for `resume` to start again.
+    Stopped,
+}
+
+/// The commands on the tree under the cursor, in the menu's order, each
+/// with the action that does it and what it needs.
+const TREE_COMMANDS: [(&str, Action, Needs); 16] = [
+    ("Type to the agent", Action::Insert, Needs::Nothing),
+    (
+        "Go to the tree in a shell",
+        Action::GoToTree,
+        Needs::Nothing,
+    ),
+    ("Show the diff", Action::Diff, Needs::Nothing),
+    ("Show the PR, its checks and reviews", Action::Pr, Needs::Pr),
+    ("Message the agent", Action::Message, Needs::Nothing),
+    ("Resume a stopped agent", Action::Resume, Needs::Stopped),
+    ("Hand off to a fresh agent", Action::HandOff, Needs::Nothing),
+    ("Ship the branch", Action::Ship, Needs::Nothing),
+    (
+        "Send a failed check to the agent",
+        Action::SendFailure,
+        Needs::Failure,
+    ),
+    ("Merge the approved PR", Action::Merge, Needs::Approved),
+    ("Rename the branch", Action::Rename, Needs::Nothing),
+    ("Park it", Action::Park, Needs::Nothing),
+    ("Return it to the pool", Action::Return, Needs::Nothing),
+    ("Open the PR on GitHub", Action::OpenPr, Needs::Pr),
+    (
+        "Put it on the Backburner",
+        Action::Backburner,
+        Needs::Nothing,
+    ),
+    ("Mark it", Action::Mark, Needs::Nothing),
+];
+
+/// The commands on the marked trees: those that take marks.
+const MARKED_COMMANDS: [(&str, Action); 4] = [
+    ("Return them to the pool", Action::Return),
+    ("Message their agents", Action::Message),
+    ("Park them", Action::Park),
+    ("Put them on the Backburner", Action::Backburner),
+];
+
+/// The commands on the ports of the tree under the cursor.
+const PORT_COMMANDS: [(&str, Action); 4] = [
+    ("Open a port in the browser", Action::OpenPort),
+    ("Share a port to your phone", Action::SharePort),
+    ("Put a port on the internet", Action::PublishPort),
+    ("Show a shared port's QR code", Action::ShareCode),
+];
+
+/// The commands on the issue of the tree under the cursor, [3] Linear's,
+/// whose keys are read there.
+const ISSUE_COMMANDS: [(&str, Action); 3] = [
+    ("Open it in Linear", Action::OpenIssue),
+    ("Change its status", Action::IssueStatus),
+    ("Comment on it", Action::IssueComment),
 ];
 
 /// The command that starts an agent in the main checkout, which has no row
@@ -217,18 +276,24 @@ const CHECKOUT_COMMAND: &str = "New agent in the checkout";
 /// The command that starts a planning chat, which no key does.
 const NEW_PLAN_COMMAND: &str = "New planning chat";
 
-/// The commands on the pool, each with the action that does it, or the
-/// fixed key that does.
-const POOL_COMMANDS: [(&str, Hint); 15] = [
-    ("New agent in a fresh tree", Hint::Bound(Action::NewTree)),
+/// The commands read everywhere, each with the action that does it, or the
+/// fixed key that does; the menu leaves out those that do nothing where it
+/// is opened.
+const EVERYWHERE_COMMANDS: [(&str, Hint); 18] = [
+    ("Start a new agent", Hint::Bound(Action::NewAgent)),
+    (
+        "Start an agent in a fresh tree",
+        Hint::Bound(Action::NewTree),
+    ),
+    ("Ask the assistant", Hint::Bound(Action::Ask)),
+    ("Switch base branch", Hint::Bound(Action::Base)),
+    ("Switch workspace", Hint::Bound(Action::Workspaces)),
+    ("Filter the trees", Hint::Bound(Action::Filter)),
+    ("Scratch chats", Hint::Bound(Action::Scratches)),
+    ("Issues screen", Hint::Fixed("Tab")),
+    ("Open the assistant's chat", Hint::Bound(Action::Assistant)),
     (CHECKOUT_COMMAND, Hint::Fixed("")),
     (NEW_PLAN_COMMAND, Hint::Fixed("")),
-    ("Ask the assistant", Hint::Bound(Action::Ask)),
-    ("Open the assistant's chat", Hint::Bound(Action::Assistant)),
-    ("Issues", Hint::Fixed("Tab")),
-    ("Switch workspace", Hint::Bound(Action::Workspaces)),
-    ("Scratch chats", Hint::Bound(Action::Scratches)),
-    ("Filter the trees", Hint::Bound(Action::Filter)),
     ("Fold Parked, or open it", Hint::Bound(Action::FoldParked)),
     (
         "Fold the Backburner, or open it",
@@ -236,30 +301,14 @@ const POOL_COMMANDS: [(&str, Hint); 15] = [
     ),
     ("Two windows, or one", Hint::Bound(Action::Double)),
     ("Zoom the table or the windows", Hint::Bound(Action::Zoom)),
+    ("Restart on the newer treetop", Hint::Bound(Action::Update)),
     ("Every key", Hint::Bound(Action::Help)),
     ("Quit", Hint::Bound(Action::Quit)),
 ];
 
-/// The same in the panels, where some of those keys do something else: no
-/// double and no zoom.
-const PANELS_COMMANDS: [(&str, Hint); 13] = [
-    ("New agent in a fresh tree", Hint::Bound(Action::NewTree)),
-    (CHECKOUT_COMMAND, Hint::Fixed("")),
-    (NEW_PLAN_COMMAND, Hint::Fixed("")),
-    ("Ask the assistant", Hint::Bound(Action::Ask)),
-    ("Open the assistant's chat", Hint::Bound(Action::Assistant)),
-    ("Issues", Hint::Fixed("Tab")),
-    ("Switch workspace", Hint::Bound(Action::Workspaces)),
-    ("Scratch chats", Hint::Bound(Action::Scratches)),
-    ("Filter the trees", Hint::Bound(Action::Filter)),
-    ("Fold Parked, or open it", Hint::Bound(Action::FoldParked)),
-    (
-        "Fold the Backburner, or open it",
-        Hint::Bound(Action::FoldBackburner),
-    ),
-    ("Every key", Hint::Bound(Action::Help)),
-    ("Quit", Hint::Bound(Action::Quit)),
-];
+/// The heading of the commands read everywhere, which the trees to open
+/// join once something is typed.
+const EVERYWHERE: &str = "Everywhere";
 
 /// The way `action`, Alt+H, J, K or L as treetop ships, moves the keys
 /// between the table and the windows, as vim's Ctrl+W does between its
@@ -885,7 +934,7 @@ pub struct App {
     pub plan_chats: Vec<crate::scratch::Scratch>,
     /// The issues being picked up, whose trees are not leased yet.
     pub picking: HashSet<String>,
-    /// The command palette, while Ctrl+P has it open.
+    /// The menu, while Ctrl+P has it open.
     pub palette: Option<Palette>,
     /// In a double, the side of the window the cursor drives, the one that
     /// last had the keys: 0 on the left, 1 on the right.
@@ -1625,48 +1674,126 @@ impl App {
         }
     }
 
-    /// Ctrl+P: opens the command palette.
+    /// Ctrl+P: opens the menu.
     pub fn open_palette(&mut self) {
         self.palette = Some(Palette::default());
     }
 
-    /// The commands the palette offers for what has been typed: the tree
-    /// under the cursor's first, then the pool's, then, once something is
-    /// typed, each tree to open; the best answers to it first.
+    /// The commands the menu offers for what has been typed, in its groups:
+    /// the tree under the cursor's, or the marked trees', its ports', its
+    /// issue's, then those read everywhere, joined once something is typed
+    /// by each tree to open. Typing keeps the groups in their order, and
+    /// each one's best answers first.
     pub fn commands(&self) -> Vec<Command> {
         let query = self.palette.as_ref().map_or("", |p| p.query.as_str());
-        let mut all = Vec::new();
-        if let Some(tree) = self.current() {
-            for (label, action) in TREE_COMMANDS {
-                all.push(Command {
-                    label: label.replace("{}", &tree.name),
-                    key: self.keymap.label(action),
-                    run: Run::Action(action),
-                });
+        let offered = self.offered(!query.trim().is_empty());
+        if query.trim().is_empty() {
+            return offered;
+        }
+        // A tree whose number is what was typed comes before any other.
+        let exact = |command: &Command| command.run == Run::Open(query.trim().to_string());
+        let mut ranked: Vec<((usize, bool, u8), Command)> = Vec::new();
+        let mut group = (0, "");
+        for command in &offered {
+            if command.group != group.1 {
+                group = (group.0 + 1, command.group.as_str());
+            }
+            if let Some(score) = rank(&command.label, query) {
+                ranked.push(((group.0, !exact(command), score), command.clone()));
             }
         }
-        let pool: &[(&str, Hint)] = if self.shows_panels() {
-            &PANELS_COMMANDS
-        } else {
-            &POOL_COMMANDS
+        ranked.sort_by_key(|(order, _)| *order);
+        ranked.into_iter().map(|(_, command)| command).collect()
+    }
+
+    /// Every command that applies where the menu was opened, in its groups,
+    /// with a command to open each tree when `with_trees`.
+    fn offered(&self, with_trees: bool) -> Vec<Command> {
+        let command = |group: &str, label: &str, key: String, run: Run| Command {
+            label: label.to_string(),
+            key,
+            group: group.to_string(),
+            run,
         };
+        let mut all = Vec::new();
+        let tree = self.current().filter(|t| t.is_held() && !t.is_main);
+        if !self.marked.is_empty() {
+            let group = match self.marked.len() {
+                1 => "1 marked tree".to_string(),
+                n => format!("{n} marked trees"),
+            };
+            for (label, action) in MARKED_COMMANDS {
+                let key = self.keymap.label(action);
+                all.push(command(&group, label, key, Run::Marked(action)));
+            }
+        } else if let Some(tree) = tree {
+            let group = self.tree_heading(tree);
+            let open = Run::Open(tree.name.clone());
+            all.push(command(&group, "Open the chat", "Enter".into(), open));
+            for (label, action, needs) in TREE_COMMANDS {
+                if self.meets(tree, needs) {
+                    let key = self.keymap.label(action);
+                    all.push(command(&group, label, key, Run::Action(action)));
+                }
+            }
+            // In the panels a tree's issue is a group of its own; with
+            // none, `issue` picks one.
+            let issue = self.shows_panels().then(|| self.issue_on(tree)).flatten();
+            let pick = match (self.shows_panels(), &issue) {
+                (false, _) => Some("Open its issue, or pick one"),
+                (true, None) => Some("Pick an issue for this tree"),
+                (true, Some(_)) => None,
+            };
+            if let Some(label) = pick {
+                let key = self.keymap.label(Action::Issue);
+                all.push(command(&group, label, key, Run::Action(Action::Issue)));
+            }
+            if !tree.served().is_empty() {
+                for (label, action) in PORT_COMMANDS {
+                    let key = self.keymap.label(action);
+                    all.push(command("Ports", label, key, Run::Action(action)));
+                }
+            }
+            if let Some(issue) = issue {
+                let group = format!("Issue {}", issue.id);
+                let read = "Enter on [3]".to_string();
+                all.push(command(
+                    &group,
+                    "Open its description",
+                    read,
+                    Run::ReadIssue,
+                ));
+                for (label, action) in ISSUE_COMMANDS {
+                    let key = self.on_linear(action);
+                    all.push(command(&group, label, key, Run::EditIssue(action)));
+                }
+                let key = self.keymap.label(Action::Issue);
+                let run = Run::Action(Action::Issue);
+                all.push(command(&group, "Open it on the Issues screen", key, run));
+            }
+        }
         let has_checkout = self.trees.iter().any(|t| t.is_main);
-        for (label, hint) in pool {
-            if *label == CHECKOUT_COMMAND && !has_checkout {
+        for (label, hint) in EVERYWHERE_COMMANDS {
+            let applies = match (label, hint) {
+                (CHECKOUT_COMMAND, _) => has_checkout,
+                (_, Hint::Bound(Action::NewAgent)) => self.current().is_some(),
+                // The panels have neither the double nor zoom.
+                (_, Hint::Bound(Action::Double | Action::Zoom)) => !self.shows_panels(),
+                (_, Hint::Bound(Action::Update)) => self.newer.is_some() || self.replaced.is_some(),
+                _ => true,
+            };
+            if !applies {
                 continue;
             }
-            all.push(Command {
-                label: label.to_string(),
-                key: self.keymap.hint(*hint),
-                run: match (*label, *hint) {
-                    (_, Hint::Bound(action)) => Run::Action(action),
-                    (NEW_PLAN_COMMAND, _) => Run::NewPlan,
-                    (CHECKOUT_COMMAND, _) => Run::Checkout,
-                    _ => Run::Issues,
-                },
-            });
+            let run = match (label, hint) {
+                (_, Hint::Bound(action)) => Run::Action(action),
+                (NEW_PLAN_COMMAND, _) => Run::NewPlan,
+                (CHECKOUT_COMMAND, _) => Run::Checkout,
+                _ => Run::Issues,
+            };
+            all.push(command(EVERYWHERE, label, self.keymap.hint(hint), run));
         }
-        if !query.trim().is_empty() {
+        if with_trees {
             // Every tree on a board, those another board, a filter or a
             // folded group keeps out of the list too: opening one brings it
             // back into it.
@@ -1676,26 +1803,66 @@ impl App {
                 .filter(|t| !t.is_main && self.board_of(t).is_some())
             {
                 let branch = tree.branch.as_deref().unwrap_or("(detached)");
-                all.push(Command {
-                    label: format!("Open tree {} · {branch}", tree.name),
-                    key: String::new(),
-                    run: Run::Open(tree.name.clone()),
-                });
+                let label = format!("Open tree {} · {branch}", tree.name);
+                let open = Run::Open(tree.name.clone());
+                all.push(command(EVERYWHERE, &label, String::new(), open));
             }
-            let mut ranked: Vec<(u8, Command)> = all
-                .into_iter()
-                .filter_map(|command| Some((rank(&command.label, query)?, command)))
-                .collect();
-            // A tree whose number is what was typed comes before any other.
-            let exact = |command: &Command| command.run == Run::Open(query.trim().to_string());
-            ranked.sort_by_key(|(score, command)| (!exact(command), *score));
-            return ranked.into_iter().map(|(_, command)| command).collect();
         }
         all
     }
 
-    /// The keys while the palette is open: type to narrow it, Up and Down
-    /// to pick, Enter to run the command picked, Esc to close it.
+    /// The heading of the commands on `tree`: its number and what its row
+    /// says it works on, its leading agent, else its branch.
+    fn tree_heading(&self, tree: &Tree) -> String {
+        let agents = Self::agents_of(tree);
+        let about = match agents.first() {
+            Some(agent) => agent.name.as_str(),
+            None => tree.branch.as_deref().unwrap_or("(detached)"),
+        };
+        format!("Tree {} · {about}", tree.name)
+    }
+
+    /// `tree` has what a command on it `needs`.
+    fn meets(&self, tree: &Tree, needs: Needs) -> bool {
+        let stage = tree.ship.as_ref().map(|ship| ship.stage);
+        match needs {
+            Needs::Nothing => true,
+            Needs::Pr => matches!(
+                stage,
+                Some(
+                    Stage::Draft
+                        | Stage::Checks
+                        | Stage::CiFailed
+                        | Stage::Changes
+                        | Stage::Review
+                        | Stage::Approved
+                        | Stage::Merged
+                        | Stage::Closed
+                )
+            ),
+            Needs::Failure => matches!(
+                stage,
+                Some(Stage::CiFailed | Stage::Failed | Stage::Changes)
+            ),
+            Needs::Approved => self.shows_panels() && stage == Some(Stage::Approved),
+            Needs::Stopped => {
+                let agents = Self::agents_of(tree);
+                !agents.is_empty() && agents.iter().all(|a| a.pid.is_none())
+            }
+        }
+    }
+
+    /// The key of [3] Linear's `action`, said to be read there, as the menu
+    /// is opened elsewhere; empty for one on no key.
+    fn on_linear(&self, action: Action) -> String {
+        match self.keymap.label(action) {
+            key if key.is_empty() => key,
+            key => format!("{key} on [3]"),
+        }
+    }
+
+    /// The keys while the menu is open: type to narrow it, Up and Down to
+    /// pick, Enter to run the command picked, Esc to close it.
     fn handle_palette_key(&mut self, key: KeyEvent) -> Outcome {
         let count = self.commands().len();
         let Some(palette) = self.palette.as_mut() else {
@@ -1707,11 +1874,11 @@ impl App {
             KeyCode::Up => palette.selected = palette.selected.saturating_sub(1),
             KeyCode::Backspace => {
                 palette.query.pop();
-                palette.selected = 0;
+                self.pick_best();
             }
             KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
                 palette.query.push(c);
-                palette.selected = 0;
+                self.pick_best();
             }
             KeyCode::Enter => {
                 let selected = palette.selected;
@@ -1724,6 +1891,14 @@ impl App {
                         // On the tree it names, from whichever panel.
                         Run::Action(action) if self.shows_panels() => self.run_on_trees(action),
                         Run::Action(action) => self.run_action(action),
+                        Run::Marked(action) => self.run_on_marked(action),
+                        Run::ReadIssue => {
+                            self.open_issue_tab(false);
+                            Outcome::Continue
+                        }
+                        Run::EditIssue(action) => {
+                            self.edit_issue(action).unwrap_or(Outcome::Continue)
+                        }
                         Run::NewPlan => Outcome::NewPlan,
                         Run::Checkout => {
                             self.start_in_checkout();
@@ -1751,6 +1926,25 @@ impl App {
             _ => {}
         }
         Outcome::Continue
+    }
+
+    /// Puts the menu's cursor on the command that best answers what has
+    /// been typed, whatever group it is in: a tree whose number is what was
+    /// typed, else the first that starts with the first word.
+    fn pick_best(&mut self) {
+        let query = self.palette.as_ref().map_or("", |p| p.query.as_str());
+        let best = self
+            .commands()
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, command)| {
+                let is_exact = command.run == Run::Open(query.trim().to_string());
+                (!is_exact, rank(&command.label, query).unwrap_or(u8::MAX))
+            })
+            .map_or(0, |(at, _)| at);
+        if let Some(palette) = self.palette.as_mut() {
+            palette.selected = best;
+        }
     }
 
     /// The issue `tree` works on: the one recorded on it, else the one its
@@ -1969,7 +2163,14 @@ impl App {
     /// What [3] Linear and the issue tab's keys share: `issue_status`,
     /// `issue_comment` and `open_issue`. None for any other.
     fn edit_issue_by(&mut self, key: &KeyEvent) -> Option<Outcome> {
-        match self.keymap.action(Context::Linear, key)? {
+        let action = self.keymap.action(Context::Linear, key)?;
+        self.edit_issue(action)
+    }
+
+    /// [3] Linear's `action` on the issue of the tree under the cursor, from
+    /// its key there or the menu. None for any other action.
+    fn edit_issue(&mut self, action: Action) -> Option<Outcome> {
+        match action {
             Action::IssueStatus => self.open_statuses(),
             Action::IssueComment => self.open_comment(),
             Action::OpenIssue => return Some(self.open_issue_url()),
@@ -2145,13 +2346,18 @@ impl App {
                 self.toggle_mark(path);
                 Outcome::Continue
             }
-            _ => {
-                let panel = std::mem::replace(&mut self.panel, Panel::Trees);
-                let outcome = self.run_action(action);
-                self.panel = panel;
-                outcome
-            }
+            _ => self.run_on_marked(action),
         }
+    }
+
+    /// A menu command's `action` as its key on [2] Trees does, on the
+    /// marked trees where there are some, then back to the panel it was run
+    /// from.
+    fn run_on_marked(&mut self, action: Action) -> Outcome {
+        let panel = std::mem::replace(&mut self.panel, Panel::Trees);
+        let outcome = self.run_action(action);
+        self.panel = panel;
+        outcome
     }
 
     /// `1`: gives the window the keys, in Normal, whatever it shows; a chat
@@ -5959,12 +6165,9 @@ pub(crate) mod tests {
         let mut app = app();
         app.keymap = keymap_ok("park = \"Z\"");
         ctrl(&mut app, 'p');
-        type_into_palette(&mut app, "park tree");
-        let first = app.commands().into_iter().next().unwrap();
-        assert_eq!(
-            (first.label.as_str(), first.key.as_str()),
-            ("Park tree 4", "Z")
-        );
+        type_into_palette(&mut app, "park");
+        let first = picked(&app);
+        assert_eq!((first.label.as_str(), first.key.as_str()), ("Park it", "Z"));
         let Outcome::Record { record, .. } = press(&mut app, KeyCode::Enter) else {
             panic!("Enter parks it as Z does");
         };
@@ -5972,7 +6175,7 @@ pub(crate) mod tests {
         // An action on no key is still in the palette, with none shown.
         ctrl(&mut app, 'p');
         type_into_palette(&mut app, "fold parked");
-        let first = app.commands().into_iter().next().unwrap();
+        let first = picked(&app);
         assert_eq!(
             (first.label.as_str(), first.key.as_str()),
             ("Fold Parked, or open it", "")
@@ -6508,6 +6711,12 @@ pub(crate) mod tests {
         assert_eq!(app.current().map(|t| t.path.clone()), Some(path));
     }
 
+    /// The command the menu has picked.
+    fn picked(app: &App) -> Command {
+        let selected = app.palette.as_ref().unwrap().selected;
+        app.commands().remove(selected)
+    }
+
     /// Runs the palette's command answering `query` first.
     fn run_command(app: &mut App, query: &str) -> Outcome {
         app.open_palette();
@@ -6527,11 +6736,18 @@ pub(crate) mod tests {
                 app
             };
             let mut app = with();
-            app.marked.insert(app.trees[0].path.clone());
-            run_command(&mut app, "return tree 2");
+            run_command(&mut app, "return it");
             let pending = app.pending.as_ref().unwrap();
             let names: Vec<&str> = pending.trees.iter().map(|t| t.name.as_str()).collect();
             assert_eq!(names, ["2"], "{panel:?}");
+            // With trees marked, it is the marked trees' commands it offers.
+            let mut app = with();
+            let marked = app.trees[0].name.clone();
+            app.marked.insert(app.trees[0].path.clone());
+            run_command(&mut app, "return them");
+            let pending = app.pending.as_ref().unwrap();
+            let names: Vec<&str> = pending.trees.iter().map(|t| t.name.as_str()).collect();
+            assert_eq!(names, [marked.as_str()], "{panel:?}");
             let mut app = with();
             run_command(&mut app, "open tree 4");
             assert_eq!(
@@ -8976,6 +9192,58 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_menu_groups_what_applies_to_the_tree_and_one_with_no_pr_has_no_pr_commands() {
+        let mut app = on_linear();
+        press(&mut app, KeyCode::Char('2'));
+        app.trees[0].ship = None;
+        let process = Process {
+            pid: 1,
+            name: "node".into(),
+            ports: vec![5223],
+        };
+        let path = app.trees[0].path.clone();
+        app.apply_processes(&HashMap::from([(path, vec![process])]));
+        ctrl(&mut app, 'p');
+        let all = app.commands();
+        let mut groups: Vec<&str> = all.iter().map(|c| c.group.as_str()).collect();
+        groups.dedup();
+        assert!(groups[0].starts_with("Tree 4 · "), "{groups:?}");
+        assert_eq!(groups[1..], ["Ports", "Issue ANB-41", EVERYWHERE]);
+        for none in ["Show the PR", "Open the PR", "Merge"] {
+            assert!(!all.iter().any(|c| c.label.contains(none)), "{none}");
+        }
+        type_into_palette(&mut app, "ship");
+        let left: Vec<(String, String)> = app
+            .commands()
+            .into_iter()
+            .map(|c| (c.label, c.key))
+            .collect();
+        assert_eq!(left, [("Ship the branch".to_string(), "S".to_string())]);
+    }
+
+    #[test]
+    fn the_menus_issue_commands_do_from_any_panel_what_their_keys_do_on_linear() {
+        let with = || {
+            let mut app = on_linear();
+            press(&mut app, KeyCode::Char('2'));
+            app
+        };
+        let mut app = with();
+        app.open_palette();
+        let status = app
+            .commands()
+            .into_iter()
+            .find(|c| c.label == "Change its status");
+        assert_eq!(status.unwrap().key, "s on [3]");
+        app.palette = None;
+        run_command(&mut app, "change its status");
+        assert!(app.statuses.is_some());
+        let mut app = with();
+        run_command(&mut app, "open its description");
+        assert!(app.is_window_focused && app.shown_tab() == WindowTab::Issue);
+    }
+
+    #[test]
     fn a_chat_that_starts_waits_for_the_status_list_and_a_comment() {
         let chat = || Outcome::Chat {
             command: vec!["attach".into()],
@@ -10911,10 +11179,10 @@ pub(crate) mod tests {
         ctrl(&mut app, 'p');
         assert!(app.palette.is_some());
         type_into_palette(&mut app, "ret");
-        let first = app.commands().into_iter().next().unwrap();
+        let first = picked(&app);
         assert_eq!(
             (first.label.as_str(), first.key.as_str()),
-            ("Return tree 4 to the pool", "r")
+            ("Return it to the pool", "r")
         );
         press(&mut app, KeyCode::Enter);
         assert!(app.palette.is_none());
@@ -10925,8 +11193,7 @@ pub(crate) mod tests {
         app.pending = None;
         ctrl(&mut app, 'p');
         type_into_palette(&mut app, "issue");
-        let first = app.commands().into_iter().next().unwrap();
-        assert_eq!(first.label, "Issues");
+        assert_eq!(picked(&app).label, "Issues screen");
     }
 
     #[test]
@@ -10946,10 +11213,10 @@ pub(crate) mod tests {
         select(&mut app, "4");
         ctrl(&mut app, 'p');
         type_into_palette(&mut app, "hand");
-        let first = app.commands().into_iter().next().unwrap();
+        let first = picked(&app);
         assert_eq!(
             (first.label.as_str(), first.key.as_str()),
-            ("Hand tree 4's work to a new agent", "H")
+            ("Hand off to a fresh agent", "H")
         );
         assert!(matches!(
             press(&mut app, KeyCode::Enter),
@@ -10963,17 +11230,20 @@ pub(crate) mod tests {
         let mut app = with_chat(Status::Busy);
         ctrl(&mut app, 'p');
         type_into_palette(&mut app, "8");
-        let first = app.commands().into_iter().next().unwrap();
-        assert_eq!(first.label, "Open tree 8 · feature/end-2-b");
+        assert_eq!(picked(&app).label, "Open tree 8 · feature/end-2-b");
         press(&mut app, KeyCode::Enter);
         assert_eq!(app.current().map(|t| t.name.as_str()), Some("8"));
-        // Nothing typed, the pool's commands follow the tree's; Esc closes.
+        // Nothing typed, the commands read everywhere follow the tree's;
+        // Esc closes.
         ctrl(&mut app, 'p');
         let all = app.commands();
-        assert_eq!(all[0].label, "Return tree 8 to the pool");
+        assert_eq!(
+            (all[0].group.as_str(), all[0].label.as_str()),
+            ("Tree 8 · feature/end-2-b", "Open the chat")
+        );
         assert!(
             all.iter()
-                .any(|c| c.label == "New agent in a fresh tree" && c.key == "N")
+                .any(|c| c.label == "Start an agent in a fresh tree" && c.key == "N")
         );
         assert!(
             !all.iter().any(|c| c.label == CHECKOUT_COMMAND),
@@ -11016,7 +11286,7 @@ pub(crate) mod tests {
         select(&mut app, "4");
         ctrl(&mut app, 'p');
         type_into_palette(&mut app, "8");
-        assert!(app.commands()[0].label.starts_with("Open tree 8 · "));
+        assert!(picked(&app).label.starts_with("Open tree 8 · "));
         press(&mut app, KeyCode::Enter);
         assert_eq!(app.current().map(|t| t.name.as_str()), Some("8"));
         assert!(app.filter.is_empty(), "the filter that hid it is cleared");

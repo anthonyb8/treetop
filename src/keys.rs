@@ -130,7 +130,7 @@ impl Action {
 
 actions! {
     ToWindow "to_window" [Global] ["ctrl+q", "f13", "f14", "f15", "f16", "f17", "f18", "f19", "f20", "f21", "f22", "f23", "f24"] "Give the window the keys, go to Normal, or back to the table";
-    Palette "palette" [Global] ["ctrl+p"] "Open the command palette";
+    Palette "palette" [Global] ["ctrl+p"] "Open the menu";
     Zoom "zoom" [Global] ["ctrl+f"] "Zoom the table or the windows";
     Double "double" [Global] ["ctrl+\\", "ctrl+4"] "Two windows, or one; from a chat, the next agent's";
     KeysLeft "keys_left" [Global] ["alt+h"] "Move the keys to the left window";

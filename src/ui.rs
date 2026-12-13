@@ -81,7 +81,7 @@ const HELP: [(&str, &[HelpRow]); 7] = [
             (&[Bound(Action::Insert), Fixed("Enter")], "Insert in window"),
             (&[Bound(Action::Double)], "two windows, next agent"),
             (&[Bound(Action::Zoom)], "zoom table, windows"),
-            (&[Bound(Action::Palette)], "command palette"),
+            (&[Bound(Action::Palette)], "menu"),
             (
                 &[Bound(Action::PrevTab), Bound(Action::NextTab)],
                 "window tabs",
@@ -178,7 +178,7 @@ const PANELS_HELP: [(&str, &[HelpRow]); 8] = [
             (&[Bound(Action::Assistant)], "assistant's chat"),
             (&[Bound(Action::Resume)], "resume agent"),
             (&[Bound(Action::HandOff)], "hand off work"),
-            (&[Bound(Action::Palette)], "command palette"),
+            (&[Bound(Action::Palette)], "menu"),
         ],
     ),
     (
@@ -316,9 +316,6 @@ const HELP_COLUMNS: [&[usize]; 3] = [&[1, 2, 2, 2], &[3, 4], &[7]];
 /// The same for PANELS_HELP, three of whose columns fit the smallest screen
 /// the panels do.
 const PANELS_HELP_COLUMNS: [&[usize]; 4] = [&[1, 3, 3, 2], &[3, 3, 3], &[4, 5], &[9]];
-
-/// The window's tabs' keys, which a bar writes as `[ ]`.
-const TABS: &[Hint] = &[Bound(Action::PrevTab), Bound(Action::NextTab)];
 
 /// Most useful first; Esc stays early so the way out is never the key a
 /// narrow bar drops.
@@ -556,36 +553,42 @@ fn mark_of(kind: Kind) -> (&'static str, Color) {
     }
 }
 
-/// The rows of commands the palette shows at most.
-const PALETTE_ROWS: u16 = 14;
-
-/// The command palette: what has been typed, then the commands it narrows
-/// to, each with its key at the right, the one picked under the cursor.
+/// The menu: what has been typed, then the commands it narrows to under
+/// their groups' headings, each with its key at the right, the one picked
+/// under the cursor. Too many to fit scroll, the picked one's group's
+/// heading kept over them.
 fn draw_palette(frame: &mut Frame, app: &App, palette: &crate::app::Palette) {
     let t = theme();
     let commands = app.commands();
     let screen = frame.area();
-    let width = screen.width.saturating_sub(4).min(72);
-    let rows = u16::try_from(commands.len())
+    let width = screen.width.saturating_sub(4).min(100);
+    let rows = menu_rows(&commands);
+    // As tall as the screen allows, and no taller than it is whole; its top
+    // holds still as it narrows.
+    let tallest = screen.height.saturating_sub(4).max(5);
+    let height = u16::try_from(rows.len().max(1) + 4)
         .unwrap_or(u16::MAX)
-        .clamp(1, PALETTE_ROWS);
-    let height = (rows + 4).min(screen.height);
-    // Its top holds still as it narrows: placed for the tallest it gets.
-    let tallest = (PALETTE_ROWS + 4).min(screen.height);
+        .min(tallest)
+        .min(screen.height);
     let area = Rect {
-        y: screen.y + screen.height.saturating_sub(tallest) / 4,
+        y: screen.y + screen.height.saturating_sub(tallest + 1),
         ..popup::centered(screen, width, height)
     };
-    let keys = [("↑↓", "pick"), ("Enter", "run"), ("Esc", "close")];
+    let keys = [
+        ("type", "narrow"),
+        ("↑↓", "move"),
+        ("Enter", "run"),
+        ("Esc", "close"),
+    ];
     let block = popup_block(Line::styled(
-        " Commands ",
+        " Menu ",
         fg(t.title).add_modifier(Modifier::BOLD),
     ))
     .title_bottom(Line::from(fitting_keys(&keys, width.saturating_sub(2))));
     let inner = block.inner(area);
     frame.render_widget(Clear, area);
     frame.render_widget(block, area);
-    let [input, rule, list] = Layout::vertical([
+    let [input, _, list] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Length(1),
         Constraint::Fill(1),
@@ -593,48 +596,115 @@ fn draw_palette(frame: &mut Frame, app: &App, palette: &crate::app::Palette) {
     .areas(inner);
     // A query too long for the field shows its end, where the typing is,
     // and the cursor stays after it, inside the box.
-    let room = usize::from(input.width.saturating_sub(3));
+    let room = usize::from(input.width.saturating_sub(4));
     let mut shown = palette.query.as_str();
     while Line::raw(shown).width() > room {
         let mut chars = shown.chars();
         chars.next();
         shown = chars.as_str();
     }
+    let prompt = Span::styled(" › ", fg(t.warning).add_modifier(Modifier::BOLD));
     let typed = if palette.query.is_empty() {
         Line::from(vec![
-            Span::raw("❯ "),
-            Span::styled("a command, a tree number or a branch", fg(t.muted)),
+            prompt,
+            Span::styled("type to narrow, such as \"diff\" or \"ship\"", fg(t.muted)),
         ])
     } else {
-        Line::raw(format!("❯ {shown}"))
+        Line::from(vec![prompt, Span::raw(shown.to_string())])
     };
     frame.render_widget(Paragraph::new(typed), input);
     frame.set_cursor_position(Position::new(
-        input.x + 2 + u16::try_from(Line::raw(shown).width()).unwrap_or(0),
+        input.x + 3 + u16::try_from(Line::raw(shown).width()).unwrap_or(0),
         input.y,
     ));
-    frame.render_widget(
-        Paragraph::new("─".repeat(usize::from(rule.width))).style(fg(t.border)),
-        rule,
-    );
     if commands.is_empty() {
         frame.render_widget(Paragraph::new(" nothing matches").style(fg(t.muted)), list);
         return;
     }
-    let rows: Vec<Row> = commands
+    let key_width = commands
         .iter()
-        .map(|command| {
-            Row::new(vec![
-                Cell::from(format!(" {}", command.label)),
-                Cell::from(Line::styled(format!("{} ", command.key), fg(t.muted)).right_aligned()),
-            ])
+        .map(|command| Line::raw(command.key.as_str()).width())
+        .max()
+        .unwrap_or(0);
+    let picked = rows
+        .iter()
+        .position(|row| *row == MenuRow::Command(palette.selected))
+        .unwrap_or(0);
+    let lines: Vec<Line> = shown_rows(&rows, picked, usize::from(list.height))
+        .into_iter()
+        .map(|row| match row {
+            MenuRow::Heading(at) => Line::styled(
+                format!(" {}", commands[at].group),
+                fg(t.title).add_modifier(Modifier::BOLD),
+            ),
+            MenuRow::Command(at) => {
+                let command = &commands[at];
+                let is_picked = at == palette.selected;
+                let label = format!("   {}", command.label);
+                let gap = usize::from(list.width)
+                    .saturating_sub(Line::raw(label.as_str()).width() + key_width + 2);
+                let key = format!("{:>key_width$}  ", command.key);
+                let mut line = Line::from(vec![
+                    Span::raw(label),
+                    Span::raw(" ".repeat(gap)),
+                    Span::styled(key, fg(t.info).add_modifier(Modifier::BOLD)),
+                ]);
+                if is_picked {
+                    line.spans[0].style = Style::new().add_modifier(Modifier::BOLD);
+                    line = line.style(t.cursor);
+                }
+                line
+            }
         })
         .collect();
-    // The table scrolls so the command picked stays in view.
-    let table = Table::new(rows, [Constraint::Fill(1), Constraint::Length(6)])
-        .row_highlight_style(t.cursor);
-    let mut state = TableState::default().with_selected(Some(palette.selected));
-    frame.render_stateful_widget(table, list, &mut state);
+    frame.render_widget(Paragraph::new(lines), list);
+}
+
+/// A row of the menu: the heading of the group of the command at an index
+/// of `App::commands`, or that command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MenuRow {
+    Heading(usize),
+    Command(usize),
+}
+
+/// The menu's rows: each group's heading, then its commands.
+fn menu_rows(commands: &[crate::app::Command]) -> Vec<MenuRow> {
+    let mut rows = Vec::new();
+    for (at, command) in commands.iter().enumerate() {
+        if at == 0 || commands[at - 1].group != command.group {
+            rows.push(MenuRow::Heading(at));
+        }
+        rows.push(MenuRow::Command(at));
+    }
+    rows
+}
+
+/// The `height` of `rows` to show with the row at `picked` in view, scrolled
+/// no further than it takes: past the top, the heading of the group the
+/// first row shown is in takes that row's place, so every command shown is
+/// under its heading.
+fn shown_rows(rows: &[MenuRow], picked: usize, height: usize) -> Vec<MenuRow> {
+    if rows.len() <= height || height < 2 {
+        return rows.iter().copied().take(height).collect();
+    }
+    let mut top = (picked + 1).saturating_sub(height);
+    // A heading under the pinned one would head no command shown, so the
+    // rows start at it, a row short at the foot if need be.
+    if top > 0 && matches!(rows.get(top + 1), Some(MenuRow::Heading(_))) {
+        top += 1;
+    }
+    let mut shown: Vec<MenuRow> = rows[top..(top + height).min(rows.len())].to_vec();
+    if let Some(MenuRow::Command(at)) = shown.first().copied() {
+        let heading = rows[..top]
+            .iter()
+            .rev()
+            .copied()
+            .find(|row| matches!(row, MenuRow::Heading(_)))
+            .unwrap_or(MenuRow::Heading(at));
+        shown[0] = heading;
+    }
+    shown
 }
 
 /// The pool's counts, trees, held, running, serving and agents, and how
@@ -1180,20 +1250,6 @@ fn columns(app: &App, compact: bool) -> Vec<(&'static str, Constraint, usize)> {
             _ => None,
         })
         .collect()
-}
-
-/// The action that moves a PR on at `stage`, for the bar over [2] Trees,
-/// with what it does; None while it moves on by itself, or `return`, there
-/// already, does it.
-fn ship_key(stage: Stage) -> Option<(Action, &'static str)> {
-    match stage {
-        Stage::CiFailed | Stage::Failed | Stage::Changes => {
-            Some((Action::SendFailure, "send failure"))
-        }
-        Stage::Gate => Some((Action::Ship, "see the run")),
-        Stage::Approved => Some((Action::Merge, "merge")),
-        _ => None,
-    }
 }
 
 /// [4] Info: the tree under the cursor, or the main checkout on its heading,
@@ -2327,8 +2383,8 @@ impl Mode {
 }
 
 /// What the left of the bottom bar says: the mode, then the filter being
-/// typed, the error or message there is, or the filter narrowing the list.
-/// The keys are on `?`.
+/// typed, the error or message there is, or the filter narrowing the list;
+/// else, in the panels layout, the keys that list the rest.
 fn footer_left(app: &App, is_panels: bool, room: usize) -> Line<'static> {
     let t = theme();
     let mode = Mode::of(app);
@@ -2358,23 +2414,7 @@ fn footer_left(app: &App, is_panels: bool, room: usize) -> Line<'static> {
     } else if is_panels && !app.is_typing() {
         // A dialog's keys are its own: what has them under it would only
         // type into it.
-        // Each hint whole, as many as fit, `?` listing the rest.
-        let mut keys: Vec<(String, &str)> = panel_keys(app);
-        let help = app.keymap.label(Action::Help);
-        if !app.is_inserting() && !help.is_empty() {
-            keys.push((help, "help"));
-        }
-        let on_trees = app.panel == Panel::Trees && !app.is_window_focused;
-        // On a tree, the key that moves its PR on, after the cursor's own.
-        let is_one = on_trees && app.marked.is_empty();
-        let ship = app.current().and_then(|tree| tree.ship.as_ref());
-        if let Some((action, does)) = ship.filter(|_| is_one).and_then(|s| ship_key(s.stage)) {
-            let key = app.keymap.label(action);
-            if !key.is_empty() {
-                keys.insert(2, (key, does));
-            }
-        }
-        push_keys(&mut spans, &keys, room);
+        push_keys(&mut spans, &panel_keys(app), room);
     }
     Line::from(spans)
 }
@@ -2427,8 +2467,9 @@ fn answer_keys(app: &App) -> Vec<(String, &'static str)> {
     .collect()
 }
 
-/// The keys of what has them in the panels layout, for the bar: the
-/// window's or a panel's.
+/// The keys on the bar in the panels layout: in Insert the way out, and a
+/// question's answers while it waits; else the menu, which lists what can
+/// be done here, and `?`, which lists every key.
 fn panel_keys(app: &App) -> Vec<(String, &'static str)> {
     // Every other key goes to what is typed into, so the way out is spelled
     // out, where `^Q` could be read as typing.
@@ -2438,92 +2479,16 @@ fn panel_keys(app: &App) -> Vec<(String, &'static str)> {
     if app.is_window_focused && app.dialog.is_some() {
         return answer_keys(app);
     }
-    let keys: &[HelpRow] = if app.is_window_focused && app.shown_tab() == WindowTab::Diff {
+    // A diff or a PR with the keys reads its own, `help` not among them.
+    let is_help_read =
+        !(app.is_window_focused && matches!(app.shown_tab(), WindowTab::Diff | WindowTab::Pr));
+    let keys: &[HelpRow] = if is_help_read {
         &[
-            (&[Fixed("j/k")], "scroll"),
-            (&[Bound(Action::NextFile), Bound(Action::PrevFile)], "files"),
-            (TABS, "tabs"),
-            (&[Fixed("Esc")], "back"),
-            (&[Fixed("2-4")], "panels"),
-        ]
-    } else if app.is_window_focused && app.shown_tab() == WindowTab::Pr {
-        &[
-            (&[Fixed("h/l")], "sections"),
-            (&[Fixed("j/k")], "move"),
-            (&[Bound(Action::PrSend)], "send it"),
-            (&[Bound(Action::OpenPr)], "browser"),
-            (&[Fixed("Esc")], "back"),
-            (&[Fixed("2-4")], "panels"),
-        ]
-    } else if app.is_window_focused && app.shown_tab() == WindowTab::Issue {
-        &[
-            (&[Fixed("h/l")], "issue, project"),
-            (&[Fixed("j/k")], "scroll"),
-            (&[Bound(Action::IssueStatus)], "status"),
-            (&[Bound(Action::IssueComment)], "comment"),
-            (&[Bound(Action::OpenIssue)], "browser"),
-            (&[Fixed("Esc")], "back"),
-            (&[Fixed("2-4")], "panels"),
-        ]
-    } else if app.is_window_focused
-        && !matches!(app.shown_tab(), WindowTab::Chat | WindowTab::Shell)
-    {
-        &[
-            (TABS, "tabs"),
-            (&[Fixed("Esc")], "back"),
-            (&[Fixed("2-4")], "panels"),
-        ]
-    } else if app.is_window_focused {
-        &[
-            (&[Bound(Action::Insert)], "insert"),
-            (TABS, "tabs"),
-            (&[Fixed("Esc")], "back"),
-            (&[Fixed("2-4")], "panels"),
+            (&[Bound(Action::Palette)], "menu"),
+            (&[Bound(Action::Help)], "keys"),
         ]
     } else {
-        match app.panel {
-            Panel::Trees if !app.marked.is_empty() => &[
-                (&[Bound(Action::Return)], "return them"),
-                (&[Bound(Action::Message)], "message them"),
-                (&[Bound(Action::Park)], "park"),
-                (&[Bound(Action::Backburner)], "backburner"),
-                (&[Fixed("Esc")], "clear marks"),
-            ],
-            Panel::Linear => &[
-                (&[Fixed("Enter")], "read it"),
-                (&[Bound(Action::IssueStatus)], "status"),
-                (&[Bound(Action::IssueComment)], "comment"),
-                (&[Bound(Action::OpenIssue)], "browser"),
-                (&[Bound(Action::Issue)], "Issues"),
-                (&[Fixed("1")], "window"),
-                (&[Fixed("2-4")], "panels"),
-            ],
-            Panel::Info => &[
-                (&[Fixed("Enter")], "info"),
-                (&[Fixed("1")], "window"),
-                (&[Fixed("2-4")], "panels"),
-            ],
-            // A planning chat's row: it opens, and is no tree to act on.
-            Panel::Trees if app.current_chat().is_some() => &[
-                (&[Fixed("j/k")], "move"),
-                (&[Fixed("Enter")], "open"),
-                (&[Bound(Action::Insert)], "type to it"),
-                (&[Bound(Action::Workspaces)], "workspaces"),
-                (&[Bound(Action::Filter)], "filter"),
-                (&[Fixed("2-4")], "panels"),
-            ],
-            Panel::Trees => &[
-                (&[Fixed("j/k")], "move"),
-                (&[Fixed("Enter")], "chat"),
-                (&[Bound(Action::NewAgent)], "new agent"),
-                (&[Bound(Action::Return)], "return"),
-                (&[Bound(Action::Workspaces)], "workspaces"),
-                (&[Bound(Action::Mark)], "mark"),
-                (&[Bound(Action::Filter)], "filter"),
-                (&[Fixed("1")], "window"),
-                (&[Fixed("2-4")], "panels"),
-            ],
-        }
+        &[(&[Bound(Action::Palette)], "menu")]
     };
     bar_keys(&app.keymap, keys)
 }
@@ -4825,14 +4790,11 @@ fn joined(keymap: &Keymap, hints: &[Hint], between: &str) -> String {
         .join(between)
 }
 
-/// `keys` as a bar writes them, a pair as `n/p` but for the tabs' `[ ]`;
-/// a key whose actions are on no key has no hint.
+/// `keys` as a bar writes them, a pair as `n/p`; a key whose actions are
+/// on no key has no hint.
 fn bar_keys(keymap: &Keymap, keys: &[HelpRow]) -> Vec<(String, &'static str)> {
     keys.iter()
-        .map(|(hints, does)| {
-            let between = if *hints == TABS { " " } else { "/" };
-            (joined(keymap, hints, between), *does)
-        })
+        .map(|(hints, does)| (joined(keymap, hints, "/"), *does))
         .filter(|(key, _)| !key.is_empty())
         .collect()
 }
@@ -9302,11 +9264,17 @@ mod window_tests {
         let shown = lines(&buffer);
         let typed = shown
             .iter()
-            .position(|l| l.contains("❯ ret"))
+            .position(|l| l.contains("› ret"))
             .unwrap_or_else(|| panic!("{}", shown.join("\n")));
-        let first = typed + 2;
+        // Under the tree's heading, the line after the one left blank.
         assert!(
-            shown[first].contains(" Return tree 4 to the pool"),
+            shown[typed + 2].contains(" Tree 4 · "),
+            "{}",
+            shown[typed + 2]
+        );
+        let first = typed + 3;
+        assert!(
+            shown[first].contains("   Return it to the pool"),
             "{}",
             shown[first]
         );
@@ -9361,13 +9329,24 @@ mod window_tests {
     }
 
     #[test]
+    fn a_menu_too_long_scrolls_with_every_command_shown_under_its_heading() {
+        use MenuRow::{Command as C, Heading as H};
+        let rows = [H(0), C(0), C(1), H(2), C(2), C(3), C(4)];
+        // Scrolled past the first heading, it is pinned over the rest.
+        assert_eq!(shown_rows(&rows, 4, 4), [H(0), C(1), H(2), C(2)]);
+        // On the last row, a heading second from the top would leave the
+        // pinned one heading nothing, so it starts at that heading.
+        assert_eq!(shown_rows(&rows, 6, 5), [H(2), C(2), C(3), C(4)]);
+    }
+
+    #[test]
     fn a_long_query_keeps_its_end_and_the_cursor_inside_the_palette_which_holds_still() {
         let mut app = on("4");
         app.open_palette();
         let top = |app: &App| {
             lines(&drawn(app, 200, 50))
                 .iter()
-                .position(|l| l.contains("┌ Commands "))
+                .position(|l| l.contains("┌ Menu "))
                 .unwrap()
         };
         let empty = top(&app);
@@ -9515,16 +9494,13 @@ mod panels_tests {
         assert_eq!(green(&app), ["[2]"]);
         app.panel = Panel::Info;
         assert_eq!(green(&app), ["[4]"]);
-        // The window with the keys is green instead, and the bar shows its
-        // keys; its height is what the main loop gives it each frame.
+        // The window with the keys is green instead, and the bar names its
+        // mode; its height is what the main loop gives it each frame.
         app.window_rows = 40;
         app.is_window_focused = true;
         assert_eq!(green(&app), ["[1]"]);
         let bar = screen(&app, 160, 46).pop().unwrap();
-        assert!(
-            bar.starts_with(" NORMAL ") && bar.contains("i insert"),
-            "{bar}"
-        );
+        assert!(bar.starts_with(" NORMAL "), "{bar}");
     }
 
     /// A source listing END-1 and END-2, each read with a line of text.
@@ -10383,15 +10359,34 @@ mod panels_tests {
     }
 
     #[test]
-    fn with_trees_marked_the_bar_says_how_many_and_what_they_can_be_given() {
+    fn with_trees_marked_the_bar_says_how_many_and_the_menu_what_they_can_be_given() {
         let mut app = panels();
         app.marked
             .extend(app.trees[..2].iter().map(|t| t.path.clone()));
         let bar = screen(&app, 160, 46).pop().unwrap();
         assert!(bar.starts_with(" 2 MARKED "), "{bar}");
-        for keys in ["r return them", "m message them", "z park", "x backburner"] {
-            assert!(bar.contains(keys), "{keys}: {bar}");
-        }
+        app.open_palette();
+        let shown = screen(&app, 160, 46);
+        let heading = shown
+            .iter()
+            .position(|l| l.contains("│ 2 marked trees "))
+            .unwrap_or_else(|| panic!("{}", shown.join("\n")));
+        // Under it the marked trees' commands, each with its key at the
+        // right, in place of the tree under the cursor's.
+        let row = &shown[heading + 1];
+        assert!(row.contains("   Return them to the pool "), "{row}");
+        let menu = row.split('│').nth(2).unwrap().trim_end();
+        assert!(menu.ends_with(" r"), "{row}");
+        assert!(
+            !shown.iter().any(|l| l.contains("│ Tree ")),
+            "{}",
+            shown.join("\n")
+        );
+        assert!(
+            shown[heading..].iter().any(|l| l.contains("│ Everywhere ")),
+            "{}",
+            shown.join("\n")
+        );
     }
 
     #[test]
@@ -10867,7 +10862,10 @@ mod panels_tests {
         for panel in Panel::ALL {
             app.panel = panel;
             let bar = screen(&app, 250, 45).pop().unwrap();
-            assert!(bar.contains("? help"), "{bar}");
+            assert!(bar.contains("  ^P menu  ? keys "), "{bar}");
+            // Those two alone, between the panel and the workspace.
+            let words: Vec<&str> = bar.split_whitespace().skip(2).collect();
+            assert_eq!(words, ["^P", "menu", "?", "keys", "treetop"], "{bar}");
         }
     }
 
@@ -10941,16 +10939,15 @@ mod panels_tests {
     }
 
     #[test]
-    fn the_bar_lists_the_keys_of_the_diff_and_the_pr_while_they_have_them() {
+    fn the_bar_offers_no_help_key_where_the_diff_and_the_pr_read_their_own() {
         let mut app = panels();
         app.select_tree("7");
         app.is_window_focused = true;
-        app.tab = WindowTab::Pr;
-        let bar = screen(&app, 200, 46).pop().unwrap();
-        assert!(bar.contains("h/l sections"), "{bar}");
-        app.tab = WindowTab::Diff;
-        let bar = screen(&app, 200, 46).pop().unwrap();
-        assert!(bar.contains("n/p files"), "{bar}");
+        for tab in [WindowTab::Pr, WindowTab::Diff] {
+            app.tab = tab;
+            let bar = screen(&app, 200, 46).pop().unwrap();
+            assert!(bar.contains("^P menu") && !bar.contains("? keys"), "{bar}");
+        }
     }
 
     #[test]
@@ -10973,8 +10970,14 @@ mod panels_tests {
         let mut app = panels();
         app.keymap = crate::keys::tests::keymap_ok("park = \"Y\"");
         app.marked.insert(app.trees[0].path.clone());
-        let bar = screen(&app, 220, 60).join("\n");
-        assert!(bar.contains("Y park"), "{bar}");
+        app.open_palette();
+        let shown = screen(&app, 220, 60);
+        let row = shown.iter().find(|l| l.contains("   Park them ")).unwrap();
+        assert!(
+            row.split('│').nth(2).unwrap().trim_end().ends_with(" Y"),
+            "{row}"
+        );
+        app.palette = None;
         app.is_help = true;
         let shown = screen(&app, 220, 60).join("\n");
         assert!(shown.contains(" Y Z     park, fold Parked"), "{shown}");
@@ -10992,14 +10995,14 @@ mod panels_tests {
     }
 
     #[test]
-    fn the_windows_bar_shows_a_rebound_tab_key() {
+    fn the_bar_shows_a_rebound_menu_key() {
         let mut app = panels();
-        app.keymap = crate::keys::tests::keymap_ok("next_tab = \"L\"");
+        app.keymap = crate::keys::tests::keymap_ok("palette = \"ctrl+o\"");
         app.selected = 1;
         app.window_rows = 40;
         app.is_window_focused = true;
         let bar = screen(&app, 160, 46).pop().unwrap();
-        assert!(bar.contains("[ L tabs"), "{bar}");
+        assert!(bar.contains("^O menu"), "{bar}");
     }
 
     #[test]
@@ -11068,7 +11071,7 @@ mod panels_tests {
     }
 
     #[test]
-    fn a_tree_says_where_its_pr_stands_and_the_bar_the_key_that_moves_it_on() {
+    fn a_tree_says_where_its_pr_stands_and_the_menu_what_moves_it_on() {
         // Tree 2's agent is done, tree 4's asks, tree 7's works, tree 10's
         // is idle.
         let mut app = panels();
@@ -11081,16 +11084,34 @@ mod panels_tests {
             let row = rows.iter().find(|l| l.contains(branch));
             row.unwrap_or_else(|| panic!("{branch}: {rows:?}")).clone()
         };
-        for (stage, done, quiet, key) in [
-            (Stage::Merged, "✓ merged", "✓ merged", ""),
-            (Stage::Closed, "- closed", "- closed", ""),
-            (Stage::Approved, "✓ approved", "✓ approved", "M merge"),
-            (Stage::Changes, "● changes", "● changes", "F send failure"),
-            (Stage::Gate, "● gate", "● gate", "S see the run"),
+        // What the menu offers on it, of the PR's commands and what moves
+        // it on; a pipeline's stage is no PR, so it offers no PR's.
+        const PR: [&str; 2] = [
+            "Show the PR, its checks and reviews",
+            "Open the PR on GitHub",
+        ];
+        const MERGE: &str = "Merge the approved PR";
+        const SEND: &str = "Send a failed check to the agent";
+        for (stage, done, quiet, offered) in [
+            (Stage::Merged, "✓ merged", "✓ merged", &PR[..]),
+            (Stage::Closed, "- closed", "- closed", &PR),
+            (
+                Stage::Approved,
+                "✓ approved",
+                "✓ approved",
+                &[PR[0], PR[1], MERGE],
+            ),
+            (
+                Stage::Changes,
+                "● changes",
+                "● changes",
+                &[PR[0], PR[1], SEND],
+            ),
+            (Stage::Gate, "● gate", "● gate", &[]),
             // Nothing to do about it but wait, so a done agent says more.
-            (Stage::Review, "✓ done", "○ in review", ""),
-            (Stage::Checks, "✓ done", "◌ checks", ""),
-            (Stage::Idle, "✓ done", "no agent", ""),
+            (Stage::Review, "✓ done", "○ in review", &PR),
+            (Stage::Checks, "✓ done", "◌ checks", &PR),
+            (Stage::Idle, "✓ done", "no agent", &[]),
         ] {
             for tree in &mut app.trees {
                 tree.ship = Some(Box::new(crate::ship::Ship {
@@ -11104,32 +11125,21 @@ mod panels_tests {
             }
             assert!(row(&app, "me/anb-41").contains("● asks you"), "{stage:?}");
             app.select_tree("2");
-            let bar = screen(&app, 200, 46).pop().unwrap();
-            for hint in ["M merge", "F send failure", "S see the run"] {
-                assert_eq!(bar.contains(hint), hint == key, "{stage:?}: {bar}");
+            let labels: Vec<String> = app.commands().into_iter().map(|c| c.label).collect();
+            for does in [PR[0], PR[1], MERGE, SEND] {
+                let is_offered = labels.iter().any(|l| l == does);
+                assert_eq!(is_offered, offered.contains(&does), "{stage:?}: {does}");
             }
         }
         // An agent at work is what its tree says, but for a merge.
         app.trees[2].ship.as_mut().unwrap().stage = Stage::Approved;
         assert!(row(&app, "me/fix-login").contains("● working"));
-        // Marked, the bar is of the marked trees.
+        // Marked, the menu is of the marked trees, which merge one at a
+        // time.
         app.trees[1].ship.as_mut().unwrap().stage = Stage::Approved;
         app.marked.insert(app.trees[1].path.clone());
-        let bar = screen(&app, 200, 46).pop().unwrap();
-        assert!(!bar.contains("M merge"), "{bar}");
-        // Another panel's bar has its own keys alone, and the window's.
-        app.is_window_focused = true;
-        let bar = screen(&app, 200, 46).pop().unwrap();
-        assert!(!bar.contains("M merge"), "{bar}");
-        app.is_window_focused = false;
-        app.marked.clear();
-        app.panel = Panel::Info;
-        let bar = screen(&app, 200, 46).pop().unwrap();
-        assert!(bar.starts_with(" PANEL 4 "), "{bar}");
-        assert!(
-            !bar.contains("M merge") && !bar.contains("n new agent"),
-            "{bar}"
-        );
+        let labels: Vec<String> = app.commands().into_iter().map(|c| c.label).collect();
+        assert!(!labels.iter().any(|l| l.contains("Merge")), "{labels:?}");
     }
 
     #[test]
