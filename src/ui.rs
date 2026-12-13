@@ -1025,7 +1025,7 @@ fn info_run(run: &crate::keel::Run, room: usize) -> Vec<Span<'static>> {
     }
     if run.attention > 0 {
         let flagged = usize::try_from(run.attention).unwrap_or(usize::MAX);
-        state.push(format!("{} flagged", plural(flagged, "decision")));
+        state.push(format!("{flagged} flagged"));
     }
     if run.stale {
         state.push("stale".into());
@@ -10050,7 +10050,7 @@ mod panels_tests {
         let t = theme();
         let mut app = with_run();
         app.runs.values_mut().next().unwrap().attention = 2;
-        assert_eq!(color_of(&app, " · 2 decisions flagged"), t.warning);
+        assert_eq!(color_of(&app, " · 2 flagged"), t.warning);
         assert_eq!(color_of(&app, "issue playbook"), t.text);
         assert_eq!(color_of(&app, "run      "), t.muted);
     }
@@ -10064,10 +10064,11 @@ mod panels_tests {
         run.playbook = "a-playbook-named-at-great-length".into();
         run.state = "paused".into();
         run.attention = 2;
+        run.stale = true;
         let info = panel_rows(&screen(&app, 120, 31), "[4] Info");
         let row = info.iter().find(|l| l.contains("│ run ")).unwrap();
         assert!(
-            row.contains("run      a-p… · paused · 2 decisions flagged │"),
+            row.contains("run      a-pla… · paused · 2 flagged · stale │"),
             "{info:?}"
         );
     }

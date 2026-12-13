@@ -551,7 +551,7 @@ fn the_info_panel_follows_the_cursor_from_tree_to_tree() {
         let rows = info(text);
         text.contains("[1] Tree 1 · here-work")
             && rows.contains("tree     1 · ")
-            && rows.contains("run      issue playbook · 1 decision flagged")
+            && rows.contains("run      issue playbook · 1 flagged")
     });
     screen.press("j");
     screen.wait_for("tree 2, with none", |text| {
