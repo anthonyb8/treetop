@@ -471,12 +471,16 @@ mod tests {
             let four = app.trees.iter().find(|t| t.name == "4").unwrap();
             assert!(!app.needs_you(four), "{status:?}");
             app.tab = crate::app::WindowTab::Info;
+            let row = crate::marks::row(&app, four);
+            assert!(
+                row.mark != crate::marks::Mark::Asks && row.line.is_none(),
+                "{status:?}: {row:?}"
+            );
             let lines = crate::ui::tests::screen_lines(&app, 200, 40);
-            let row = lines
-                .iter()
-                .find(|l| l.starts_with('│') && l.contains("me/anb-41-inbox-rail"))
-                .unwrap();
-            assert!(!row.contains("asks you"), "{status:?}: {row}");
+            assert!(
+                !lines.iter().any(|l| l.contains("asks:")),
+                "{status:?}: {lines:#?}"
+            );
             assert!(
                 lines.iter().any(|l| l.contains("Reading the layout.")),
                 "{status:?} says its own last message: {lines:#?}"

@@ -1422,12 +1422,12 @@ impl Drop for Job {
     }
 }
 
-/// ANB-161: a tree reads "asks you" only while its agent waits on you, and
-/// says what it asked in its own words. A job Claude Code marks blocked as
-/// your message arrives, with no question, is at work and never echoes your
-/// words back; a job that asked reads "asks you" with its question, and stops
-/// once a tool call of its own shows it was answered, reading done when its
-/// session ends the turn at Claude Code's `shell`.
+/// ANB-161: a tree asks you only while its agent waits on you, and says
+/// what it asked in its own words. A job Claude Code marks blocked as your
+/// message arrives, with no question, is at work and never echoes your words
+/// back; a job that asked reads `asks:` with its question under its row
+/// (ANB-170), and stops once a tool call of its own shows it was answered,
+/// reading idle when its session ends the turn at Claude Code's `shell`.
 #[test]
 fn a_tree_asks_you_only_while_its_agent_waits_on_your_answer() {
     let mut jobs = Vec::new();
@@ -1503,16 +1503,40 @@ fn a_tree_asks_you_only_while_its_agent_waits_on_your_answer() {
             .filter(|l| l.chars().any(|c| c.is_alphanumeric()))
             .collect()
     };
-    let row = |text: &str, branch: &str| -> String {
-        trees(text)
-            .into_iter()
-            .find(|r| r.contains(branch))
-            .unwrap_or_default()
+    // Tree `number`'s row and its second line, where it has one: the line
+    // under it, indented past the number and mark.
+    let lines = |text: &str, number: &str| -> (String, Option<String>) {
+        let rows = trees(text);
+        let is_its = |r: &String| {
+            r.chars()
+                .skip(1)
+                .collect::<String>()
+                .trim_start_matches(['@', ' '])
+                .starts_with(&format!("{number} "))
+        };
+        let Some(at) = rows.iter().position(is_its) else {
+            return (String::new(), None);
+        };
+        let second = rows
+            .get(at + 1)
+            .filter(|r| r.starts_with("│         "))
+            .map(|r| r.trim_matches(['│', ' ']).to_string());
+        (rows[at].clone(), second)
+    };
+    let row = |text: &str, number: &str| -> String {
+        let (row, second) = lines(text, number);
+        format!("{row}{}", second.unwrap_or_default())
     };
     let yours = "Put the inbox beside the list";
+    // ANB-170: the asking tree is two lines, its mark and task, here its
+    // session's name, then its question; the working one is a single line.
     screen.wait_for("tree 2 asking and tree 1 at work", |text| {
-        row(text, "here-asks").contains("● asks you")
-            && row(text, "here-work").contains("● working")
+        let (asking, question) = lines(text, "2");
+        let (working, under) = lines(text, "1");
+        asking.contains("● e5f6a7b8")
+            && question.as_deref() == Some("asks: Clerk or Supabase?")
+            && working.contains("◐ a1b2c3d4")
+            && under.is_none()
     });
     // Its ask opens its chat, which the stand-in `claude` leaves at once.
     screen.wait_for("back from its chat", |text| {
@@ -1529,7 +1553,7 @@ fn a_tree_asks_you_only_while_its_agent_waits_on_your_answer() {
     });
     let shown = screen.text();
     assert!(!shown.contains(yours), "your words said back:\n{shown}");
-    assert!(!row(&shown, "here-work").contains("asks you"), "{shown}");
+    assert!(!row(&shown, "1").contains("asks:"), "{shown}");
     screen.press("\x1b");
     screen.press("2");
     screen.press("k");
@@ -1551,16 +1575,16 @@ fn a_tree_asks_you_only_while_its_agent_waits_on_your_answer() {
     );
     asks.set_status("busy");
     screen.wait_for("tree 2 back at work", |text| {
-        row(text, "here-asks").contains("● working") && text.contains("says      · working login")
+        row(text, "2").contains("◐ ")
+            && !row(text, "2").contains("asks:")
+            && text.contains("says      · working login")
     });
     // Its turn ends at Claude Code's `shell`, waiting on nobody.
     asks.set_status("shell");
-    screen.wait_for("tree 2 done", |text| {
-        row(text, "here-asks").contains("✓ done")
-    });
+    screen.wait_for("tree 2 idle", |text| row(text, "2").contains("○ "));
     let shown = screen.text();
     assert!(
-        trees(&shown).iter().all(|r| !r.contains("asks you")),
+        trees(&shown).iter().all(|r| !r.contains("asks:")),
         "{shown}"
     );
     drop(screen);

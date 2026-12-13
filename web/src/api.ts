@@ -40,14 +40,25 @@ export interface Pr {
   url: string | null;
 }
 
+/** A tree's mark on its row in the list, as `src/marks.rs` gives it. */
+export type RowMark = "asks" | "failed" | "ready" | "working" | "planning" | "idle";
+
+/** A tree's row in the list: its mark, its task in words, and a second line
+ *  only while it needs you. */
+export interface Row {
+  mark: RowMark;
+  task: string;
+  /** "asks: …", "failed: …" or "ready to merge · …"; null when nothing waits on you. */
+  line: string | null;
+}
+
 export interface Card {
   tree: string;
   title: string | null;
   branch: string | null;
   ticket: string | null;
   mark: Mark;
-  agent: string | null;
-  more: number;
+  row: Row;
   says: string | null;
   needs_you: boolean;
   /** Set aside under Parked. */

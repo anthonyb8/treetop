@@ -1645,6 +1645,7 @@ pub fn op(op: &str, args: &Value) -> Result<Value, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::marks::Mark;
 
     #[test]
     fn a_reply_behind_a_large_snapshot_still_counts_as_the_last_turn() {
@@ -1953,7 +1954,7 @@ mod tests {
     /// treetop reads it: its running session under a config dir of its own,
     /// at `status`, whose transcript is `transcript`. What its row's mark
     /// says, and whether the tree needs you.
-    fn tree_four_with_session(status: &str, wrote: &str, transcript: &str) -> (&'static str, bool) {
+    fn tree_four_with_session(status: &str, wrote: &str, transcript: &str) -> (Mark, bool) {
         let home = std::env::temp_dir().join(format!(
             "treetop-claude-asks-{status}-{wrote}-{}",
             std::process::id()
@@ -1983,16 +1984,8 @@ mod tests {
             .collect();
         agents.insert(dir, vec![agent]);
         app.apply_agents(&agents);
-        let row = crate::ui::tests::screen_lines(&app, 200, 40)
-            .into_iter()
-            .find(|l| l.starts_with('│') && l.contains("me/anb-41-inbox-rail"))
-            .unwrap();
         let four = app.trees.iter().find(|t| t.name == "4").unwrap();
-        let mark = ["asks you", "working", "done", "agent"]
-            .into_iter()
-            .find(|mark| row.contains(mark))
-            .unwrap_or_else(|| panic!("no mark in {row}"));
-        (mark, app.needs_you(four))
+        (crate::marks::row(&app, four).mark, app.needs_you(four))
     }
 
     #[test]
@@ -2029,14 +2022,14 @@ mod tests {
         let answered = r#"{"type":"user","origin":{"kind":"human"},"cwd":"/pool/4/app","timestamp":"2026-11-06T16:58:00.000Z","message":{"content":"Beside the list"}}
 {"type":"assistant","cwd":"/pool/4/app","timestamp":"2026-11-06T16:58:05.000Z","message":{"model":"claude-opus-5-5","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"cargo test"}}]}}
 "#;
-        // Claude Code's `shell`, set as a background turn ends, is idle: its
-        // tree reads done. A status it has yet to invent is no status, so it
-        // reads as an agent at work, never as asking.
+        // Claude Code's `shell`, set as a background turn ends, is idle. A
+        // status it has yet to invent is no status, so its tree reads idle,
+        // never as asking.
         for (status, mark) in [
-            ("shell", "done"),
-            ("idle", "done"),
-            ("compacting", "agent"),
-            ("busy", "working"),
+            ("shell", Mark::Idle),
+            ("idle", Mark::Idle),
+            ("compacting", Mark::Idle),
+            ("busy", Mark::Working),
         ] {
             assert_eq!(
                 tree_four_with_session(status, "2026-11-06T16:57:15.000Z", answered),
@@ -2054,7 +2047,7 @@ mod tests {
         // Waiting is Claude Code's own word that it asks.
         assert_eq!(
             tree_four_with_session("waiting", "2026-11-06T16:57:15.000Z", answered),
-            ("asks you", true)
+            (Mark::Asks, true)
         );
     }
 

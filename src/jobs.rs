@@ -78,40 +78,6 @@ pub enum Kind {
 }
 
 impl Kind {
-    /// The row's STATUS while the job runs.
-    pub fn running(self) -> &'static str {
-        match self {
-            Kind::Start => "starting",
-            Kind::Return => "returning",
-            Kind::Preview => "previewing",
-            Kind::Destroy => "destroying",
-            Kind::Rename => "renaming",
-            Kind::Send => "sending",
-            Kind::Fix => "reading",
-            Kind::Land => "following up",
-            Kind::Ship => "shipping",
-            Kind::Resume => "resuming",
-            Kind::Handoff => "starting",
-        }
-    }
-
-    /// The row's STATUS once the job has succeeded.
-    pub fn done(self) -> &'static str {
-        match self {
-            Kind::Start => "started",
-            Kind::Return => "returned",
-            Kind::Preview => "previewed",
-            Kind::Destroy => "destroyed",
-            Kind::Rename => "renamed",
-            Kind::Send => "sent",
-            Kind::Fix => "read",
-            Kind::Land => "followed up",
-            Kind::Ship => "run started",
-            Kind::Resume => "resumed",
-            Kind::Handoff => "handed off",
-        }
-    }
-
     pub fn noun(self) -> &'static str {
         match self {
             Kind::Start => "agent start",
@@ -1663,6 +1629,7 @@ pub(crate) mod tests {
             url: Some("https://github.com/o/r/pull/12".into()),
             head: Some(head.into()),
             detail: Vec::new(),
+            failing: Vec::new(),
             plugin: "github".into(),
         }
     }

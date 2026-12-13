@@ -55,14 +55,16 @@ Each base branch the trees were cut from is a board of its own, and `b` (`base`)
 Trees waiting on you on another board are counted after the base, `[2] Trees · app · development ▲2`, and so are planning chats asking you while the pool's base board is not shown.
 A board's trees come first, then on the pool's base board the workspace's planning chats under Planning, then its parked trees under Parked; the free trees are not listed, and `N` leases one.
 Its table keeps only the `#` and AGENT columns, [4] Info and the window showing the rest.
-AGENT says why each held tree waits, `asks you`, `ci failed` or `agent died`, that it is `done`, or what its agent is doing, then its branch; the Parked and Planning headings' names are in it too.
-In a repository with ship plugins it says `merged` in place of anything but what waits on you, `closed`, `approved`, `changes` or `gate` in place of `done` or of an agent that is not at work, and `in review` or `checks` in place of one that is not at work.
+Each row is the tree's number, a mark and its task in words: its first issue's title once Linear is read, else the task its keel run or its agent was started with, else its lead agent's name where it was given one, else its branch; the Parked and Planning headings' names are in AGENT too.
+The marks are `●` asks you, `✗` failed, `✓` ready to merge or merged, `◐` working, `◌` planning, while its keel run is still understanding the task, and `○` idle, whether its agent finished its turn, stopped or there is none.
+A tree that needs you gets a second line saying exactly what for: `asks:` and its question in its own words, `asks: changes requested`, or `asks: gate` and the gate; `failed:` and the checks that failed, or `agent died`; or `ready to merge · approved, checks green`.
+`/` finds trees by the task their rows show, and still by number, branch, holder, ticket, PR or agent.
 Ctrl+P on a tree offers what moves its PR on where it applies: `F` sends failed checks, a failed run or changes asked for to its agent, `M` asks an approved PR's agent to `/merge squash` it, and `S` ships the branch, or shows a ship run waiting on you.
 With trees marked, `x` parks them together, or brings them all back when all are parked already, and Ctrl+P offers what the marked trees can be given.
 The PR tab's sections step with `h` and `l`, since `1` to `4` give the panels the keys.
 A planning chat is a Claude session in no tree that can read the repository, for planning a project before any tree is leased.
 "New planning chat" on Ctrl+P starts one and opens it, ready to type to; type `/keel-spec` into it to turn what was planned into Linear issues.
-Each shows as a row under Planning, its name and whether it `asks you`, is `working` or is `idle`, and Enter or `i` (`insert`) opens it in a popup, as a scratch chat opens.
+Each shows as a row under Planning, its name marked `◌` while it works, `○` idle, or `●` with what it asks on a second line, and Enter or `i` (`insert`) opens it in a popup, as a scratch chat opens.
 A folded Planning heading says how many of its chats ask you.
 A chat started before planning chats existed shows on every workspace's board; the scratch chats `C` starts never do.
 On a screen under 120 columns the panels stack the whole width instead: [2] Trees on top, then [3] Linear, [4] Info and the window, [1], at the bottom.
@@ -90,7 +92,7 @@ Under 80 columns or 20 rows there is no window: Enter on a tree opens its chat i
 | `r` | `return` | return the marked trees, or the one under the cursor, to the pool; its dialog names each tree's branch, its uncommitted and unpushed counts, the pid of every live process a return would stop and any [keel run](#keel-runs) that holds it, and `D` in it destroys them from disk instead, after reviewing treehouse's preview of each |
 | Space | `mark` | mark or unmark the tree under the cursor |
 | `x` | `park` | park the tree under the cursor, setting it aside under Parked, or bring it back |
-| `/` | `filter` | filter by number, branch, holder or agent; Enter keeps it, Esc clears it |
+| `/` | `filter` | filter by number, task, branch, holder or agent; Enter keeps it, Esc clears it |
 | `o` | `open_port` | open the port the tree serves, `http://localhost:<port>`, in the browser, or the `browser` the config names (see [Config](#config)), or copy it to the clipboard where there is no desktop; a tree serving several, such as a frontend and a backend, offers a menu of them |
 | `p` | `share_port` | share the port the tree serves with your phone and show its address as a QR code to scan with the phone's camera; it runs `tether share <port>`, or the `share` the config names (see [Config](#config)); pressed again on a port already shared, it takes the share down; a tree serving several offers the same menu as `o` |
 | `P` | `publish_port` | put the port the tree serves on the internet, for anyone with the link, and copy that link to the clipboard; it runs `tether share --public <port>`, or the `publish` the config names; pressed again on a port already public, it takes it off the internet, as `x` in its popup does, with `tether unshare <port>`, or the `unpublish` the config names; a tree serving several offers the same menu as `o` |
@@ -122,11 +124,11 @@ PORTS lists every TCP port the tree's processes listen on, lowest first, so a fr
 A port shared with your phone carries a `p` after it, and one on the internet a `P`: the key that put it there, so what anyone with the link can open is on the row rather than only in the popup that shared it.
 treetop reads which ports are shared back from `tether shares`, or the `shares` the config names, every 10 seconds and at once after `p`, `P` or `x`, so a share made outside treetop, or before it started, is marked too.
 `o` opens the port in the browser on a desktop, and where the tree serves several it opens a menu of them, each with the process listening on it, picked with its number or `j`/`k` and Enter or `l`, while Esc or `h` closes it; on a server reached over SSH it copies the URL to the clipboard of the computer you are typing at, through the terminal (OSC 52; inside tmux, `set-clipboard on`).
-AGENT names the coding agent working in the tree, from the sources under [Agents](#agents); `no agent` on a held tree marks one nobody is working in.
-Where a tree has several, it names the most pressing live one, waiting on you, then busy, then idle, the most recently active first, and counts the other live ones as `+N`; a stopped agent shows only where nothing is live, and Enter opens the same agent the row names.
+A row's agents come from the sources under [Agents](#agents).
+Where a tree has several, the most pressing live one leads, waiting on you, then busy, then idle, the most recently active first; a stopped agent leads only where nothing is live, and Enter opens the agent that leads.
 The assistant is never a tree's agent.
 A Claude Code session under a config dir other than the default one is labelled with it, `● fix-login [keel]` for one under `~/.keel/claude` (see [Config](#config)).
-Its mark is `●` in bold when the tree's agent needs you, `✓` when it is done and `✗` when its process died, as on a restart (see [What agents say](#what-agents-say)), else the agent's own status: `●` busy, `○` idle, `◌` cold.
+Its mark is the tree's, not its agent's own status: `✗` with `failed: agent died` when its process died, as on a restart (see [What agents say](#what-agents-say)), and `○` for an agent idle or cold.
 The list is one board per base the held trees were cut from (see [New agents](#new-agents)), a tree whose base is unknown on the pool's: the board's trees, then Parked under a heading with a blank line above it.
 `b` steps through the boards, the pool's base first and the rest by name, and `/` filters the board on show.
 The repository's main checkout is a row on its branch's board only while an agent works in it.
@@ -469,7 +471,7 @@ A ship plugin says where each tree's branch stands after its agent:
 
 | Op | Args | Result |
 |---|---|---|
-| `status` | `dir`, the main checkout, and `trees`: each `{ "dir", "branch" }` | `branches`: one per branch it has something to say about, each with `branch`, `stage`, and optionally `label`, `url`, `head` and `detail` |
+| `status` | `dir`, the main checkout, and `trees`: each `{ "dir", "branch" }` | `branches`: one per branch it has something to say about, each with `branch`, `stage`, and optionally `label`, `url`, `head`, `detail` and `failing` |
 | `logs` | `dir`, the tree, and `branch` | `text`: what failed and the end of its output, for the tree's agent |
 | `view` | `dir`, the tree, and `branch` | `pr`: the branch's PR read whole for the PR view, or null for none: `number`, `title`, `url`, `state`, `draft`, `author`, `base`, `branch`, `head`, `body`, `additions`, `deletions`, `files`, `commits`, `review`, `merge`, `checks` (each `name`, `outcome`, `workflow`, `seconds`, `url`, `log`), `threads` (each `author`, `path`, `line`, `resolved`, `code`, `code_line`, `body`, `replies`) and `bot`, CodeRabbit's review (`reviewed`, `reviewing`, `findings`: each `kind`, `severity`, `path`, `lines`, `title`, `body`, `fix`, `prompt`, `resolved`) |
 | `run` | `dir`, `branch` and `intent` | once the run is under way, which goes on after the call returns |
@@ -478,6 +480,7 @@ A ship plugin says where each tree's branch stands after its agent:
 `stage` is one of `running`, `gate`, `failed`, `draft`, `checks`, `ci_failed`, `changes`, `review`, `approved`, `merged`, `closed` or `idle`; any other reads as `running`.
 `gate`, `failed`, `ci_failed` and `changes` need you.
 `label` is the few characters [4] Info's PR row shows, such as `#12 ✗ ci`, `detail` the lines the info tab adds, and `head` the commit the PR or run is on.
+`failing` names the checks that failed, which a failed tree's row says as `failed: test (ubuntu)`; without it the row says the label.
 `idle` means it has nothing current to say, such as a pipeline whose run ended, so the next plugin's answer shows.
 
 Claude Code's plugin is built in, and `treetop plugin claude` serves it on stdin and stdout like any other; a plugin of your own named `claude` replaces it.
@@ -486,7 +489,7 @@ treetop starts new agents with it unless `TREETOP_NEW_AGENT` names a command.
 
 ## What the actions run
 
-Both run in the background, up to four trees at once, while treetop stays on screen; each row's STATUS shows queued, returning, destroying, returned, destroyed or failed.
+Both run in the background, up to four trees at once, while treetop stays on screen; each row is marked `◐` while its action is queued or runs, and `✗` with `failed:` and the action when it fails.
 The info tab shows the end of each tree's last action's output, and a failure also shows its last line in the status line.
 
 - **Return** first shows a dialog listing each tree's uncommitted files, unpushed commits and running processes, or "unknown changes" where git cannot read it. On `y`, for each tree at once:
@@ -697,10 +700,11 @@ The agent is `claude --bg --name <the task's first words> -- <task>`, which Clau
 An empty task starts the agent idle and opens its chat as soon as it shows up, so its first message is typed there.
 
 A start runs as steps, each with its own timeout: lease the tree (`treehouse get --lease --branch`), check it is a clean worktree, name the branch, write `treetop.json`, start the agent, and wait for `claude agents` to list it, since `claude --bg` exits as soon as the session is queued.
-The window the box was written in follows the start as it runs: each step ticked as it ends, one it did not need marked as such, and the one under way, then its chat, once the agent runs and its tree is listed, with the keys; the row of a fresh tree reads `starting...` in [2] Trees meanwhile.
+The window the box was written in follows the start as it runs: each step ticked as it ends, one it did not need marked as such, and the one under way, then its chat, once the agent runs and its tree is listed, with the keys; the row of a fresh tree is marked `◐` in [2] Trees meanwhile.
 A step that fails is marked in the window with why, until Esc; Esc while it runs hides it, and the start carries on, its chat left for Enter.
 The window holds no keys while a start runs, so a second start can follow the first at once.
-When a step fails, the ones before it are undone in reverse: the agent stopped, the record removed, the branch deleted and the tree returned. The row shows "failed" and the status line which step failed and why.
+When a step fails, the ones before it are undone in reverse: the agent stopped, the record removed, the branch deleted and the tree returned.
+The row reads `failed: agent start` and the status line which step failed and why.
 The start's log ends with how long each step took, such as `took 1.4s: lease 0.0s branch 0.0s record 0.0s agent 1.4s attach 0.0s`, so a slow start says which step was slow.
 Up to four actions run at once, each on its own tree, so a slow one never holds up the rest.
 
@@ -718,7 +722,7 @@ Agents with no chat to type into, such as an interactive session or a bare proce
 
 An agent whose context has filled with more than its work needs can hand that work to a fresh one, in the same tree and on the same branch, rather than compacting.
 `H` on its tree types a request into its chat, as `m` would, asking it to write the prompt it would want to be handed to `.treetop-handoff-<time>.md` in the tree, and to stop there.
-The row's STATUS says `handoff...` meanwhile, and `H` again stops waiting.
+The row is marked `◐` meanwhile, and `H` again stops waiting.
 Once the agent has stopped working and you are free on the list, treetop reads the file, takes it out of the tree, and opens it in the compose box, which grows to the screen for it and shows it from the top until you type, which brings its end into view.
 Read it over there, add to it, or press Ctrl+E to edit it in `$VISUAL`, else `$EDITOR`; Enter starts the new agent on it, and Esc drops it.
 The new agent runs under the old one's name, and once it runs, the tree's `treetop.json` names it and the old one is stopped, so `R`, the reports and keeping the tree awake follow the new one.
@@ -730,7 +734,7 @@ In an agent's chat, from 75% of its context the sidebar says so: `H` on [2] Tree
 
 ### What agents say
 
-Every background agent's latest report is read from Claude Code's job files under `~/.claude/jobs` and marks its tree's row in AGENT: `●` while it needs you, `✓` once it is done.
+Every background agent's latest report is read from Claude Code's job files under `~/.claude/jobs` and marks its tree's row: `●` with its question under it while it needs you, `○` once it is done.
 What it said, the question it waits on, else its last message in its own words, is in the info tab, and a question opens its chat (see [Asks open their chat](#asks-open-their-chat)).
 Only Claude Code's own word makes an agent ask: its session `waiting`, or its job `blocked` with a question in `needs` or `needsAsk`.
 A job blocked with neither is your message arriving before the agent has asked anything, and reads as working.
@@ -765,7 +769,7 @@ These job files are internal to Claude Code, like its session files, so a releas
 
 [keel](https://github.com/anthonyb8/keel) records each routed task as a run: the playbook it follows, the step it is on and its stage, its goal, the issues it works on, and the decisions flagged for attention.
 treetop reads them with `keel status --json` every 5 seconds, which only reads keel's files, and joins each run to the tree whose path it names.
-The RUN column, the info tab's `run` line and the phone's tree card and screen show it; with no `keel` on PATH there is no column and nothing is asked again.
+The RUN column, the info tab's `run` line and the phone's tree screen show it; with no `keel` on PATH there is no column and nothing is asked again.
 keel keeps a tree whose run is active or paused out of its own sweeps and hooks, since its steps are not done even with every change pushed.
 treetop's return dialog and the phone's sheet warn of such a run, and `treetop return` and the guard hook refuse the tree to agents until `keel run stop` ends the run.
 
@@ -909,8 +913,8 @@ Each workspace has its own assistant; a stopped one is only ever taken up again 
 
 ## On your phone
 
-`treetop serve` puts treetop on your phone as an app on its home screen: every tree in the list's groups and order, with its agent's mark, what the agent last said, its git state, ports and PR, the trees waiting on you first.
-A tree's card is headed with the issue it works on, as [3] Linear has it, and its branch's last segment, such as `END-123 fix-login`; a tree on no issue shows the segment alone.
+`treetop serve` puts treetop on your phone as an app on its home screen: every tree in the list's groups and order, each card its row in [2] Trees, the mark, the task and the second line while it needs you, with its git state, ports and PR, the trees waiting on you first.
+A tree's screen and chat are headed with the issue it works on, as [3] Linear has it, and its branch's last segment, such as `END-123 fix-login`; a tree on no issue shows the segment alone.
 It is a web app served by treetop itself, with nothing to install on the phone but Tailscale.
 The Issues tab beside the trees is the Issues screen for your thumb: the same views and sources, who is working on each issue, status, assignee, labels, comments and new issues, and Pick up to put an agent on one.
 

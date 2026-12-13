@@ -25,7 +25,7 @@ use crate::ship::{self, Answer, PrView, Stage};
 use crate::sidecar::Sidecar;
 use crate::tree_issues::{Asked, Key, Said, TreeIssues};
 
-/// Where a tree's latest job stands, shown in its STATUS cell.
+/// Where a tree's latest job stands, which marks its row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JobState {
     Queued(Kind),
@@ -1199,10 +1199,13 @@ impl App {
         }
     }
 
-    /// `tree` is one the filter looks for, by number, branch, holder,
-    /// ticket, PR or agent.
-    fn is_found(tree: &Tree, needle: &str) -> bool {
+    /// `tree` is one the filter looks for, by number, the task its row
+    /// shows, branch, holder, ticket, PR or agent.
+    fn is_found(&self, tree: &Tree, needle: &str) -> bool {
         needle.is_empty()
+            || crate::marks::task(self, tree)
+                .to_lowercase()
+                .contains(needle)
             || [
                 Some(&tree.name),
                 tree.branch.as_ref(),
@@ -1230,7 +1233,7 @@ impl App {
             .trees
             .iter()
             .filter(|t| board.is_some() && self.board_of(t) == board)
-            .filter(|t| Self::is_found(t, &needle))
+            .filter(|t| self.is_found(t, &needle))
             .map(|t| {
                 let base = Group::Base(board.clone().unwrap_or_default());
                 (self.group_of(t).unwrap_or(base), t)
@@ -1632,15 +1635,10 @@ impl App {
         all
     }
 
-    /// The heading of the commands on `tree`: its number and what its row
-    /// says it works on, its leading agent, else its branch.
+    /// The heading of the commands on `tree`: its number and the task its
+    /// row says it works on.
     fn tree_heading(&self, tree: &Tree) -> String {
-        let agents = Self::agents_of(tree);
-        let about = match agents.first() {
-            Some(agent) => agent.name.as_str(),
-            None => tree.branch.as_deref().unwrap_or("(detached)"),
-        };
-        format!("Tree {} · {about}", tree.name)
+        format!("Tree {} · {}", tree.name, crate::marks::task(self, tree))
     }
 
     /// `tree` has what a command on it `needs`.
@@ -9290,6 +9288,7 @@ pub(crate) mod tests {
             url: Some("https://github.com/o/r/pull/12".into()),
             head: Some("abc".into()),
             detail: Vec::new(),
+            failing: Vec::new(),
             plugin: "github".into(),
         }
     }

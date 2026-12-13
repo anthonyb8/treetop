@@ -94,7 +94,8 @@ fn members<'a>(app: &'a App, group: &Group) -> Vec<&'a Tree> {
     trees
 }
 
-/// One tree as a card: what its row in the list says.
+/// One tree as a card: what its row in the list says, its mark, task and
+/// second line as `row`.
 pub fn card(app: &App, tree: &Tree, now: u64) -> Value {
     let agents = App::agents_of(tree);
     let says = app.says(tree);
@@ -113,20 +114,19 @@ pub fn card(app: &App, tree: &Tree, now: u64) -> Value {
         (_, None) if tree.is_held() && app.is_agents_read => "no-agent",
         (_, None) => "none",
     };
-    let more = agents
-        .iter()
-        .skip(1)
-        .filter(|a| a.status != Some(Status::Cold))
-        .count();
     let ticket = app.issue_on(tree).map(|key| key.id);
+    let row = crate::marks::row(app, tree);
     json!({
         "tree": tree.name,
         "title": title(tree.branch.as_deref(), ticket.as_deref()),
         "branch": tree.branch,
         "ticket": ticket,
         "mark": mark,
-        "agent": agents.first().map(|a| a.name.clone()),
-        "more": more,
+        "row": {
+            "mark": row.mark,
+            "task": row.task,
+            "line": row.line,
+        },
         "says": says
             .map(|i| i.report.says(i.state).to_string())
             .filter(|t| !t.is_empty()),
@@ -353,6 +353,10 @@ pub(super) mod tests {
         assert_eq!(trees(&json["needs_you"]), ["17"]);
         assert_eq!(json["needs_you"][0]["mark"], "waiting");
         assert_eq!(json["needs_you"][0]["says"], "Clerk or Supabase?");
+        assert_eq!(
+            json["needs_you"][0]["row"],
+            json!({"mark": "asks", "task": "login", "line": "asks: Clerk or Supabase?"})
+        );
         let cards = &json["groups"][0]["cards"];
         assert_eq!(trees(cards), ["14", "12", "9"]);
         let marks: Vec<&str> = cards
@@ -490,6 +494,7 @@ pub(super) mod tests {
         assert_eq!(run["holds"], true);
         assert_eq!(keys(&json), declared("Pool"));
         assert_eq!(keys(&json["needs_you"][0]), declared("Card"));
+        assert_eq!(keys(&json["needs_you"][0]["row"]), declared("Row"));
         assert_eq!(keys(&json["groups"][0]), declared("Group"));
         assert_eq!(keys(&json["groups"][0]["cards"][0]["git"]), declared("Git"));
     }

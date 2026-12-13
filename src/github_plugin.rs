@@ -199,15 +199,15 @@ impl Pr {
             _ if self.review() == "APPROVED" => (Stage::Approved, format!("{number} approved")),
             _ => (Stage::Review, format!("{number} review")),
         };
+        let failing: Vec<String> = failed.iter().map(|c| c.name().to_string()).collect();
         let mut detail = Vec::new();
         if !self.checks().is_empty() {
             let mut counts = vec![format!("{passed} passed")];
             if pending > 0 {
                 counts.push(format!("{pending} running"));
             }
-            if !failed.is_empty() {
-                let names: Vec<&str> = failed.iter().map(|c| c.name()).collect();
-                counts.push(format!("{} failed: {}", failed.len(), names.join(", ")));
+            if !failing.is_empty() {
+                counts.push(format!("{} failed: {}", failing.len(), failing.join(", ")));
             }
             detail.push(format!("checks {}", counts.join(", ")));
         }
@@ -227,6 +227,7 @@ impl Pr {
             url: self.url.clone(),
             head: self.head_ref_oid.clone(),
             detail,
+            failing,
             plugin: String::new(),
         }
     }
@@ -947,6 +948,7 @@ mod tests {
                 "review approved"
             ]
         );
+        assert_eq!(failing.failing, ["test (ubuntu)"]);
         let running = ships.iter().find(|s| s.branch == "a/running").unwrap();
         assert_eq!(
             running.detail,

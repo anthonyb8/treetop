@@ -201,6 +201,7 @@ mod tests {
             url: Some("https://example.com/41".into()),
             head: None,
             detail: vec!["test failed".into()],
+            failing: Vec::new(),
             plugin: "github".into(),
         }));
         let mut reports = app.reports.clone();
