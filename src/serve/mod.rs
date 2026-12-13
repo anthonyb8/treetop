@@ -221,7 +221,7 @@ impl Pool {
                 app.apply_ship(answer);
             }
             Update::Usage(usage) => app.usage = usage,
-            Update::Runs(runs) => app.runs = runs.unwrap_or_default(),
+            Update::Runs(runs) => app.apply_runs(runs.unwrap_or_default()),
             Update::Base(standing) => app.apply_base(standing),
             Update::Release(tag) => app.apply_release(tag),
             Update::CatchUpHookFailed(why) => app.message = Some(why),

@@ -1,7 +1,8 @@
-//! The pool as the phone draws it: the list's groups in the list's order,
-//! with the trees waiting on you lifted out above them, and each tree as a
-//! card carrying what its row shows. Built from the screen's own `App`, so
-//! the marks, order and grouping are the list's, not a second reading.
+//! The pool as the phone draws it: a group per base, as [2] has a board per
+//! base, then Parked, with the trees waiting on you lifted out above them,
+//! and each tree as a card carrying what its row shows. Built from the
+//! screen's own `App`, so the marks and order are the list's, not a second
+//! reading; the phone does not split a base by stage as [2] does.
 
 use crate::marks::Said;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -20,9 +21,10 @@ pub fn pool_json(app: &App, workspace: &str) -> Value {
     let mut groups = Vec::new();
     let bases = bases(app);
     for base in &bases {
-        let group = Group::Base(base.clone());
         let mut cards = Vec::new();
-        for tree in members(app, &group) {
+        let in_base =
+            |t: &Tree| !t.is_main && !App::is_parked(t) && app.board_of(t).as_ref() == Some(base);
+        for tree in members(app, in_base) {
             if app.needs_you(tree) {
                 needs_you.push(card(app, tree, now));
             } else {
@@ -41,7 +43,7 @@ pub fn pool_json(app: &App, workspace: &str) -> Value {
             "cards": cards,
         }));
     }
-    let parked: Vec<Value> = members(app, &Group::Parked)
+    let parked: Vec<Value> = members(app, |t| app.group_of(t) == Some(Group::Parked))
         .into_iter()
         .map(|t| card(app, t, now))
         .collect();
@@ -83,13 +85,10 @@ pub fn now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-/// The trees of `group` in the list's order, folded or not.
-fn members<'a>(app: &'a App, group: &Group) -> Vec<&'a Tree> {
-    let mut trees: Vec<&Tree> = app
-        .trees
-        .iter()
-        .filter(|t| app.group_of(t).as_ref() == Some(group))
-        .collect();
+/// The trees `is_member` takes, in the order of a group in the list,
+/// folded or not.
+fn members(app: &App, is_member: impl Fn(&Tree) -> bool) -> Vec<&Tree> {
+    let mut trees: Vec<&Tree> = app.trees.iter().filter(|t| is_member(t)).collect();
     trees.sort_by_cached_key(|t| app.order_in_group(t));
     trees
 }

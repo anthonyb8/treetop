@@ -417,7 +417,7 @@ fn run(
                     }
                 }
                 Update::Usage(usage) => app.usage = usage,
-                Update::Runs(runs) => app.runs = runs.unwrap_or_default(),
+                Update::Runs(runs) => app.apply_runs(runs.unwrap_or_default()),
                 Update::Base(standing) => app.apply_base(standing),
                 Update::Release(tag) => app.apply_release(tag),
                 Update::Shares(shares) => app.apply_shares(shares),
@@ -1307,7 +1307,7 @@ fn show(
             app.keep_asked_in(file);
         }
         app.keymap = keymap.clone();
-        // For the board's Planning rows before the first reports land.
+        // For the board's planning chat rows before the first reports land.
         app.plan_chats = scratch::planning(&checkout);
         app.message = unsent.take().or_else(|| startup.take());
         app.ship_plugins = ship::plugins(&checkout).0;

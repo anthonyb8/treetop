@@ -412,6 +412,8 @@ pub mod tests {
             ),
             report("j9", "/pool/9/app", State::Failed, "", 1_900),
         ]);
+        // Under the cursor, the tree asking you, whose panels the tests read.
+        app.select_tree("4");
         app
     }
 

@@ -37,6 +37,18 @@ pub enum Stage {
     Shipping,
 }
 
+impl Stage {
+    /// The stage as [2] Trees heads its group, such as `Check`.
+    pub fn word(self) -> &'static str {
+        match self {
+            Stage::Understanding => "Understand",
+            Stage::Building => "Build",
+            Stage::Checking => "Check",
+            Stage::Shipping => "Ship",
+        }
+    }
+}
+
 /// A stage as keel prints it: one keel adds later, or any value that is not
 /// a stage's name, is no stage, so the run it is on still reads.
 fn stage<'de, D: Deserializer<'de>>(printed: D) -> Result<Option<Stage>, D::Error> {

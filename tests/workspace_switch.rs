@@ -604,6 +604,83 @@ fn the_info_panel_follows_the_cursor_from_tree_to_tree() {
     let _ = fs::remove_dir_all(&root);
 }
 
+/// ANB-171: a tree shows under the stage its run is at, and when the run
+/// moves on, the tree moves group on the next read with the cursor still on
+/// it, though the row it moves to was another tree's.
+#[test]
+fn a_tree_moves_from_check_to_ship_as_its_run_does_with_the_cursor_on_it() {
+    let runs = |root: &Path, stage: &str| {
+        let run = |tree: &str, stage: &str| {
+            serde_json::json!({ "tree": root.join(tree), "playbook": "issue",
+                "state": "active", "steps": [{ "title": "Step", "state": "doing" }],
+                "current": 1, "stage": stage })
+        };
+        let runs = serde_json::json!([run("here-trees/1", stage), run("here-trees/0", "shipping")]);
+        let file = root.join("runs.json");
+        let new = file.with_extension("new");
+        fs::write(&new, runs.to_string()).unwrap();
+        fs::rename(&new, &file).unwrap();
+    };
+    let Workspaces {
+        root, mut screen, ..
+    } = two_workspaces_with("stages", "", |root| {
+        // Tree 0 goes before tree 1 in the pool, so it leads Ship once tree
+        // 1 joins it, on the row the cursor was on.
+        add_tree(root, "here", "0", Some("here-zero"));
+        runs(root, "checking");
+        write_script(
+            &root.join("bin/keel"),
+            &format!(
+                "case \"$1\" in\nconfig) echo '{{\"value\":{{}},\"sources\":{{}}}}' ;;\n\
+                 status) cat {} ;;\n*) exit 1 ;;\nesac\n",
+                root.join("runs.json").display()
+            ),
+        );
+    });
+    // The board's rows, heading or tree, from the top of [2] down.
+    let board = |text: &str| -> Vec<String> {
+        text.lines()
+            .skip_while(|l| !l.contains("[2] Trees"))
+            .skip(2)
+            .take_while(|l| !l.contains("──"))
+            .map(|l| l.split('│').nth(1).unwrap_or("").trim().to_string())
+            .filter(|l| !l.is_empty())
+            .collect()
+    };
+    // Each group's heading and the branches under it, top to bottom.
+    let groups = |text: &str| -> Vec<String> {
+        board(text)
+            .iter()
+            .map(|row| match row.strip_prefix('▾') {
+                Some(heading) => heading.trim().to_string(),
+                None => row.rsplit(' ').next().unwrap_or("").to_string(),
+            })
+            .collect()
+    };
+    screen.wait_for("tree 1 under Check, tree 0 under Ship", |text| {
+        groups(text) == ["Check · 1", "here-work", "Ship · 1", "here-zero"]
+    });
+    screen.press("G");
+    screen.wait_for("the cursor on tree 0", |text| {
+        text.contains("[1] Tree 0 · here-zero")
+    });
+    screen.press("gj");
+    screen.wait_for("the cursor on tree 1", |text| {
+        text.contains("[1] Tree 1 · here-work")
+    });
+    runs(&root, "shipping");
+    screen.wait_for("tree 1 under Ship, below tree 0", |text| {
+        groups(text) == ["Ship · 2", "here-zero", "here-work"]
+    });
+    let shown = screen.text();
+    assert!(
+        shown.contains("[1] Tree 1 · here-work"),
+        "the cursor left it:\n{shown}"
+    );
+    drop(screen);
+    let _ = fs::remove_dir_all(&root);
+}
+
 /// ANB-110: `w` lists the workspaces from the panels and from a window in
 /// Normal, `/` narrows them, Enter switches, and the next key acts on the tree
 /// under the cursor there.
@@ -906,10 +983,11 @@ fn the_palette_opens_the_planning_chat_it_started_not_the_one_under_the_cursor()
     );
     screen.wait_for("the panels", |text| text.contains("[2] Trees"));
     screen.wait_for("the planning chats", |text| {
-        text.contains("plan 1") && text.contains("Planning 3")
+        text.contains("plan 1") && text.contains("Understand · 3")
     });
-    // Down to the last of them, the oldest.
-    screen.press("G");
+    // Down to the last of them, the oldest, under Understand's heading at
+    // the top.
+    screen.press("gjjj");
     screen.press("\x10");
     screen.wait_for("the menu", |text| text.contains("┌ Menu"));
     screen.press("new planning\r");
@@ -979,7 +1057,7 @@ fn a_message_on_the_bar_gives_way_to_the_keys_at_the_next_one() {
 }
 
 /// ANB-106, ANB-166: a planning chat left starting with Esc is on the board
-/// under Planning once it is up, to open from there.
+/// under Understand once it is up, to open from there.
 #[test]
 fn a_planning_chat_left_starting_joins_the_board() {
     let Workspaces {
@@ -1000,14 +1078,15 @@ fn a_planning_chat_left_starting_joins_the_board() {
     });
     screen.press("\x1b");
     screen.wait_for("it on the board, said so", |text| {
-        text.contains("Planning 1")
+        text.contains("Understand · 1")
             && text.contains("plan 1")
             && text
                 .lines()
                 .last()
                 .is_some_and(|bar| bar.contains("plan 1 is ready; it is on the board"))
     });
-    screen.press("G");
+    // Under Understand's heading at the top.
+    screen.press("gj");
     screen.press("\r");
     screen.wait_for("its chat", |text| text.contains("chat new1 is open"));
     drop(screen);

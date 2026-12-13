@@ -1482,13 +1482,20 @@ fn draw_table(frame: &mut Frame, app: &App, area: Rect) {
     let t = theme();
     let room = agent_room(area);
     let header = Row::new(COLUMNS.iter().map(|(title, _)| *title)).style(t.header);
-    // A blank line sets each heading apart from the trees above it. The
-    // cursor never lands on one, so each pushes the rows below it one
-    // further down the table.
+    // A blank line sets Parked apart from the groups at work above it. The
+    // cursor never lands on one, so it pushes the rows below it one further
+    // down the table.
     let mut rows: Vec<Row> = Vec::new();
     let mut selected = 0;
     for (at, list_row) in app.rows().into_iter().enumerate() {
-        if matches!(list_row, ListRow::Heading { .. }) && at > 0 {
+        let is_parked = matches!(
+            list_row,
+            ListRow::Heading {
+                group: Group::Parked,
+                ..
+            }
+        );
+        if is_parked && at > 0 {
             rows.push(Row::new(Vec::<Cell>::new()));
         }
         let is_selected = at == app.selected;
@@ -1506,9 +1513,9 @@ fn draw_table(frame: &mut Frame, app: &App, area: Rect) {
             ListRow::Heading {
                 group,
                 count,
+                waiting,
                 is_folded,
-                ..
-            } => Row::new(heading_row(&group, count, is_folded, room)),
+            } => Row::new(heading_row(group, count, waiting, is_folded, room)),
             ListRow::Chat(chat) => chat_row(app, chat, room, is_selected),
         });
     }
@@ -1550,20 +1557,33 @@ fn chat_row(
 }
 
 /// A group's heading: folded or open, then which group and how many it
-/// holds, shortened whole to `room` columns in its AGENT cell.
-fn heading_row(group: &Group, count: usize, is_folded: bool, room: usize) -> Vec<Cell<'static>> {
+/// holds, and folded, how many of them wait on you, shortened to `room`
+/// columns in its AGENT cell.
+fn heading_row(
+    group: Group,
+    count: usize,
+    waiting: usize,
+    is_folded: bool,
+    room: usize,
+) -> Vec<Cell<'static>> {
     let t = theme();
     let glyph = if is_folded { "▸" } else { "▾" };
-    let words = match group {
-        // A board's own trees are under its title, not a heading.
-        Group::Base(base) => format!("{base}  {count}"),
-        Group::Parked => format!("Parked {count}"),
-        Group::Planning => format!("Planning {count}"),
+    let name = match group {
+        Group::Stage(stage) => stage.word(),
+        Group::Idle => "Idle",
+        Group::Parked => "Parked",
     };
+    let mut spans = vec![Span::styled(format!("{name} · {count}"), fg(t.muted))];
+    if is_folded && waiting > 0 {
+        spans.push(Span::styled(
+            format!("  ● {waiting} waiting on you"),
+            fg(t.warning).add_modifier(Modifier::BOLD),
+        ));
+    }
     vec![
         Cell::from(glyph).style(fg(t.accent)),
         Cell::from(""),
-        Cell::from(fit(&words, room)).style(fg(t.muted)),
+        Cell::from(Line::from(fit_spans(spans, room))),
     ]
 }
 
@@ -9162,7 +9182,7 @@ mod panels_tests {
     }
 
     #[test]
-    fn planning_chats_are_rows_under_planning_on_the_board_saying_what_each_does() {
+    fn planning_chats_are_rows_under_understand_on_the_board_saying_what_each_does() {
         let mut app = panels();
         app.plan_chats = vec![plan_chat("j1", "plan 1"), plan_chat("j2", "plan 2")];
         app.reports.push(crate::marks::tests::report(
@@ -9179,13 +9199,31 @@ mod panels_tests {
                 .position(|l| l.contains(text))
                 .unwrap_or_else(|| panic!("{text}:\n{all}"))
         };
-        assert!(at("Planning 2") < at("plan 1"), "{all}");
+        assert!(at("Understand · 2") < at("plan 1"), "{all}");
         assert!(rows[at("plan 1")].contains("● plan 1"), "{all}");
         assert!(
             rows[at("plan 1") + 1].contains("asks: Split it in two?"),
             "{all}"
         );
         assert!(rows[at("plan 2")].contains("○ plan 2"), "{all}");
+    }
+
+    /// A folded group still says how many under it wait on you, so folding
+    /// one never hides a question; open, its rows say so themselves.
+    #[test]
+    fn a_folded_heading_says_how_many_of_its_trees_wait_on_you() {
+        let mut app = panels();
+        let trees = |app: &App| panel_rows(&screen(app, 160, 46), "[2] Trees").join("\n");
+        let open = trees(&app);
+        assert!(open.contains("▾      Idle · 3"), "{open}");
+        assert!(!open.contains("waiting on you"), "{open}");
+        app.folded.insert(Group::Idle);
+        let folded = trees(&app);
+        assert!(
+            folded.contains("▸      Idle · 3  ● 1 waiting on you"),
+            "{folded}"
+        );
+        assert!(!folded.contains("help-columns"), "{folded}");
     }
 
     #[test]
@@ -9582,7 +9620,7 @@ mod panels_tests {
         app.is_parked_shut = true;
         let tall = panel_rows(&screen(&app, 120, 60), "[2] Trees").join("\n");
         assert!(
-            tall.contains("Parked 1") || tall.contains("Parked…"),
+            tall.contains("Parked · 1") || tall.contains("Parked…"),
             "{tall}"
         );
         app.is_parked_shut = false;

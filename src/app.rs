@@ -1,7 +1,7 @@
 //! What the screen shows and what each key does, kept free of terminal I/O so
 //! the rules about what may be returned or destroyed are testable.
 
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -358,15 +358,18 @@ pub struct Phone {
     pub is_public: bool,
 }
 
-/// A group of the list, under a heading of its own.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+/// A group of a board, under a heading of its own, in the order the board
+/// lists them: the stages a run goes through, then Idle, then Parked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Group {
-    /// The trees cut from this base, listed on its board under no heading.
-    Base(String),
-    /// The open workspace's planning chats, in no tree, on the pool's base
-    /// board.
-    Planning,
-    /// The trees set aside, at the bottom of every board.
+    /// The trees whose run is at this stage, an open PR's under Ship; under
+    /// Understand, the open workspace's planning chats too, in no tree, on
+    /// the pool's base board.
+    Stage(crate::keel::Stage),
+    /// The trees with no run, or a run at no stage, or a PR merged or
+    /// closed.
+    Idle,
+    /// The trees set aside, whatever their stage.
     Parked,
 }
 
@@ -796,6 +799,9 @@ pub struct App {
     /// Where the PRs stand has been read at least once, so a later read
     /// keeps the cursor on its tree.
     is_ships_read: bool,
+    /// keel's runs have been read at least once, so a later read keeps the
+    /// cursor on its tree as the tree moves stage.
+    is_runs_read: bool,
     /// A PR's failure read for its agent, ready to send.
     failure: Option<Outcome>,
     /// The agents whose question or prompt has been on screen, its chat
@@ -859,7 +865,7 @@ pub struct App {
     /// The furthest the issue tab scrolls, as last drawn.
     pub issue_rows: std::cell::Cell<u16>,
     /// The open workspace's planning chats, newest first, which the pool's
-    /// base board lists under Planning.
+    /// base board lists under Understand.
     pub plan_chats: Vec<crate::scratch::Scratch>,
     /// The issues being picked up, whose trees are not leased yet.
     pub picking: HashSet<String>,
@@ -1129,7 +1135,10 @@ impl App {
         let chats = if is_planning_shown {
             0
         } else {
-            self.plans_asking(&self.plan_chats)
+            self.plan_chats
+                .iter()
+                .filter(|c| self.plan_state(c) == Status::Waiting)
+                .count()
         };
         trees + chats
     }
@@ -1165,18 +1174,30 @@ impl App {
     }
 
     /// The group `tree` is listed under on its board: Parked for one set
-    /// aside, even when it waits on you, else its base's. None
-    /// for a free tree and for the main checkout, which is listed with its
-    /// branch's trees only while an agent works there.
+    /// aside, even when it waits on you; Ship for an open PR, whatever its
+    /// run says; Idle for a PR merged or closed; else the stage of a run
+    /// still active or paused, and Idle with no such run, a run that has
+    /// ended, or a run at no stage. The main checkout goes by the
+    /// same rules. None for a tree on no board: a free one, and the checkout
+    /// while no agent there has something to show.
     pub fn group_of(&self, tree: &Tree) -> Option<Group> {
-        if tree.is_main || !tree.is_held() {
-            return None;
+        self.board_of(tree)?;
+        if Self::is_parked(tree) {
+            return Some(Group::Parked);
         }
-        Some(if Self::is_parked(tree) {
-            Group::Parked
-        } else {
-            Group::Base(self.base_of(tree).unwrap_or_default())
-        })
+        let stage = match tree.ship.as_ref().map(|s| s.stage) {
+            Some(
+                Stage::Draft
+                | Stage::Checks
+                | Stage::CiFailed
+                | Stage::Changes
+                | Stage::Review
+                | Stage::Approved,
+            ) => Some(crate::keel::Stage::Shipping),
+            Some(Stage::Merged | Stage::Closed) => None,
+            _ => self.holding_run(tree).and_then(|run| run.stage),
+        };
+        Some(stage.map_or(Group::Idle, Group::Stage))
     }
 
     /// The group is folded to its heading. Every group starts open, Parked
@@ -1193,7 +1214,7 @@ impl App {
             Group::Parked => self.is_parked_shut = !self.is_parked_shut,
             _ => {
                 if !self.folded.remove(group) {
-                    self.folded.insert(group.clone());
+                    self.folded.insert(*group);
                 }
             }
         }
@@ -1219,62 +1240,59 @@ impl App {
             .any(|field| field.to_lowercase().contains(needle))
     }
 
-    /// The board as it shows: its base's trees, the planning chats under
-    /// Planning on the pool's base board, then Parked under its heading,
-    /// holding only this board's. Within a group,
-    /// trees waiting on you come first, then the most recently active, and
-    /// trees with no activity in pool order last. A folded group shows its
+    /// The board as it shows: its trees under Understand, Build, Check and
+    /// Ship as their runs go, then Idle, then Parked, each group under a
+    /// heading with its count and none shown empty; the planning chats go
+    /// under Understand on the pool's base board. Within a group, those
+    /// waiting on you come first, then trees by most recent activity, those
+    /// with none in pool order, then the chats. A folded group shows its
     /// heading alone; a filter opens every group and leaves out those it
     /// finds nothing in.
     pub fn rows(&self) -> Vec<ListRow<'_>> {
         let board = self.board();
         let needle = self.filter.to_lowercase();
-        let mut trees: Vec<(Group, &Tree)> = self
+        let mut trees: Vec<&Tree> = self
             .trees
             .iter()
             .filter(|t| board.is_some() && self.board_of(t) == board)
             .filter(|t| self.is_found(t, &needle))
-            .map(|t| {
-                let base = Group::Base(board.clone().unwrap_or_default());
-                (self.group_of(t).unwrap_or(base), t)
-            })
             .collect();
-        trees.sort_by_cached_key(|(_, t)| self.order_in_group(t));
-        let (parked, own): (Vec<_>, Vec<_>) = trees
-            .into_iter()
-            .partition(|(group, _)| *group == Group::Parked);
-        let mut rows: Vec<ListRow> = own.into_iter().map(|(_, t)| ListRow::Tree(t)).collect();
+        trees.sort_by_cached_key(|t| self.order_in_group(t));
+        // Each group's rows, each with whether it waits on you.
+        let mut groups: BTreeMap<Group, Vec<(bool, ListRow)>> = BTreeMap::new();
+        for tree in trees {
+            if let Some(group) = self.group_of(tree) {
+                let row = (self.needs_you(tree), ListRow::Tree(tree));
+                groups.entry(group).or_default().push(row);
+            }
+        }
         // Planning chats are in no tree, so they show on the board opened
-        // first, with nothing to show them elsewhere until stage groups do.
+        // first.
         if board == self.bases_in_use().into_iter().next() {
-            let chats: Vec<&Scratch> = self
+            let chats = self
                 .plan_chats
                 .iter()
                 .filter(|c| c.name.to_lowercase().contains(&needle))
-                .collect();
-            if !chats.is_empty() {
-                let is_folded = needle.is_empty() && self.is_folded(&Group::Planning);
-                rows.push(ListRow::Heading {
-                    group: Group::Planning,
-                    count: chats.len(),
-                    waiting: self.plans_asking(chats.iter().copied()),
-                    is_folded,
-                });
-                if !is_folded {
-                    rows.extend(chats.into_iter().map(ListRow::Chat));
-                }
-            }
+                .map(|c| (self.plan_state(c) == Status::Waiting, ListRow::Chat(c)));
+            let understand = Group::Stage(crate::keel::Stage::Understanding);
+            groups.entry(understand).or_default().extend(chats);
         }
-        if !parked.is_empty() {
-            let is_folded = needle.is_empty() && self.is_folded(&Group::Parked);
+        let mut rows = Vec::new();
+        for (group, mut members) in groups {
+            if members.is_empty() {
+                continue;
+            }
+            // Stable, so the trees keep their order and the chats theirs.
+            members.sort_by_key(|(waits, _)| !waits);
+            let is_folded = needle.is_empty() && self.is_folded(&group);
             rows.push(ListRow::Heading {
-                waiting: parked.iter().filter(|(_, t)| self.needs_you(t)).count(),
-                count: parked.len(),
+                group,
+                count: members.len(),
+                waiting: members.iter().filter(|(waits, _)| *waits).count(),
                 is_folded,
-                group: Group::Parked,
             });
             if !is_folded {
-                rows.extend(parked.into_iter().map(|(_, t)| ListRow::Tree(t)));
+                rows.extend(members.into_iter().map(|(_, row)| row));
             }
         }
         rows
@@ -1311,7 +1329,7 @@ impl App {
     /// The group whose heading the cursor is on.
     pub fn current_heading(&self) -> Option<Group> {
         match self.rows().get(self.selected) {
-            Some(ListRow::Heading { group, .. }) => Some(group.clone()),
+            Some(ListRow::Heading { group, .. }) => Some(*group),
             _ => None,
         }
     }
@@ -2403,14 +2421,6 @@ impl App {
         }
     }
 
-    /// How many of `chats` ask you.
-    fn plans_asking<'a>(&self, chats: impl IntoIterator<Item = &'a Scratch>) -> usize {
-        chats
-            .into_iter()
-            .filter(|c| self.plan_state(c) == Status::Waiting)
-            .count()
-    }
-
     /// `M` on an approved PR: types `/merge squash` to the tree's agent,
     /// whose merge skill does it, so treetop stays read-only toward the
     /// PR and the method is named every time.
@@ -2674,10 +2684,7 @@ impl App {
     /// Takes the sidecars read on the git clock. A tree absent from the map
     /// has none.
     pub fn apply_sidecars(&mut self, mut sidecars: HashMap<PathBuf, Sidecar>) {
-        let cursor = self
-            .current()
-            .filter(|_| self.is_cursor_held)
-            .map(|t| t.path.clone());
+        let cursor = self.cursor_to_keep(false);
         for tree in &mut self.trees {
             tree.sidecar = sidecars.remove(&tree.path).map(Box::new);
         }
@@ -2689,10 +2696,7 @@ impl App {
     pub fn apply_agents(&mut self, agents: &HashMap<PathBuf, Vec<Agent>>) {
         // Until agents are first read the list is unsorted, and the cursor
         // stays at the top rather than following a row down.
-        let cursor = self
-            .current()
-            .filter(|_| self.is_agents_read || self.is_cursor_held)
-            .map(|t| t.path.clone());
+        let cursor = self.cursor_to_keep(self.is_agents_read);
         for tree in &mut self.trees {
             tree.agents = agents.get(&tree.path).cloned().unwrap_or_default();
         }
@@ -3883,16 +3887,22 @@ impl App {
                 return;
             }
         };
-        let cursor = self
-            .current()
-            .filter(|_| self.is_ships_read || self.is_cursor_held)
-            .map(|t| t.path.clone());
+        let cursor = self.cursor_to_keep(self.is_ships_read);
         for tree in &mut self.trees {
             tree.ship = ships.remove(&tree.path).map(Box::new);
         }
         self.reselect(cursor);
         self.is_ships_read = true;
         self.follow_merges();
+    }
+
+    /// Takes keel's runs. A tree whose run moves stage moves group, and the
+    /// cursor goes with it.
+    pub fn apply_runs(&mut self, runs: HashMap<PathBuf, crate::keel::Run>) {
+        let cursor = self.cursor_to_keep(self.is_runs_read);
+        self.runs = runs;
+        self.reselect(cursor);
+        self.is_runs_read = true;
     }
 
     /// Queues the follow-up of each merge seen for the first time, for a
@@ -4272,6 +4282,15 @@ impl App {
             _ => {}
         }
         Outcome::Continue
+    }
+
+    /// The tree under the cursor, for `reselect` to keep it on once a read
+    /// re-sorts the list: once the source has been read before, `is_read`,
+    /// or the cursor was moved, so a first read leaves it at the top.
+    fn cursor_to_keep(&self, is_read: bool) -> Option<PathBuf> {
+        self.current()
+            .filter(|_| is_read || self.is_cursor_held)
+            .map(|t| t.path.clone())
     }
 
     /// Puts the cursor back on the tree at `path` after the list re-sorts.
@@ -5707,7 +5726,7 @@ pub(crate) mod tests {
     }
 
     /// The panels with planning chat `plan 1` for the workspace, which the
-    /// pool's base board lists under Planning.
+    /// pool's base board lists under Understand.
     fn with_planning_chat() -> App {
         let mut app = crate::marks::tests::app();
         app.checkout = PathBuf::from("/code/here");
@@ -5737,7 +5756,7 @@ pub(crate) mod tests {
         let waiting = |app: &App| {
             app.rows().iter().find_map(|row| match row {
                 ListRow::Heading {
-                    group: Group::Planning,
+                    group: Group::Stage(crate::keel::Stage::Understanding),
                     waiting,
                     ..
                 } => Some(*waiting),
@@ -6817,8 +6836,8 @@ pub(crate) mod tests {
                     ..
                 } => {
                     let name = match group {
-                        Group::Base(base) => base,
-                        Group::Planning => "planning".into(),
+                        Group::Stage(stage) => stage.word().to_lowercase(),
+                        Group::Idle => "idle".into(),
                         Group::Parked => "parked".into(),
                     };
                     format!("{}{name} {count}", if is_folded { "▸" } else { "▾" })
@@ -6831,7 +6850,11 @@ pub(crate) mod tests {
     fn each_base_is_a_board_of_its_own_that_b_switches_to() {
         let mut app = app();
         app.base = Some("development".into());
-        assert_eq!(shape(&app), ["4", "8"], "the free tree is not listed");
+        assert_eq!(
+            shape(&app),
+            ["▾idle 2", "4", "8"],
+            "the free tree is not listed"
+        );
         press(&mut app, KeyCode::Char('b'));
         assert_eq!(
             app.message.as_deref(),
@@ -6851,11 +6874,11 @@ pub(crate) mod tests {
             "the pool's first"
         );
         assert_eq!(app.board().as_deref(), Some("development"));
-        assert_eq!(shape(&app), ["8"]);
+        assert_eq!(shape(&app), ["▾idle 1", "8"]);
         assert_eq!(app.waiting_elsewhere(), 1, "tree 4 waits on main's board");
         press(&mut app, KeyCode::Char('b'));
         assert_eq!(app.board().as_deref(), Some("main"));
-        assert_eq!(shape(&app), ["4"]);
+        assert_eq!(shape(&app), ["▾idle 1", "4"]);
         assert_eq!(
             app.current().map(|t| t.name.as_str()),
             Some("4"),
@@ -6961,7 +6984,7 @@ pub(crate) mod tests {
     fn the_main_checkout_is_a_row_on_its_board_only_while_an_agent_works_there() {
         let mut app = app_with_main_on_development();
         let path = app.trees.iter().find(|t| t.is_main).unwrap().path.clone();
-        assert_eq!(shape(&app), ["4", "8"], "no row with no agent");
+        assert_eq!(shape(&app), ["▾idle 2", "4", "8"], "no row with no agent");
         let mut assistant = attachable(assistant::NAME);
         assistant.status = Some(Status::Idle);
         let mut cold = attachable("old session");
@@ -6972,20 +6995,28 @@ pub(crate) mod tests {
         )]));
         assert_eq!(
             shape(&app),
-            ["4", "8"],
+            ["▾idle 2", "4", "8"],
             "the assistant and a stopped session are not its agent"
         );
         let mut own = attachable("why is the build slow");
         own.status = Some(Status::Waiting);
         app.apply_agents(&HashMap::from([(path, vec![assistant, own])]));
-        assert_eq!(shape(&app), ["main", "4", "8"], "waiting on you, first");
-        app.selected = 0;
+        assert_eq!(
+            shape(&app),
+            ["▾idle 3", "main", "4", "8"],
+            "waiting on you, first"
+        );
+        app.selected = 1;
         assert!(matches!(
             press(&mut app, KeyCode::Enter),
             Outcome::Chat { agent, tree, .. } if agent == "why is the build slow" && tree == "main"
         ));
         app.trees.retain(|t| t.is_main);
-        assert_eq!(shape(&app), ["main"], "its board stays with no trees");
+        assert_eq!(
+            shape(&app),
+            ["▾idle 1", "main"],
+            "its board stays with no trees"
+        );
     }
 
     #[test]
@@ -7015,6 +7046,152 @@ pub(crate) mod tests {
         assert_eq!(names(&app), ["8", "4"]);
     }
 
+    /// keel's runs, each tree's at `stage`, as `keel status --json` prints
+    /// them; "none" for a run that names no stage.
+    fn runs_at(stages: &[(&str, &str)]) -> HashMap<PathBuf, crate::keel::Run> {
+        let runs: Vec<String> = stages
+            .iter()
+            .map(|(path, stage)| {
+                let stage = match *stage {
+                    "none" => String::new(),
+                    stage => format!(r#","stage":"{stage}""#),
+                };
+                format!(
+                    r#"{{"tree":"{path}","playbook":"issue","state":"active",
+                         "steps":[{{"title":"Audit the code","state":"doing"}}],
+                         "current":1{stage}}}"#
+                )
+            })
+            .collect();
+        crate::keel::parse(&format!("[{}]", runs.join(",")))
+    }
+
+    /// ANB-171's acceptance: a tree on a Check step is under Check, and
+    /// moves to Ship when its run does, the cursor going with it.
+    #[test]
+    fn a_tree_moves_from_check_to_ship_as_its_run_does_with_the_cursor_on_it() {
+        let mut app = app();
+        app.apply_runs(runs_at(&[
+            ("/p/4/app", "checking"),
+            ("/p/8/app", "checking"),
+        ]));
+        select(&mut app, "4");
+        assert_eq!(shape(&app), ["▾check 2", "4", "8"]);
+        app.apply_runs(runs_at(&[
+            ("/p/4/app", "shipping"),
+            ("/p/8/app", "checking"),
+        ]));
+        assert_eq!(shape(&app), ["▾check 1", "8", "▾ship 1", "4"]);
+        assert_eq!(app.current().map(|t| t.name.as_str()), Some("4"));
+        app.apply_runs(runs_at(&[
+            ("/p/4/app", "shipping"),
+            ("/p/8/app", "shipping"),
+        ]));
+        assert_eq!(shape(&app), ["▾ship 2", "4", "8"]);
+        assert_eq!(
+            app.current().map(|t| t.name.as_str()),
+            Some("4"),
+            "another tree joining its group moves it, and the cursor with it"
+        );
+    }
+
+    /// A run that has ended says where its tree was, not where it is: the
+    /// tree is Idle, unless its PR is still open.
+    #[test]
+    fn a_tree_whose_run_ended_is_idle_unless_its_pr_is_open() {
+        let mut app = app();
+        let ended = |state: &str| {
+            let mut runs = runs_at(&[("/p/4/app", "shipping"), ("/p/8/app", "checking")]);
+            for run in runs.values_mut() {
+                run.state = state.into();
+            }
+            runs
+        };
+        for state in ["done", "stopped", "failed"] {
+            app.apply_runs(ended(state));
+            assert_eq!(shape(&app), ["▾idle 2", "4", "8"], "{state}");
+        }
+        app.apply_runs(ended("paused"));
+        assert_eq!(
+            shape(&app),
+            ["▾check 1", "8", "▾ship 1", "4"],
+            "a paused run is still at its stage"
+        );
+        app.apply_runs(ended("done"));
+        app.apply_ship(ships(&[(
+            "/p/4/app",
+            ship("feature/end-1-a", Stage::Review, "#12"),
+        )]));
+        assert_eq!(shape(&app), ["▾ship 1", "4", "▾idle 1", "8"]);
+    }
+
+    /// Planning chats share Understand with the trees understanding their
+    /// task: one asking you goes above the trees that do not wait, the
+    /// others below them.
+    #[test]
+    fn a_planning_chat_asking_you_goes_above_the_trees_under_understand() {
+        let mut app = app();
+        app.apply_runs(runs_at(&[
+            ("/p/4/app", "understanding"),
+            ("/p/8/app", "understanding"),
+        ]));
+        let chat = |job: &str, name: &str| crate::scratch::Scratch {
+            job: job.into(),
+            name: name.into(),
+            created: 0,
+            record: PathBuf::from(format!("/state/scratch/{job}.json")),
+            checkout: None,
+            scratch: false,
+        };
+        app.plan_chats = vec![chat("j1", "plan 1"), chat("j2", "plan 2")];
+        assert_eq!(shape(&app), ["▾understand 4", "4", "8", "plan 1", "plan 2"]);
+        app.reports = vec![crate::marks::tests::report(
+            "j2",
+            "/state/scratch",
+            State::Blocked,
+            "Split it in two?",
+            1,
+        )];
+        assert_eq!(shape(&app), ["▾understand 4", "plan 2", "4", "8", "plan 1"]);
+    }
+
+    #[test]
+    fn a_pr_open_or_done_and_parking_outrank_the_runs_stage() {
+        let mut app = app();
+        app.apply_runs(runs_at(&[
+            ("/p/4/app", "building"),
+            ("/p/8/app", "building"),
+        ]));
+        let group = |app: &App, name: &str| {
+            let tree = app.trees.iter().find(|t| t.name == name).unwrap();
+            app.group_of(tree)
+        };
+        assert_eq!(group(&app, "7"), None, "a free tree is on no board");
+        let shipping = Some(Group::Stage(crate::keel::Stage::Shipping));
+        for (stage, want) in [
+            (Stage::Draft, shipping),
+            (Stage::Review, shipping),
+            (Stage::CiFailed, shipping),
+            (Stage::Merged, Some(Group::Idle)),
+            (Stage::Closed, Some(Group::Idle)),
+        ] {
+            app.apply_ship(ships(&[(
+                "/p/4/app",
+                ship("feature/end-1-a", stage, "#12"),
+            )]));
+            assert_eq!(group(&app, "4"), want, "{stage:?}");
+        }
+        app.apply_runs(runs_at(&[("/p/8/app", "none")]));
+        assert_eq!(group(&app, "8"), Some(Group::Idle), "a run at no stage");
+        app.apply_runs(HashMap::new());
+        assert_eq!(group(&app, "8"), Some(Group::Idle), "no run");
+        app.apply_runs(runs_at(&[("/p/8/app", "checking")]));
+        let mut record = Sidecar::leased_now();
+        record.park(true);
+        app.apply_sidecars(HashMap::from([(PathBuf::from("/p/8/app"), record)]));
+        assert_eq!(group(&app, "8"), Some(Group::Parked));
+    }
+
     #[test]
     fn x_parks_a_tree_and_x_again_brings_it_back() {
         let mut app = app();
@@ -7024,13 +7201,13 @@ pub(crate) mod tests {
         assert_eq!(path, PathBuf::from("/p/4/app"));
         assert!(record.parked);
         assert_eq!(app.message.as_deref(), Some("parked tree 4"));
-        assert_eq!(shape(&app), ["8", "▾parked 1", "4"]);
+        assert_eq!(shape(&app), ["▾idle 1", "8", "▾parked 1", "4"]);
         app.filter = "end-1".into();
         assert_eq!(shape(&app), ["▾parked 1", "4"], "a filter still finds it");
         app.filter.clear();
-        app.selected = 1;
+        app.selected = 2;
         press(&mut app, KeyCode::Enter);
-        assert_eq!(shape(&app), ["8", "▸parked 1"], "Enter folds it");
+        assert_eq!(shape(&app), ["▾idle 1", "8", "▸parked 1"], "Enter folds it");
         press(&mut app, KeyCode::Enter);
         press(&mut app, KeyCode::End);
         let Outcome::Record { record, .. } = press(&mut app, KeyCode::Char('x')) else {
@@ -7038,7 +7215,7 @@ pub(crate) mod tests {
         };
         assert!(!record.parked);
         assert_eq!(app.message.as_deref(), Some("tree 4 is back from Parked"));
-        assert_eq!(shape(&app), ["4", "8"]);
+        assert_eq!(shape(&app), ["▾idle 2", "4", "8"]);
         assert_eq!(
             app.current().map(|t| t.name.as_str()),
             Some("4"),
@@ -7068,7 +7245,7 @@ pub(crate) mod tests {
         app.set_cached(parse(&format!("[{}]", listing.join(","))).unwrap());
         assert_eq!(
             shape(&app),
-            ["9", "▾parked 2", "4", "8"],
+            ["▾idle 1", "9", "▾parked 2", "4", "8"],
             "before the git clock has read a single sidecar"
         );
         assert_eq!(app.current().map(|t| t.name.as_str()), Some("9"));
@@ -7422,11 +7599,11 @@ pub(crate) mod tests {
         select(&mut app, "8");
         assert!(matches!(press(&mut app, KeyCode::Char('l')), Outcome::Enter(t) if t.name == "8"));
         press(&mut app, KeyCode::Char('x'));
-        app.selected = 1;
+        app.selected = 2;
         press(&mut app, KeyCode::Char('l'));
-        assert_eq!(shape(&app)[1], "▸parked 1", "l folds the heading");
+        assert_eq!(shape(&app)[2], "▸parked 1", "l folds the heading");
         press(&mut app, KeyCode::Char('l'));
-        assert_eq!(shape(&app)[1], "▾parked 1", "and opens it again");
+        assert_eq!(shape(&app)[2], "▾parked 1", "and opens it again");
     }
 
     #[test]
