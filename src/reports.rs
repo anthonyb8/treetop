@@ -211,16 +211,22 @@ fn modified(path: &Path) -> Option<SystemTime> {
     fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
-/// The tree a report's job works in: the one whose sidecar names the job,
-/// or where its agent runs now. A job is never placed by its directory
-/// alone, since a tree that has been returned and handed out again would
-/// show the last agent's report.
+/// The tree a report's job works in: where its agent is placed, else the
+/// one whose sidecar names the job. The agent comes first, since a session
+/// that took another tree with `EnterWorktree` leaves its job named in the
+/// sidecar of the tree treetop started it in. A job is never placed by its
+/// directory alone, since a tree that has been returned and handed out
+/// again would show the last agent's report.
 pub fn tree_of<'a>(report: &Report, trees: &'a [Tree]) -> Option<&'a Tree> {
     let job = Some(report.job.as_str());
-    trees.iter().find(|tree| {
-        tree.sidecar.as_ref().and_then(|s| s.job.as_deref()) == job
-            || tree.agents.iter().any(|a| a.job.as_deref() == job)
-    })
+    trees
+        .iter()
+        .find(|tree| tree.agents.iter().any(|a| a.job.as_deref() == job))
+        .or_else(|| {
+            trees
+                .iter()
+                .find(|tree| tree.sidecar.as_ref().and_then(|s| s.job.as_deref()) == job)
+        })
 }
 
 fn is_recent(report: &Report, now: SystemTime) -> bool {
@@ -519,6 +525,43 @@ mod tests {
         assert_eq!(read(&in_place).dir, Some(PathBuf::from("/home/me/app")));
         let odd = BLOCKED.replace(r#""state":"blocked""#, r#""state":"pondering""#);
         assert_eq!(report("x", &odd, "", SystemTime::UNIX_EPOCH), None);
+    }
+
+    #[test]
+    fn a_job_is_in_the_tree_its_agent_works_in_over_the_one_it_was_started_in() {
+        use crate::agents::{Agent, Source};
+        use crate::sidecar::Sidecar;
+        // Started in tree 2, then took tree 3 with `EnterWorktree`.
+        let mut trees = crate::pool::parse(
+            r#"[
+          {"name":"2","status":"leased","branch":"a","lease_holder":"me","path":"/p/2/app","leased_at":null,"processes":[]},
+          {"name":"3","status":"leased","branch":"b","lease_holder":"me","path":"/p/3/app","leased_at":null,"processes":[]}
+        ]"#,
+        )
+        .unwrap();
+        trees[0].sidecar = Some(Box::new(Sidecar {
+            job: Some("48af0855".into()),
+            ..Sidecar::leased_now()
+        }));
+        let job = read(BLOCKED);
+        assert_eq!(tree_of(&job, &trees).map(|t| t.name.as_str()), Some("2"));
+        trees[1].agents.push(Agent {
+            name: "end-759-pickup".into(),
+            pid: Some(7),
+            status: Some(Status::Busy),
+            source: Source::Plugin,
+            is_background: true,
+            attach: None,
+            job: Some("48af0855".into()),
+            plugin: Some("claude".into()),
+            active_at: None,
+            answered_at: None,
+            said: None,
+            context: None,
+            spend: None,
+            label: None,
+        });
+        assert_eq!(tree_of(&job, &trees).map(|t| t.name.as_str()), Some("3"));
     }
 
     #[test]

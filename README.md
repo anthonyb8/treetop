@@ -59,7 +59,9 @@ Enter shows the tree's info tab in the window, and the steps of its run are in t
 [2] Trees names the project whose trees it lists and the base branch whose board it shows in its title, `[2] Trees · app · development`; `w`, or a click on that name, lists the workspaces to switch to another (see [Workspaces](#workspaces)).
 Each base branch the trees were cut from is a board of its own, and `b` (`base`) switches to the next one, the cursor on its first tree; treetop opens on the pool's base.
 Trees waiting on you on another board are counted after the base, `[2] Trees · app · development ▲2`, and so are planning chats asking you while the pool's base board is not shown.
-A board's trees are grouped by where their [keel](#keel-runs) run is, under Understand, Build, Check and Ship from top to bottom, then Idle, then Parked; the free trees are not listed, and `N` leases one.
+A board's trees are grouped by where their [keel](#keel-runs) run is, under Understand, Build, Check and Ship from top to bottom, then Idle, then Parked.
+The free trees are not listed: the board ends with a `Free · 2` line that counts them, and `n` on it, as `N` anywhere, leases the next one for a new agent.
+With no free tree it reads `Free · 0`, and `n` there says the pool is full.
 A tree's group is the stage of its run while the run is active or paused; a tree with an open PR is under Ship whatever its run says, and one whose PR merged or closed is under Idle, as is a tree with no run, a run that has ended, or a run at no stage, such as one started with `--steps`.
 Parked trees stay under Parked whatever their stage, and on the pool's base board the workspace's planning chats are under Understand.
 Each heading counts what is under it, `Check · 2`, and a group with nothing in it is not shown.
@@ -93,7 +95,7 @@ Under 80 columns or 20 rows there is no window: Enter on a tree opens its chat i
 | `[` `]` | `prev_tab` `next_tab` | from a panel or the window in Normal, where `←` `→` do too, step through the window's tabs: chat, shell, diff, PR, issue, run and info |
 | `t` | `go_to_tree` | go to the tree itself, even when its agent has a chat: its tmux pane or a window in it, else a shell there (see [Entering a tree](#entering-a-tree)) |
 | `I` | `issue` | open the issue the tree under the cursor works on; on a tree with none, pick one from the Issues list to record on it (see [Issues](#issues)) |
-| `n` | `new_agent` | start a new agent in the tree under the cursor: a held one keeps its branch; "New agent in the checkout" on Ctrl+P starts one in the main checkout, for work that needs no tree |
+| `n` | `new_agent` | start a new agent in the tree under the cursor: a held one keeps its branch; on the `Free` line, in the next free tree, as `N` does, or say the pool is full; "New agent in the checkout" on Ctrl+P starts one in the main checkout, for work that needs no tree |
 | `N` | `new_tree` | start a new agent in a fresh tree, on a branch named for the task (see [New agents](#new-agents)) |
 | `m` | `message` | write a message to the agents in the marked trees, or the tree under the cursor |
 | `:` | `ask` | ask the assistant about the tree under the cursor, or write `@17 ...` for that tree's agent (see [The assistant](#the-assistant)) |

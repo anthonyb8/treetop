@@ -1533,14 +1533,15 @@ fn project_area(app: &App, screen: Rect) -> Option<Rect> {
 }
 
 /// [2] Trees: the trees of the board, its groups' headings and its
-/// planning chats, the cursor's row picked out.
+/// planning chats, then how many trees are free, the cursor's row picked
+/// out.
 fn draw_table(frame: &mut Frame, app: &App, area: Rect) {
     let t = theme();
     let room = agent_room(area);
     let header = Row::new(COLUMNS.iter().map(|(title, _)| *title)).style(t.header);
-    // A blank line sets Parked apart from the groups at work above it. The
-    // cursor never lands on one, so it pushes the rows below it one further
-    // down the table.
+    // A blank line sets Parked apart from the groups at work above it, and
+    // the free trees' count from the groups. The cursor never lands on one,
+    // so it pushes the rows below it one further down the table.
     let mut rows: Vec<Row> = Vec::new();
     let mut selected = 0;
     for (at, list_row) in app.rows().into_iter().enumerate() {
@@ -1551,7 +1552,8 @@ fn draw_table(frame: &mut Frame, app: &App, area: Rect) {
                 ..
             }
         );
-        if is_parked && at > 0 {
+        let is_free = matches!(list_row, ListRow::Free(_));
+        if (is_parked || is_free) && at > 0 {
             rows.push(Row::new(Vec::<Cell>::new()));
         }
         let is_selected = at == app.selected;
@@ -1573,6 +1575,14 @@ fn draw_table(frame: &mut Frame, app: &App, area: Rect) {
                 is_folded,
             } => Row::new(heading_row(group, count, waiting, is_folded, room)),
             ListRow::Chat(chat) => chat_row(app, chat, room, is_selected),
+            ListRow::Free(free) => Row::new(vec![
+                Cell::from(""),
+                Cell::from(""),
+                Cell::from(Line::from(fit_spans(
+                    vec![Span::styled(format!("Free · {free}"), fg(t.muted))],
+                    room,
+                ))),
+            ]),
         });
     }
     let widths: Vec<Constraint> = COLUMNS.iter().map(|(_, width)| *width).collect();
@@ -2974,6 +2984,13 @@ fn draw_window(frame: &mut Frame, app: &App, area: Rect, pane: &Pane, chat: Opti
                 muted("Enter opens it"),
             ],
             (None, Some(_)) => vec![muted("a group's heading: Enter folds it or opens it again")],
+            (None, None) if let Some(free) = app.current_free() => vec![muted(&match free {
+                0 => "the pool's free trees: none, the pool is full".to_string(),
+                _ => format!(
+                    "the pool's free trees: {free}, not listed; {} starts a new agent in the next",
+                    app.keymap.label(Action::NewAgent)
+                ),
+            })],
             (None, None) if app.is_loaded => vec![muted("no trees match")],
             (None, None) => Vec::new(),
         };
