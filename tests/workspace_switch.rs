@@ -1356,3 +1356,54 @@ fn the_issues_screen_follows_a_rebound_key() {
     drop(screen);
     let _ = fs::remove_dir_all(&root);
 }
+
+/// ANB-165: each base branch is a board of its own. A workspace whose pool
+/// is cut from `development` opens on that board, named in [2]'s title, and
+/// `b` shows the board of a tree cut from `staging` in its place.
+#[test]
+fn b_switches_trees_to_the_board_of_another_base() {
+    let Workspaces {
+        root, mut screen, ..
+    } = two_workspaces_with("boards", "", |root| {
+        fs::write(
+            root.join("here/treehouse.toml"),
+            "base_branch = \"development\"\n",
+        )
+        .unwrap();
+        add_tree(root, "here", "2", Some("here-hotfix"));
+        let git_dir = Command::new("git")
+            .args(["rev-parse", "--path-format=absolute", "--git-dir"])
+            .current_dir(root.join("here-trees/2"))
+            .output()
+            .unwrap();
+        let git_dir = PathBuf::from(String::from_utf8(git_dir.stdout).unwrap().trim());
+        fs::write(
+            git_dir.join("treetop.json"),
+            serde_json::json!({ "version": 1, "base": "staging", "leased_at": 1 }).to_string(),
+        )
+        .unwrap();
+    });
+    // [2] alone, its title and rows, as the left column draws it.
+    let trees = |text: &str| -> String {
+        let rows = text.lines().skip_while(|l| !l.contains("[2] Trees"));
+        rows.take_while(|l| !l.contains("[3] Linear"))
+            .map(|l| l.chars().take(72).collect::<String>() + "\n")
+            .collect()
+    };
+    screen.wait_for("development's board, its tree alone", |text| {
+        let shown = trees(text);
+        shown.contains("[2] Trees · here · development ─")
+            && shown.contains("here-work")
+            && !shown.contains("here-hotfix")
+    });
+    screen.press("b");
+    screen.wait_for("staging's board, its tree alone", |text| {
+        let shown = trees(text);
+        shown.contains("[2] Trees · here · staging ─")
+            && shown.contains("here-hotfix")
+            && !shown.contains("here-work")
+            && text.contains("[1] Tree 2 · here-hotfix")
+    });
+    drop(screen);
+    let _ = fs::remove_dir_all(&root);
+}

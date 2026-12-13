@@ -44,12 +44,14 @@ Its top row has the three screens, Trees, Plan and Issues, with `▲` and how ma
 `2` to `4` give a panel the keys, from a panel or the window in Normal, and `1` gives them to the window; the bar names the panel with the keys, such as `PANEL 2`, and shows its keys.
 When the window's agent shows a question with choices, its bottom border offers them on the number keys, and pressing one answers it; a question that has just opened by itself takes no number for a moment.
 [3] Linear shows the issue the tree under the cursor works on, and follows it as it moves: its title, then a row each for its status, its priority with `bug` on one labelled so, who has it, and its project with how many of its issues are done; with no issue it is one row. The issue is the one the tree was picked up from or given with `I`, else the one its keel run's goal or its branch names in the issue source's team. Enter, or a click on it, reads it in the window's issue tab, where `l` goes on to its project and `h` back; `s` (`issue_status`), or a click on its status, changes its status, `c` (`issue_comment`) comments on it and `O` (`open_issue`) opens it in the browser. A change shows at once, and one refused is put back and says why. Every tree's issue is read together, on opening a workspace, after a change here and every five minutes; one that could not be read says so, and why.
-[4] Info shows the tree under the cursor, or the main checkout on its heading, and follows it as it moves, a row each: `tree`, its number and where it is; `branch`; `PR`, its label and what its plugin says of it, or `none yet`; `ports`, each port it serves with `shared to phone` or `on the internet` on one shared; `git`, `clean`, or how many files are changed and commits unpushed, `nothing` for none, with how far the main checkout is behind; `agent`, its name, whether it is working, idle or asks you, and how full its context is; and `run`, the keel run's playbook with `paused`, `2 decisions flagged` or `stale` where there is something, or `none`.
+[4] Info shows the tree under the cursor, the main checkout on its row, and follows it as it moves, a row each: `tree`, its number and where it is; `branch`; `PR`, its label and what its plugin says of it, or `none yet`; `ports`, each port it serves with `shared to phone` or `on the internet` on one shared; `git`, `clean`, or how many files are changed and commits unpushed, `nothing` for none, with how far the main checkout is behind; `agent`, its name, whether it is working, idle or asks you, and how full its context is; and `run`, the keel run's playbook with `paused`, `2 decisions flagged` or `stale` where there is something, or `none`.
 Enter shows the tree's info tab in the window, and the steps of its run are in the run tab.
-[2] Trees names the project whose trees it lists in its title, `[2] Trees · app`; `w`, or a click on that name, lists the workspaces to switch to another (see [Workspaces](#workspaces)).
-Its trees come first, then those on the Backburner or parked, then the free ones as one row of numbers, where `n` starts an agent in the lowest.
+[2] Trees names the project whose trees it lists and the base branch whose board it shows in its title, `[2] Trees · app · development`; `w`, or a click on that name, lists the workspaces to switch to another (see [Workspaces](#workspaces)).
+Each base branch the trees were cut from is a board of its own, and `b` (`base`) switches to the next one, the cursor on its first tree; treetop opens on the pool's base.
+Trees waiting on you on another board are counted after the base, `[2] Trees · app · development ▲2`.
+A board's trees come first, then those of its trees on the Backburner or parked; the free trees are not listed, and `N` leases one.
 Its table keeps only the `#` and AGENT columns, [4] Info and the window showing the rest.
-AGENT says why each held tree waits, `asks you`, `ci failed` or `agent died`, that it is `done`, or what its agent is doing, then its branch; a heading's name is in it too.
+AGENT says why each held tree waits, `asks you`, `ci failed` or `agent died`, that it is `done`, or what its agent is doing, then its branch; a shelf's heading's name is in it too.
 In a repository with ship plugins it says `merged` in place of anything but what waits on you, `closed`, `approved`, `changes` or `gate` in place of `done` or of an agent that is not at work, and `in review` or `checks` in place of one that is not at work.
 The bar shows the key that moves the PR of the tree under the cursor on: `F` sends a failure to its agent, `S` shows a ship run waiting on you, and `M` asks an approved PR's agent to `/merge squash` it.
 With trees marked, `z` and `x` park them or put them on the Backburner together, or bring them all back when all are there already, and the bar shows what the marked trees can be given.
@@ -60,7 +62,7 @@ On a screen under 120 columns or 31 rows the table layout shows instead, the tab
 
 | Key | Action | Does |
 |---|---|---|
-| Enter, `l` |  | give the keys to the chat of the agent in the tree under the cursor, in the window, in Normal, where Enter again starts Insert, starting a cold one again, else go to the tree itself (see [Agent chats](#agent-chats) and [Entering a tree](#entering-a-tree)); on a group's heading, fold the group or open it again, and on the main checkout's, open the chat of its agent when it has one |
+| Enter, `l` |  | give the keys to the chat of the agent in the tree under the cursor, in the window, in Normal, where Enter again starts Insert, starting a cold one again, else go to the tree itself (see [Agent chats](#agent-chats) and [Entering a tree](#entering-a-tree)); on a group's heading, fold the group or open it again |
 | `i` | `insert` | as Enter, but the chat's window gets the keys in Insert, ready to type to the agent at once |
 | `1` to `4` |  | give the keys to the window, [1], or to [2] Trees, [3] Linear or [4] Info, from a panel or the window in Normal; while the window's agent shows a question with choices, `1` to `9` from the window answer it instead; the table layout has no panels |
 | Ctrl+Q | `to_window` | (or F13 to F24, such as a Caps Lock remapped to F19) give the keys to the window, in Normal; from Insert, drop to Normal; from Normal, give them back to the panel that had them, or the table in the table layout; in the table layout with two windows, move them round the table, the left window and the right one (see [Normal and Insert](#normal-and-insert)) |
@@ -73,7 +75,7 @@ On a screen under 120 columns or 31 rows the table layout shows instead, the tab
 | `[` `]` | `prev_tab` `next_tab` | from a panel, the window in Normal, where `←` `→` do too, or the table in the table layout, step through the window's tabs: chat, shell, diff, PR, issue, run and info |
 | `t` | `go_to_tree` | go to the tree itself, even when its agent has a chat: its tmux pane or a window in it, else a shell there (see [Entering a tree](#entering-a-tree)) |
 | `I` | `issue` | open the issue the tree under the cursor works on, or the planning chat that made it; on a tree with none, pick one from the Issues list to record on it (see [Issues](#issues)) |
-| `n` | `new_agent` | start a new agent in the tree under the cursor: a free one is leased for it, on a branch named for the task, and a held one keeps its branch; on the main checkout's heading, start one in the main checkout, for work that needs no tree |
+| `n` | `new_agent` | start a new agent in the tree under the cursor: a held one keeps its branch; "New agent in the checkout" on Ctrl+P starts one in the main checkout, for work that needs no tree |
 | `N` | `new_tree` | start a new agent in a fresh tree, on a branch named for the task (see [New agents](#new-agents)) |
 | `m` | `message` | write a message to the agents in the marked trees, or the tree under the cursor |
 | `:` | `ask` | ask the assistant about the tree under the cursor, or write `@17 ...` for that tree's agent (see [The assistant](#the-assistant)) |
@@ -97,7 +99,8 @@ On a screen under 120 columns or 31 rows the table layout shows instead, the tab
 | `R` | `resume` | resume the tree's stopped or failed agent in the tree, with its conversation and the flags it was started with, rather than a fresh dispatch that loses them |
 | `H` | `hand_off` | hand the work of the tree's agent to a new agent in the same tree, on a handoff the old one writes and you read over first (see [Handoffs](#handoffs)) |
 | `S` | `ship` | start a ship run of the tree's branch, such as no-mistakes', after a dialog; on a run under way, show it |
-| `b` | `rename` | rename the branch of the tree under the cursor |
+| `b` | `base` | show the next base branch's board of trees |
+|  | `rename` | rename the branch of the tree under the cursor, from Ctrl+P |
 | `w` | `workspaces` | list the workspaces, from the panels, Plan, the table or a window in Normal, to switch to another: the pool of another repository treetop has been opened in |
 | `C` | `scratches` | scratch chats, tied to no tree: start one, open one, or delete one (see [Scratch chats](#scratch-chats)) |
 | Tab |  | go on to the next screen, Trees, Plan, then Issues, and from Issues back to Trees; in the table layout, to the Issues screen and back (see [Issues](#issues)) |
@@ -121,12 +124,14 @@ Where a tree has several, it names the most pressing live one, waiting on you, t
 The assistant is never a tree's agent.
 A Claude Code session under a config dir other than the default one is labelled with it, `● fix-login [keel]` for one under `~/.keel/claude` (see [Config](#config)).
 Its mark is `●` in bold when the tree's agent needs you, `✓` when it is done and `✗` when its process died, as on a restart (see [What agents say](#what-agents-say)), else the agent's own status: `●` busy, `○` idle, `◌` cold.
-The list is in groups, each under a heading with a blank line above it: a group per base the held trees were cut from (see [New agents](#new-agents)), the pool's base first and the rest by name, then Backburner, then the free trees, then Parked; in [2] Trees, Parked comes before the free trees.
-The repository's main checkout is no row of its own: it heads its branch's group, `main · main checkout`, with its ports, agent and git state.
+The list is one board per base the held trees were cut from (see [New agents](#new-agents)), a tree whose base is unknown on the pool's: the board's trees, then Backburner, then Parked, each under a heading with a blank line above it.
+`b` steps through the boards, the pool's base first and the rest by name, and `/` filters the board on show.
+The repository's main checkout is a row on its branch's board only while an agent works in it.
 treetop keeps it on its upstream: it fetches every five minutes, and whenever the shared refs move, as an agent's fetch or push moves them, it fast-forwards the checkout and says so on the status line.
-It only ever fast-forwards, and only a checkout on a branch with an upstream, with no tracked changes, no commits of its own and no agent busy in it; one it leaves shows how far behind it is as `⇣25` in its git state.
+It only ever fast-forwards, and only a checkout on a branch with an upstream, with no tracked changes, no commits of its own and no agent busy in it.
+One it leaves is said on the status line, once each time how far behind it is changes, with why: `main is 2 commits behind, not fast-forwarded: it has changes`, `it has commits of its own` or `an agent is busy in it`.
 `treetop serve` does the same, so the checkout keeps up while no terminal has treetop open.
-Work happens in trees, but `n` on that heading starts an agent in the main checkout itself, on whatever it has checked out and with no branch named for it, for work that needs no tree; Enter on the heading then opens its chat rather than folding the group.
+Work happens in trees, but "New agent in the checkout" on Ctrl+P starts an agent in the main checkout itself, on whatever it has checked out and with no branch named for it, for work that needs no tree; its row then opens its chat.
 The assistant is never shown there, and neither is a stopped session, since sessions run there in place are not its agent.
 Within a group, trees waiting on you come first, then those with the most recently active agent, so trees nobody has worked in for a while sink to the bottom.
 An agent's last activity is its latest report, or when its Claude Code transcript last grew.
@@ -505,7 +510,7 @@ The window names the tree and its branch in its border, and has its tabs in a ba
 
 - **chat**: the agent's chat, live, where an agent offers one.
 - **shell**: a shell in a held tree, live, in `$SHELL`, run in a terminal of treetop's own as a chat is; Ctrl+Q gives it the keys, and it keeps running behind the screen as a chat does, and while `w` is on another workspace, until treetop quits or the tree is returned.
-- **diff**: the tree's diff, as `D` shows it (see [The diff](#the-diff)), on a held tree; the main checkout's heading has no diff or PR tab, as `D` and `v` do nothing there.
+- **diff**: the tree's diff, as `D` shows it (see [The diff](#the-diff)), on a held tree; the main checkout's row has no diff or PR tab, as `D` and `v` do nothing there.
 - **PR**: the tree's PR, as `v` shows it (see [The PR view](#the-pr-view)), on a held tree, named with what the PR column says of it.
 - **issue**: in the panels, the issue the tree works on, with its text and comments, images by their names, and its project, with every issue's status; `h` and `l` go between them, and `s`, `c` and `O` are as in [3] Linear
 - **run**: the steps of the keel run that holds the tree, the one under way picked out, while an active or paused run holds it (see [keel runs](#keel-runs)).
@@ -616,7 +621,7 @@ The mouse wheel over a window scrolls what it shows, from the panels, or the tab
 
 treetop is where agents are sent out, and the assistant is who keeps track of them for you.
 
-`n` opens the compose box in the window, the one the cursor drives where there are two, for a new agent in the tree under the cursor: a free tree is leased for it with `treehouse lease`, and one already held is started in as it is.
+`n` opens the compose box in the window, the one the cursor drives where there are two, for a new agent in the tree under the cursor, started in as it is.
 `N` opens it for a new agent in a fresh tree from the pool instead, leased with `treehouse get --lease` when the job runs, so two quick dispatches never share one.
 `:` opens it to the assistant, about the tree under the cursor (see below).
 
@@ -707,8 +712,7 @@ On it, `←` and `→` step through the repository's branches, local and on orig
 Typing there narrows them to those that start with what you type, then those that contain it, ignoring case, and `←` and `→` step through the matches; Backspace and Ctrl+U widen them again.
 It only ever names a real branch: when what you type matches none, the line says so, and Enter keeps the box open until it does.
 treetop leases the tree with `treehouse get --lease --base <branch>` and records the base in the tree's `treetop.json`, so its diff goes against it and the info tab says `from <branch>`.
-`n` on a free tree cannot take a base, since `treehouse lease` takes the tree as it is.
-`b` renames the branch of the tree under the cursor, or names one on a detached HEAD.
+`rename`, from Ctrl+P or the key `[keys]` gives it, renames the branch of the tree under the cursor, or names one on a detached HEAD.
 
 The agent is `claude --bg --name <the task's first words> -- <task>`, which Claude Code's own agent view lists too; `TREETOP_NEW_AGENT` names another command, which gets the task as its last argument.
 An empty task starts the agent idle and opens its chat as soon as it shows up, so its first message is typed there.

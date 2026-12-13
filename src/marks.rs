@@ -400,53 +400,50 @@ pub mod tests {
         assert!(over_death.contains("● helper"), "{over_death}");
     }
 
-    #[test]
-    fn the_main_checkouts_heading_marks_what_its_cold_agent_left() {
-        let heading = |state: State| {
-            let mut app = app();
-            let mut main = tree(
-                "/repo/app",
-                "main",
-                "trunk",
-                vec![agent("on-main", "jm", Status::Cold)],
-            );
-            main.is_main = true;
-            main.status = "checkout".into();
-            app.trees.insert(0, main);
-            let mut reports = app.reports.clone();
-            reports.push(report("jm", "/repo/app", state, "Which?", 60));
-            app.apply_reports(reports);
-            crate::ui::tests::screen_lines(&app, 200, 40)
-                .into_iter()
-                .find(|l| l.contains("main checkout"))
-                .unwrap()
-        };
-        let died = heading(State::Failed);
-        assert!(died.contains("✗ on-main"), "{died}");
-        let asking = heading(State::Blocked);
-        assert!(asking.contains("● on-main"), "{asking}");
-    }
-
-    #[test]
-    fn the_main_checkouts_heading_shows_no_cold_agent_with_nothing_to_say() {
+    /// The fixture's pool on `main`, its checkout there holding one stopped
+    /// agent whose last report is `state`; the screen's lines.
+    fn with_cold_agent_in_the_checkout(state: State) -> Vec<String> {
         let mut app = app();
+        app.base = Some("main".into());
         let mut main = tree(
             "/repo/app",
             "main",
-            "trunk",
+            "main",
             vec![agent("on-main", "jm", Status::Cold)],
         );
         main.is_main = true;
         main.status = "checkout".into();
         app.trees.insert(0, main);
         let mut reports = app.reports.clone();
-        reports.push(report("jm", "/repo/app", State::Working, "Building", 60));
+        reports.push(report("jm", "/repo/app", state, "Which?", 60));
         app.apply_reports(reports);
-        let heading = crate::ui::tests::screen_lines(&app, 200, 40)
-            .into_iter()
-            .find(|l| l.contains("main checkout"))
-            .unwrap();
-        assert!(!heading.contains("on-main"), "{heading}");
+        crate::ui::tests::screen_lines(&app, 200, 40)
+    }
+
+    #[test]
+    fn the_main_checkout_is_a_row_marked_with_what_its_cold_agent_left() {
+        let row = |state: State| {
+            with_cold_agent_in_the_checkout(state)
+                .into_iter()
+                .find(|l| l.contains("on-main"))
+                .expect("the checkout's row")
+        };
+        let died = row(State::Failed);
+        assert!(died.contains("✗ on-main"), "{died}");
+        let asking = row(State::Blocked);
+        assert!(asking.contains("● on-main"), "{asking}");
+    }
+
+    #[test]
+    fn the_main_checkout_is_no_row_for_a_cold_agent_that_needs_nothing() {
+        for state in [State::Working, State::Done] {
+            let lines = with_cold_agent_in_the_checkout(state);
+            assert!(
+                !lines.iter().any(|l| l.contains("on-main")),
+                "{state:?}: {}",
+                lines.join("\n")
+            );
+        }
     }
 
     #[test]

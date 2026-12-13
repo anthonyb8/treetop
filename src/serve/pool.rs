@@ -19,7 +19,8 @@ pub fn pool_json(app: &App, workspace: &str) -> Value {
     let main = app.trees.iter().find(|t| t.is_main);
     let mut needs_you = Vec::new();
     let mut groups = Vec::new();
-    for base in app.bases_in_use() {
+    let bases = bases(app);
+    for base in &bases {
         let group = Group::Base(base.clone());
         let mut cards = Vec::new();
         for tree in members(app, &group) {
@@ -30,7 +31,7 @@ pub fn pool_json(app: &App, workspace: &str) -> Value {
             }
         }
         let checkout = main
-            .filter(|m| m.branch.as_deref() == Some(base.as_str()))
+            .filter(|m| m.branch.as_ref() == Some(base))
             .map(|m| json!({ "ports": m.ports(), "git": git(m) }));
         if cards.is_empty() && checkout.is_none() {
             continue;
@@ -55,10 +56,28 @@ pub fn pool_json(app: &App, workspace: &str) -> Value {
         "needs_you": needs_you,
         "groups": groups,
         "backburner": shelf(Group::Backburner),
-        "free": members(app, &Group::Free).len(),
+        "free": app.trees.iter().filter(|t| !t.is_held()).count(),
         "parked": shelf(Group::Parked),
-        "bases": app.bases_in_use(),
+        "bases": bases,
     })
+}
+
+/// The bases the phone groups trees under: each one with a board in [2],
+/// and the main checkout's branch, whose group carries the checkout's ports
+/// and git state whether or not an agent works there.
+fn bases(app: &App) -> Vec<String> {
+    let mut bases = app.bases_in_use();
+    let branch = app
+        .trees
+        .iter()
+        .find(|t| t.is_main)
+        .and_then(|t| t.branch.clone());
+    if let Some(branch) = branch.filter(|b| !bases.contains(b)) {
+        bases.push(branch);
+        // The pool's first, as [2]'s boards are, then by name.
+        bases.sort_by_key(|b| (Some(b) != app.base.as_ref(), b.clone()));
+    }
+    bases
 }
 
 /// Seconds since the epoch, which `active_ago` counts back from.
@@ -346,6 +365,29 @@ pub(super) mod tests {
         // Tree 12's agent sits idle after its turn: done, not just idle.
         assert_eq!(marks, ["busy", "done", "no-agent"]);
         assert_eq!(json["free"], 1);
+    }
+
+    #[test]
+    fn the_checkouts_branch_keeps_its_group_with_no_agent_and_no_trees_there() {
+        // ANB-165 gave [2] a board per base and the checkout a row only while
+        // an agent works there; the phone still shows it on its branch.
+        let mut app = pool();
+        app.base = Some("development".into());
+        let mut main = crate::pool::main_tree(std::path::Path::new("/repo"));
+        main.branch = Some("feature/spike".into());
+        let mut trees = app.trees.clone();
+        trees.insert(0, main);
+        app.set_trees(trees);
+        let json = pool_json(&app, "app");
+        let group = json["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|g| g["base"] == "feature/spike")
+            .unwrap_or_else(|| panic!("no group for the checkout's branch: {json:#}"));
+        assert_eq!(group["checkout"]["git"], "unknown");
+        assert!(group["checkout"]["ports"].is_array());
+        assert_eq!(json["bases"], json!(["development", "feature/spike"]));
     }
 
     /// The fields an interface in `web/src/api.ts` declares itself, by

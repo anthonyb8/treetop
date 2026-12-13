@@ -111,7 +111,7 @@ const HELP: [(&str, &[HelpRow]); 7] = [
                 &[Bound(Action::Park), Bound(Action::FoldParked)],
                 "park, fold Parked",
             ),
-            (&[Bound(Action::Rename)], "rename branch"),
+            (&[Bound(Action::Base)], "next base's board"),
             (&[Bound(Action::Filter)], "filter"),
             (&[Fixed("Esc")], "clear filter, marks"),
         ],
@@ -239,7 +239,7 @@ const PANELS_HELP: [(&str, &[HelpRow]); 9] = [
                 &[Bound(Action::Park), Bound(Action::FoldParked)],
                 "park, fold Parked",
             ),
-            (&[Bound(Action::Rename)], "rename branch"),
+            (&[Bound(Action::Base)], "next base's board"),
             (&[Bound(Action::Filter)], "filter"),
             (&[Fixed("Esc")], "clear filter, marks"),
         ],
@@ -427,6 +427,10 @@ pub fn draw(
                         title.push(Span::styled(
                             project_label(app, area),
                             fg(theme().special).add_modifier(Modifier::BOLD),
+                        ));
+                        title.push(Span::styled(
+                            waiting_mark(app),
+                            fg(theme().warning).add_modifier(Modifier::BOLD),
                         ));
                     }
                     if let (Panel::Linear, Some(key)) = (panel, app.shown_issue()) {
@@ -888,8 +892,8 @@ fn agent_style(status: Option<Status>) -> (&'static str, Style) {
 fn agent_cell(app: &App, tree: &Tree) -> Cell<'static> {
     let agents = App::agents_of(tree);
     let said = crate::marks::said(app, tree);
-    // The main checkout hides its cold agents, unless the lists have one
-    // in them: then its newest stands for it, with their mark.
+    // The main checkout hides its stopped agents, unless one left word
+    // that needs you: then its newest stands for it, with that mark.
     let newest_cold = || {
         tree.agents
             .iter()
@@ -897,8 +901,9 @@ fn agent_cell(app: &App, tree: &Tree) -> Cell<'static> {
             .max_by_key(|a| a.active_at)
     };
     let Some(first) = agents.first().copied().or_else(|| {
-        said.filter(|s| *s != crate::marks::Said::Other)
-            .and_then(|_| newest_cold())
+        (tree.is_main && app.cold_needs_you(tree))
+            .then(newest_cold)
+            .flatten()
     }) else {
         return if tree.is_held() && !tree.is_main && app.is_agents_read {
             Cell::from("no agent").style(fg(theme().muted))
@@ -1082,11 +1087,7 @@ fn panel_row(
 /// stands once that has stopped; None where the pool's status says more: an
 /// action on it, or a tree nobody holds.
 fn state_said(app: &App, tree: &Tree, why: &HashMap<PathBuf, Kind>) -> Option<(String, Style)> {
-    if app.jobs.contains_key(&tree.path)
-        || app.is_handing_off(&tree.path)
-        || !tree.is_held()
-        || tree.is_main
-    {
+    if app.jobs.contains_key(&tree.path) || app.is_handing_off(&tree.path) || !tree.is_held() {
         return None;
     }
     let stage = tree.ship.as_ref().map(|s| s.stage);
@@ -1879,51 +1880,6 @@ fn agent_room(app: &App, area: Rect) -> usize {
     usize::from(area.width.saturating_sub(fixed + spaces))
 }
 
-/// The free trees' row in [2] Trees: how many, in the AGENT column, their
-/// numbers drawn after it by `draw_free`.
-fn free_row(free: &[&Tree]) -> Vec<Cell<'static>> {
-    let t = theme();
-    let mut cells = vec![Cell::from("▸").style(fg(t.accent))];
-    cells.resize(5, Cell::from(""));
-    cells.push(Cell::from(format!("free · {}", free.len())).style(fg(t.muted)));
-    cells
-}
-
-/// The free trees' numbers on their row, the `at`th of the table drawn on
-/// `area` with `state`: as many as fit to its right end.
-fn draw_free(frame: &mut Frame, area: Rect, at: usize, state: &TableState, free: &[&Tree]) {
-    // The mark and number columns, the space after each, and room for how
-    // many are free.
-    const BEFORE: u16 = 1 + 1 + 4 + 1 + 12 + 1;
-    let Some(row) = at
-        .checked_sub(state.offset())
-        .and_then(|row| u16::try_from(row).ok())
-        // Under the header.
-        .map(|row| row + 1)
-        .filter(|row| *row < area.height)
-    else {
-        return;
-    };
-    let at = Rect {
-        x: area.x + BEFORE.min(area.width),
-        y: area.y + row,
-        width: area.width.saturating_sub(BEFORE),
-        height: 1,
-    };
-    let room = usize::from(at.width);
-    let mut numbers = String::new();
-    for (n, tree) in free.iter().enumerate() {
-        let next = format!("{}○ {}", if n == 0 { "" } else { "  " }, tree.name);
-        let more = if n + 1 == free.len() { 0 } else { 2 };
-        if Line::raw(numbers.as_str()).width() + Line::raw(next.as_str()).width() + more > room {
-            numbers.push_str(" …");
-            break;
-        }
-        numbers.push_str(&next);
-    }
-    frame.render_widget(Paragraph::new(numbers).style(fg(theme().muted)), at);
-}
-
 /// Only the cells of the columns drawn, a heading's missing ones blank.
 fn pick_cells(
     columns: &[(&'static str, Constraint, usize)],
@@ -1940,11 +1896,26 @@ fn pick_cells(
         .collect()
 }
 
-/// [2] Trees' title after its name: the project whose trees it lists, as
-/// much of it as `area`, the panel's, has room for.
+/// [2] Trees' title after its name: the project whose trees it lists and
+/// the base whose board it shows, as much of them as `area`, the panel's,
+/// has room for beside `waiting_mark`.
 fn project_label(app: &App, area: Rect) -> String {
-    let room = usize::from(area.width.saturating_sub(TREES_TITLE + 4));
-    format!("· {} ", fit(&crate::workspaces::name(&app.checkout), room))
+    let mark = u16::try_from(Line::raw(waiting_mark(app)).width()).unwrap_or(u16::MAX);
+    let room = usize::from(area.width.saturating_sub(TREES_TITLE + 4 + mark));
+    let mut label = crate::workspaces::name(&app.checkout);
+    if let Some(base) = app.board().filter(|base| !base.is_empty()) {
+        label.push_str(&format!(" · {base}"));
+    }
+    format!("· {} ", fit(&label, room))
+}
+
+/// How many trees wait on you on the other boards, after the base in
+/// [2] Trees' title; empty while none do.
+fn waiting_mark(app: &App) -> String {
+    match app.waiting_elsewhere() {
+        0 => String::new(),
+        n => format!("▲{n} "),
+    }
 }
 
 /// [2] Trees' title up to the project: ` [2] Trees ` inside the corner.
@@ -1980,7 +1951,6 @@ fn draw_table(frame: &mut Frame, app: &App, area: Rect, fold: bool, compact: boo
     let mut rows: Vec<Row> = Vec::new();
     let mut selected = 0;
     let kept = fold.then(|| zoomed_rows(app));
-    let mut free_at = None;
     for (at, list_row) in app.rows().into_iter().enumerate() {
         if kept.as_ref().is_some_and(|kept| !kept.contains(&at)) {
             continue;
@@ -2002,20 +1972,13 @@ fn draw_table(frame: &mut Frame, app: &App, area: Rect, fold: bool, compact: boo
             } else {
                 Style::new()
             }),
-            // The panels layout keeps the free trees on one row, by number.
-            ListRow::Heading {
-                group: Group::Free, ..
-            } if compact => {
-                free_at = Some(rows.len());
-                Row::new(pick(free_row(&app.free_trees())))
-            }
             ListRow::Heading {
                 group,
                 count,
                 waiting,
                 is_folded,
             } => {
-                let mut cells = heading_row(app, &group, count, waiting, is_folded);
+                let mut cells = heading_row(&group, count, waiting, is_folded);
                 // The panels name the group in their AGENT column.
                 if compact {
                     const BRANCH: usize = 4;
@@ -2033,14 +1996,10 @@ fn draw_table(frame: &mut Frame, app: &App, area: Rect, fold: bool, compact: boo
         .row_highlight_style(t.cursor);
     let mut state = TableState::default().with_selected(Some(selected));
     frame.render_stateful_widget(table, area, &mut state);
-    if let Some(at) = free_at {
-        draw_free(frame, area, at, &state, &app.free_trees());
-    }
 }
 
 /// In a double, the marks of the windows showing `tree`, left then right,
-/// for its row or, for the main checkout, its heading; a tree in both
-/// carries both.
+/// for its row; a tree in both carries both.
 fn window_marks(app: &App, tree: &Tree) -> Span<'static> {
     // Zoomed to the table no window shows, so no tree is marked.
     let marks: String = app
@@ -2059,11 +2018,6 @@ fn window_marks(app: &App, tree: &Tree) -> Span<'static> {
     Span::styled(marks, fg(theme().title))
 }
 
-/// A group's heading: folded or open, which group, and how many trees it
-/// holds. A base's names its branch in the BRANCH column, wide enough for
-/// any name, and the main checkout's branch carries the checkout itself,
-/// with its ports, agents and git state in their columns. A folded heading
-/// says how many of its trees wait on you instead of naming an agent.
 /// A shelf's heading's words, shortened whole to `room` columns in [2] Trees.
 fn shelf_words(group: &Group, count: usize, room: usize) -> Option<Cell<'static>> {
     let words = match group {
@@ -2074,78 +2028,32 @@ fn shelf_words(group: &Group, count: usize, room: usize) -> Option<Cell<'static>
     Some(Cell::from(fit(&words, room)).style(fg(theme().muted)))
 }
 
-fn heading_row(
-    app: &App,
-    group: &Group,
-    count: usize,
-    waiting: usize,
-    is_folded: bool,
-) -> Vec<Cell<'static>> {
+/// A group's heading: folded or open, which group, and how many trees it
+/// holds. A folded heading says how many of its trees wait on you instead
+/// of naming an agent.
+fn heading_row(group: &Group, count: usize, waiting: usize, is_folded: bool) -> Vec<Cell<'static>> {
     let t = theme();
     let glyph = if is_folded { "▸" } else { "▾" };
-    let main = app
-        .trees
-        .iter()
-        .find(|tree| tree.is_main)
-        .filter(|tree| matches!(group, Group::Base(b) if tree.branch.as_ref() == Some(b)));
-    let (label, mut name) = match group {
-        Group::Base(base) => (
-            "base",
-            vec![
-                Span::styled(
-                    if base.is_empty() {
-                        "trees".to_string()
-                    } else {
-                        base.clone()
-                    },
-                    fg(t.title).add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(format!("  {count}"), fg(t.muted)),
-            ],
-        ),
-        Group::Backburner => (
-            "backburner",
-            vec![Span::styled(format!("{count} not now"), fg(t.muted))],
-        ),
-        Group::Free => (
-            "free",
-            vec![Span::styled(format!("{count} not leased"), fg(t.muted))],
-        ),
-        Group::Parked => (
-            "parked",
-            vec![Span::styled(format!("{count} set aside"), fg(t.muted))],
-        ),
+    let (label, name) = match group {
+        // A board's own trees are under its title, not a heading.
+        Group::Base(base) => ("base", format!("{base}  {count}")),
+        Group::Backburner => ("backburner", format!("{count} not now")),
+        Group::Parked => ("parked", format!("{count} set aside")),
     };
-    if let Some(main) = main {
-        name.push(Span::styled("  · main checkout", fg(t.muted)));
-        name.push(Span::raw(" "));
-        name.push(window_marks(app, main));
-    }
     let waits = if is_folded && waiting > 0 {
         Cell::from(format!("● {waiting} waiting on you"))
             .style(fg(t.warning).add_modifier(Modifier::BOLD))
-    } else if let Some(main) = main {
-        agent_cell(app, main)
     } else {
         Cell::from("")
     };
-    let mut cells = vec![
+    vec![
         Cell::from(glyph).style(fg(t.accent)),
         Cell::from(""),
         Cell::from(label).style(fg(t.muted)),
         Cell::from(""),
-        Cell::from(Line::from(name)),
+        Cell::from(name).style(fg(t.muted)),
         waits,
-    ];
-    if let Some(main) = main {
-        // In the places a tree's row has them, after its RUN where there is one.
-        if !app.runs.is_empty() {
-            cells.push(Cell::from(""));
-        }
-        cells.push(ports_cell(app, main));
-        cells.push(git_cell(main, app.behind));
-    }
-    cells
+    ]
 }
 
 /// Where the tree is, who holds it, its agents, ports and processes.
@@ -2440,21 +2348,7 @@ fn footer_left(app: &App, is_panels: bool, room: usize) -> Line<'static> {
         if !app.is_inserting() && !help.is_empty() {
             keys.push((help, "help"));
         }
-        // On the row of free trees, the one a new agent takes.
         let on_trees = app.panel == Panel::Trees && !app.is_window_focused && !app.is_plan;
-        let is_free = on_trees && app.current_heading() == Some(Group::Free);
-        let first = app.free_trees().first().map(|tree| tree.name.clone());
-        let starts = first
-            .filter(|_| is_free)
-            .map(|name| format!("new agent in {name}"));
-        let new_agent = app.keymap.label(Action::NewAgent);
-        for (key, does) in &mut keys {
-            if let Some(starts) = &starts
-                && *key == new_agent
-            {
-                *does = starts;
-            }
-        }
         // On a tree, the key that moves its PR on, after the cursor's own.
         let is_one = on_trees && app.marked.is_empty();
         let ship = app.current().and_then(|tree| tree.ship.as_ref());
@@ -8074,6 +7968,7 @@ mod sidebar_tests {
         agent.status = Some(Status::Busy);
         app.trees = vec![Tree {
             path: "/p/1/app".into(),
+            status: "leased".into(),
             holder: Some("keel:fix/retry".into()),
             agents: vec![agent],
             ..tree()
@@ -9598,30 +9493,6 @@ mod window_tests {
     }
 
     #[test]
-    fn the_main_checkouts_heading_carries_its_windows_mark() {
-        let mut app = on("4");
-        let mut main = crate::pool::main_tree(std::path::Path::new("/pool/main"));
-        main.branch = Some("main".into());
-        app.base = Some("main".into());
-        app.trees.insert(0, main);
-        app.selected = 0;
-        assert!(
-            app.main_under_cursor().is_some(),
-            "the cursor is on its heading"
-        );
-        app.handle_key(ratatui::crossterm::event::KeyEvent::new(
-            ratatui::crossterm::event::KeyCode::Char('\\'),
-            ratatui::crossterm::event::KeyModifiers::CONTROL,
-        ));
-        let shown = lines(&drawn(&app, 200, 50));
-        let heading = shown
-            .iter()
-            .find(|l| l.contains("main checkout") && l.starts_with("│▾"))
-            .unwrap_or_else(|| panic!("{}", shown.join("\n")));
-        assert!(heading.contains('◧'), "{heading}");
-    }
-
-    #[test]
     fn the_two_windows_are_the_same_width_so_one_chat_size_fits_both() {
         let mut app = on("4");
         app.handle_key(ratatui::crossterm::event::KeyEvent::new(
@@ -9890,7 +9761,11 @@ mod window_tests {
     fn a_renames_cursor_moves_onto_the_branchs_issue_id() {
         use ratatui::crossterm::event::{KeyCode, KeyEvent};
         let mut app = on("4");
-        app.handle_key(KeyEvent::from(KeyCode::Char('b')));
+        app.open_palette();
+        for c in "rename".chars() {
+            app.handle_key(KeyEvent::from(KeyCode::Char(c)));
+        }
+        app.handle_key(KeyEvent::from(KeyCode::Enter));
         app.handle_key(KeyEvent::from(KeyCode::Home));
         for _ in 0.."me/".len() {
             app.handle_key(KeyEvent::from(KeyCode::Right));
@@ -10021,8 +9896,6 @@ mod panels_tests {
         let trees = row("[2] Trees");
         let (linear, info) = (row("[3] Linear"), row("[4] Info"));
         assert!(trees < linear && linear < info);
-        // On a heading the window has no tree, and is still [1].
-        assert!(shown[trees].contains("┌ [1] ─"), "{}", shown[trees]);
         assert!(shown[trees].find("[1]").unwrap() > shown[trees].find("[2]").unwrap());
         // [2] holds the table, its trees between it and [3].
         let branch = row("me/help-columns");
@@ -10916,27 +10789,31 @@ mod panels_tests {
     }
 
     #[test]
-    fn the_bar_names_the_free_tree_a_new_agent_takes_on_their_row() {
-        let mut app = panels();
-        for name in ["12", "9"] {
-            let path = format!("/pool/f{name}");
-            let mut tree = crate::marks::tests::tree(&path, name, "", Vec::new());
-            tree.status = "available".into();
-            app.trees.push(tree);
-        }
-        let bar = |app: &App| screen(app, 200, 46).pop().unwrap();
-        assert!(bar(&app).contains("n new agent  "), "{}", bar(&app));
-        let is_free = |row: &ListRow| {
-            matches!(
-                row,
-                ListRow::Heading {
-                    group: Group::Free,
-                    ..
-                }
-            )
+    fn the_trees_title_names_the_boards_base_and_counts_those_waiting_on_the_others() {
+        use ratatui::crossterm::event::{KeyCode, KeyEvent};
+        let mut app = in_panels();
+        app.base = Some("development".into());
+        // Tree 4 asks a question, on staging's board; tree 9's agent died,
+        // on development's.
+        let four = app.trees.iter_mut().find(|t| t.name == "4").unwrap();
+        four.sidecar.as_mut().unwrap().base = Some("staging".into());
+        let title = |app: &App| {
+            screen(app, 160, 46)
+                .into_iter()
+                .find(|l| l.contains("[2] Trees"))
+                .unwrap()
         };
-        app.selected = app.rows().iter().position(is_free).unwrap();
-        assert!(bar(&app).contains("n new agent in 9  "), "{}", bar(&app));
+        let shown = title(&app);
+        assert!(
+            shown.contains("┌ [2] Trees · main-app · development ▲1 ─"),
+            "{shown}"
+        );
+        app.handle_key(KeyEvent::from(KeyCode::Char('b')));
+        let shown = title(&app);
+        assert!(
+            shown.contains("┌ [2] Trees · main-app · staging ▲1 ─"),
+            "tree 9's agent died on development's: {shown}"
+        );
     }
 
     #[test]
@@ -10949,17 +10826,6 @@ mod panels_tests {
         for keys in ["r return them", "m message them", "z park", "x backburner"] {
             assert!(bar.contains(keys), "{keys}: {bar}");
         }
-    }
-
-    #[test]
-    fn this_workspaces_free_trees_are_one_row_of_numbers_after_the_shelved() {
-        let mut app = panels();
-        app.trees[1].status = "available".into();
-        app.trees[1].name = "5".into();
-        let all = screen(&app, 160, 46).join("\n");
-        let row = all.lines().find(|l| l.contains("free ")).unwrap();
-        assert!(row.contains("○ 5") && !row.contains("○ 2"), "{all}");
-        assert!(!all.contains("not leased"), "{all}");
     }
 
     #[test]
@@ -11274,7 +11140,13 @@ mod panels_tests {
         let before = heights(&app);
         app.select_tree("4");
         assert_eq!(heights(&app), before);
-        app.selected = 0;
+        // On a heading, no tree.
+        app.trees[0].sidecar.as_mut().unwrap().parked = true;
+        app.selected = app
+            .rows()
+            .iter()
+            .position(|r| matches!(r, ListRow::Heading { .. }))
+            .unwrap();
         let rows = panel_rows(&screen(&app, 160, 46), "[3] Linear").join("\n");
         assert!(rows.contains("pick a tree to see its issue"), "{rows}");
     }
@@ -11482,44 +11354,6 @@ mod panels_tests {
     }
 
     #[test]
-    fn the_free_row_says_how_many_and_that_it_leaves_some_out() {
-        let free = |app: &mut App, n: usize| {
-            for at in 0..n {
-                let mut tree = crate::marks::tests::tree(
-                    &format!("/pool/f{at}"),
-                    &format!("{}", 20 + at),
-                    "",
-                    Vec::new(),
-                );
-                tree.status = "available".into();
-                app.trees.push(tree);
-            }
-        };
-        let row = |app: &App, width: u16| {
-            panel_rows(&screen(app, width, 46), "[2] Trees")
-                .into_iter()
-                .find(|l| l.contains("free"))
-                .unwrap()
-        };
-        let mut app = panels();
-        free(&mut app, 2);
-        let all = row(&app, 160);
-        assert!(
-            all.contains("free · 2") && all.contains("○ 20  ○ 21"),
-            "{all}"
-        );
-        assert!(!all.contains('…'), "{all}");
-        free(&mut app, 28);
-        for width in [120, 160, 220] {
-            let cut = row(&app, width);
-            assert!(
-                cut.contains("free · 30") && cut.contains('…'),
-                "{width}: {cut}"
-            );
-        }
-    }
-
-    #[test]
     fn nothing_the_panels_say_is_cut_mid_word() {
         let mut app = in_panels();
         for width in [120, 135, 150, 160, 200] {
@@ -11541,12 +11375,6 @@ mod panels_tests {
                 "{width}: {bar}"
             );
         }
-        // The main checkout's heading says so whole.
-        let mut main = crate::marks::tests::tree("/code/main", "main", "main", Vec::new());
-        main.is_main = true;
-        app.trees.push(main);
-        let trees = panel_rows(&screen(&app, 120, 45), "[2] Trees").join("\n");
-        assert!(trees.contains("main  0  · main checkout"), "{trees}");
         // A tree's branch and what waits on it.
         app.trees[0].branch = Some("me/a-branch-far-too-long-for-the-column-it-is-in".into());
         let trees = panel_rows(&screen(&app, 120, 45), "[2] Trees").join("\n");
@@ -11562,28 +11390,11 @@ mod panels_tests {
     }
 
     #[test]
-    fn headings_and_titles_are_cut_where_they_say_so_and_the_free_row_takes_the_room() {
+    fn headings_and_titles_are_cut_where_they_say_so() {
         let mut app = panels();
-        for at in 0..4 {
-            let mut tree = crate::marks::tests::tree(
-                &format!("/pool/f{at}"),
-                &format!("{}", 10 + at),
-                "",
-                Vec::new(),
-            );
-            tree.status = "available".into();
-            app.trees.push(tree);
-        }
-        let free = panel_rows(&screen(&app, 120, 31), "[2] Trees").join("\n");
-        let mut tall = panel_rows(&screen(&app, 120, 60), "[2] Trees").join("\n");
-        assert!(
-            free.contains("free · 4") || tall.contains("free · 4"),
-            "{tall}"
-        );
-        assert!(tall.contains("○ 10  ○ 11  ○ 12  ○ 13"), "{tall}");
         app.trees[0].sidecar.as_mut().unwrap().parked = true;
         app.is_parked_shut = true;
-        tall = panel_rows(&screen(&app, 120, 60), "[2] Trees").join("\n");
+        let tall = panel_rows(&screen(&app, 120, 60), "[2] Trees").join("\n");
         assert!(
             tall.contains("1 set asi…") || tall.contains("1 set aside"),
             "{tall}"
@@ -12022,9 +11833,9 @@ mod panels_tests {
     }
 
     /// [4] Info names what a tree has none of yet, rather than leave a gap,
-    /// and on the main checkout's heading is of the checkout itself.
+    /// and on the main checkout's row is of the checkout itself.
     #[test]
-    fn info_says_none_for_what_a_tree_lacks_and_is_of_the_checkout_on_its_heading() {
+    fn info_says_none_for_what_a_tree_lacks_and_is_of_the_checkout_on_its_row() {
         let mut app = panels();
         app.trees[1].work = Some(Work::default());
         app.select_tree("2");
@@ -12041,15 +11852,17 @@ mod panels_tests {
                 assert!(info.contains(line), "{width}x{height}: {line}\n{info}");
             }
         }
-        let mut main = crate::marks::tests::tree("/code/main", "main", "main", Vec::new());
+        // An agent at work puts the checkout on its branch's board.
+        let busy = crate::marks::tests::agent("why", "j9", crate::agents::Status::Busy);
+        let mut main = crate::marks::tests::tree("/code/main", "main", "main", vec![busy]);
         main.is_main = true;
         main.work = Some(Work::default());
         app.trees.push(main);
         app.behind = 4;
         app.select_tree("main");
         assert!(
-            app.main_under_cursor().is_some(),
-            "on the checkout's heading"
+            app.current().is_some_and(|t| t.is_main),
+            "on the checkout's row"
         );
         let info = panel_rows(&screen(&app, 160, 46), "[4] Info").join("\n");
         for line in [
@@ -12114,52 +11927,6 @@ mod panels_tests {
     }
 
     #[test]
-    fn the_main_checkouts_heading_has_its_git_under_its_column_in_the_table_alone() {
-        let mut app = panels();
-        let mut main = crate::marks::tests::tree("/code/main", "main", "main", Vec::new());
-        main.is_main = true;
-        main.work = Some(Work {
-            unpushed: 3,
-            ..Work::default()
-        });
-        app.trees.push(main);
-        let under = |app: &mut App, width: u16, layout: Look| {
-            app.look = layout;
-            app.show_panels(layout == Look::Panels);
-            let shown = screen(app, width, 46);
-            let header = shown.iter().find(|l| l.contains("BRANCH")).unwrap().clone();
-            let heading = shown.iter().find(|l| l.contains("main  ")).unwrap().clone();
-            let at = |line: &str, text: &str| line.find(text).map(|at| line[..at].chars().count());
-            (at(&header, "GIT"), at(&heading, "⇡3"))
-        };
-        let path = app.trees[0].path.clone();
-        app.runs.insert(
-            path.clone(),
-            crate::keel::Run {
-                tree: path,
-                playbook: "issue".into(),
-                goal: String::new(),
-                state: "active".into(),
-                steps: Vec::new(),
-                current: None,
-                attention: 0,
-                stale: false,
-                started_at: None,
-            },
-        );
-        app.ship_plugins = vec![crate::plugin::Plugin::Builtin("github")];
-        let (git, value) = under(&mut app, 220, Look::Table);
-        assert!(git.is_some() && git == value, "{git:?} {value:?}");
-        // The panels' rows have no git state, [4] Info having it.
-        for width in [120, 182] {
-            app.look = Look::Panels;
-            app.show_panels(true);
-            let rows = panel_rows(&screen(&app, width, 46), "[2] Trees").join("\n");
-            assert!(rows.contains("main  ") && !rows.contains("⇡3"), "{rows}");
-        }
-    }
-
-    #[test]
     fn in_insert_the_bar_says_how_to_leave_it_and_offers_no_key_that_would_be_typed() {
         let mut app = panels();
         app.selected = 1;
@@ -12176,7 +11943,7 @@ mod panels_tests {
         let mut chat = plan_chat("j1", "plan 1");
         chat.issues = vec!["ANB-41".into()];
         app.plan_chats = vec![chat];
-        app.selected = 1;
+        app.select_tree("4");
         let shown = screen(&app, 160, 46).join("\n");
         assert!(shown.contains("· ANB-41 from plan 1 (I)"), "{shown}");
     }

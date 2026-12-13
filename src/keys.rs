@@ -158,7 +158,8 @@ actions! {
     Ship "ship" [Trees] ["S"] "Start a ship run of the tree";
     Merge "merge" [Trees] ["M"] "Ask the tree's agent to merge its approved PR";
     Return "return" [Trees] ["r"] "Return the tree to the pool";
-    Rename "rename" [Trees] ["b"] "Rename the branch of the tree";
+    Rename "rename" [Trees] [] "Rename the branch of the tree";
+    Base "base" [Trees] ["b"] "The next base branch's board of trees";
     Mark "mark" [Trees] ["space"] "Mark the tree";
     Park "park" [Trees] ["z"] "Park the tree";
     FoldParked "fold_parked" [Trees] ["Z"] "Fold Parked, or open it";
@@ -963,7 +964,8 @@ pub(crate) mod tests {
     #[test]
     fn treetops_own_keys_pass_its_own_checks() {
         let keymap = Keymap::new(&BTreeMap::new()).unwrap();
-        for action in Action::ALL {
+        // rename gave its key to base and is on the palette alone.
+        for action in Action::ALL.iter().filter(|a| **a != Action::Rename) {
             assert!(
                 !keymap.keys(*action).is_empty(),
                 "{} has a key",
