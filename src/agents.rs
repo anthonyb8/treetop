@@ -99,9 +99,12 @@ pub struct Agent {
     /// When it last worked, in seconds since the epoch, where its source
     /// can tell.
     pub active_at: Option<u64>,
-    /// When it was last given a prompt typed to it, in seconds since the
-    /// epoch, where that is known: what answers what it asked.
+    /// When what it asked was last answered, by a prompt typed to it or a
+    /// tool call it made since, in seconds since the epoch, where that is
+    /// known.
     pub answered_at: Option<u64>,
+    /// Its last message, in its own words, where its source can tell.
+    pub said: Option<String>,
     /// How full its context window is, where its source can tell.
     pub context: Option<Context>,
     /// The tokens its session has spent, where its source can tell.
@@ -136,6 +139,7 @@ fn from_plugin(plugin: &str, seen: Seen) -> Sighting {
         plugin: Some(plugin.to_string()),
         active_at: seen.active_at,
         answered_at: seen.answered_at,
+        said: seen.said,
         context: seen.context,
         spend: seen.spend,
         label: seen.label,
@@ -281,6 +285,7 @@ mod tests {
             plugin: None,
             active_at: None,
             answered_at: None,
+            said: None,
             context: None,
             spend: None,
             label: None,
@@ -351,6 +356,7 @@ mod tests {
                     attach: None,
                     active_at: None,
                     answered_at: None,
+                    said: None,
                     context: None,
                     spend: None,
                     label: None,
@@ -403,6 +409,7 @@ mod tests {
                     attach: None,
                     active_at: None,
                     answered_at: None,
+                    said: None,
                     context: None,
                     spend: None,
                     label: None,
@@ -460,6 +467,7 @@ mod tests {
                     attach: None,
                     active_at: None,
                     answered_at: None,
+                    said: None,
                     context: None,
                     spend: None,
                     label: None,
@@ -522,6 +530,7 @@ mod tests {
                 attach: None,
                 active_at: None,
                 answered_at: None,
+                said: None,
                 context: None,
                 spend: None,
                 label: None,

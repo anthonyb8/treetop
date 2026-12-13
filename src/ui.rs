@@ -6268,6 +6268,7 @@ mod sidebar_tests {
             plugin: None,
             active_at: None,
             answered_at: None,
+            said: None,
             context: Some(Context {
                 used: 260_000,
                 window: 1_000_000,

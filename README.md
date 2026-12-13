@@ -195,7 +195,8 @@ A pid two sources both see counts once, where the more specific source saw it; a
   ```
 
 - **Agent plugins** (see [Plugins](#plugins)), each asked what agents it sees. Claude Code's is built in: Claude Code's `EnterWorktree` moves a session into a tree without changing its process's working directory, so the plugin reads its running sessions from `~/.claude/sessions` (or `$CLAUDE_CONFIG_DIR`, or each dir `[claude] config_dirs` lists, see [Config](#config)), checks each pid is the one that started the session, and takes the tree from the latest `cwd` in the session's transcript.
-  This gives the session's name and whether it is busy, idle or waiting on you.
+  This gives the session's name and whether it is busy, idle or waiting on you; Claude Code's `shell`, set as a background turn ends, reads idle, and a status treetop does not know never reads as waiting on you.
+  It also gives what an interactive session last said in its own words: its last reply in its transcript, nothing while a tool call it made since runs; a background one's words are in its job's report (see [What agents say](#what-agents-say)).
   It also reports every background job in `~/.claude/jobs` with no running session as a **cold** agent, drawn `◌`: Enter attaches to it, which starts it again with its conversation kept.
   An agent a plugin reports, running or cold, shows in the tree whose `treetop.json` names its job, else in the tree it last worked in when that was since the tree's lease began, so one started by hand stays on its tree while a tree that has been returned and handed out again never shows the last lease's agent, even one still running.
   It stays there however long ago it finished; only what waits on you forgets a question a day old whose session has stopped, and a finished job after a day.
@@ -427,7 +428,7 @@ An agent plugin answers these ops:
 | Op | Args | Result |
 |---|---|---|
 | `start` | `dir`, `name`, `prompt`, `isolated` (`dir` is a tree of the agent's own, to stay in) | `id`, once the agent runs |
-| `find` | `dirs` | `agents`: each with `id`, `name`, `dir`, `live`, and optionally `pid`, `status` (`busy`, `idle` or `waiting`), `background`, `attach`, `context`: `{ "used", "window", "parts" }`, `parts` each `{ "name", "tokens" }`, largest first, and `spend`: `{ "input", "cache_read", "cache_write", "output" }`, the tokens its session has spent |
+| `find` | `dirs` | `agents`: each with `id`, `name`, `dir`, `live`, and optionally `pid`, `status` (`busy`, `idle` or `waiting`), `background`, `attach`, `said`, its last message in its own words, `context`: `{ "used", "window", "parts" }`, `parts` each `{ "name", "tokens" }`, largest first, and `spend`: `{ "input", "cache_read", "cache_write", "output" }`, the tokens its session has spent |
 | `attach` | `id` | `argv`, the command that opens its chat in a terminal |
 | `send` | `id`, `text` | `delivered`, for an agent that is not running |
 | `usage` | none | `limits`, each `{ "name", "percent", "resets_at" }`, and `at`, when they were read, both in seconds since the epoch; the plan its agents run on, which the chat's sidebar shows |
@@ -614,7 +615,7 @@ Anything they do not cover, such as returning a tree with work left in it, stays
 
 | Command | Does |
 |---|---|
-| `treetop status` | prints JSON: each held tree's branch, uncommitted and unpushed counts and ports, its agents and their state, each background agent's latest report (the question it is waiting on, its answer once done, else what it is doing now), and its PR's stage as `ship`; idle trees are only counted, and `ready` lists the issues the merged trees' issues leave ready |
+| `treetop status` | prints JSON: each held tree's branch, uncommitted and unpushed counts and ports, its agents with their state and what each last said, each background agent's latest report (the question it is waiting on while it still asks, else its last message in its own words, never a status line), and its PR's stage as `ship`; idle trees are only counted, and `ready` lists the issues the merged trees' issues leave ready |
 | `treetop tickets [--mine] [words]` | prints the repository's open issues |
 | `treetop dispatch <new\|main\|N> <task>` | starts an agent on a task in a fresh tree, the main checkout or tree N |
 | `treetop resume <tree\|job>` | starts a stopped or failed agent again in its tree, with its conversation and the flags it was started with, as `R` does |
@@ -717,7 +718,11 @@ In an agent's chat, from 75% of its context the sidebar says so: `H` on [2] Tree
 
 ### What agents say
 
-Every background agent's latest report is read from Claude Code's job files under `~/.claude/jobs` and marks its tree's row in AGENT: `●` while it needs you, `✓` once it is done. What it said, the question it waits on, its answer, else what it is doing now, is in the info tab, and a question opens its chat (see [Asks open their chat](#asks-open-their-chat)).
+Every background agent's latest report is read from Claude Code's job files under `~/.claude/jobs` and marks its tree's row in AGENT: `●` while it needs you, `✓` once it is done.
+What it said, the question it waits on, else its last message in its own words, is in the info tab, and a question opens its chat (see [Asks open their chat](#asks-open-their-chat)).
+Only Claude Code's own word makes an agent ask: its session `waiting`, or its job `blocked` with a question in `needs` or `needsAsk`.
+A job blocked with neither is your message arriving before the agent has asked anything, and reads as working.
+A blocked job stops asking once it is answered, by a prompt typed to its session, a tool call the session made after the report or a reply of its well after it, and then reads as working, or done once its session is idle.
 A report belongs to the tree whose `treetop.json` names its job, or where its agent runs now, so a recycled tree never shows the last agent's words.
 An agent sitting at a question dialog or permission prompt needs you too, though its report still says working, since only its chat can answer it.
 Trees waiting on you come first in the list, and the cursor stays on its tree as rows move.

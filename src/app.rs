@@ -50,8 +50,9 @@ const REPORT_SLACK: u64 = 30;
 /// The state `report` stands for, by what its job's running session says
 /// now: asking, at a prompt, it waits on you; a blocked report its session
 /// has run a turn well past, answered since, goes by the session, idle being
-/// done and busy working; a working report whose session sits idle after
-/// its turn is done.
+/// done and busy working, and a status treetop does not know working, since
+/// only Claude Code's own `waiting` says it asks; a working report whose
+/// session sits idle after its turn is done.
 pub fn report_state(report: &Report, trees: &[Tree]) -> State {
     let Some(agent) = trees
         .iter()
@@ -64,7 +65,8 @@ pub fn report_state(report: &Report, trees: &[Tree]) -> State {
         .updated
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_secs());
-    // Past it: a prompt typed to it since, or a reply well after it.
+    // Past it: answered since, by a prompt or a tool call, or a reply well
+    // after it.
     let is_past = agent.answered_at.is_some_and(|at| at > wrote)
         || agent.active_at.is_some_and(|at| at > wrote + REPORT_SLACK);
     match (report.state, agent.status) {
@@ -73,7 +75,7 @@ pub fn report_state(report: &Report, trees: &[Tree]) -> State {
             State::Blocked
         }
         (State::Blocked, Some(Status::Idle)) if is_past => State::Done,
-        (State::Blocked, Some(Status::Busy)) if is_past => State::Working,
+        (State::Blocked, Some(Status::Busy) | None) if is_past => State::Working,
         (State::Working, Some(Status::Idle)) if agent.active_at.is_some() => State::Done,
         (state, _) => state,
     }
@@ -111,7 +113,7 @@ impl<'a> Item<'a> {
         if self.is_at_prompt() {
             "waiting at a prompt in its chat: Enter opens it"
         } else {
-            &self.report.text
+            self.report.says(self.state)
         }
     }
 }
@@ -4211,10 +4213,10 @@ impl App {
 
     /// What scratch chat `job` last said, for its line in the list.
     pub fn scratch_says(&self, job: &str) -> Option<String> {
-        self.reports
-            .iter()
-            .find(|r| r.job == job)
-            .map(|r| r.text.lines().next().unwrap_or("").to_string())
+        self.reports.iter().find(|r| r.job == job).map(|r| {
+            let says = r.says(report_state(r, &self.trees));
+            says.lines().next().unwrap_or("").to_string()
+        })
     }
 
     /// Keys while the scratch chats' list is open: Enter opens the chat
@@ -6405,6 +6407,7 @@ pub(crate) mod tests {
             plugin: Some("claude".into()),
             active_at: None,
             answered_at: None,
+            said: None,
             context: None,
             spend: None,
             label: None,
@@ -7272,6 +7275,7 @@ pub(crate) mod tests {
             plugin: None,
             active_at: None,
             answered_at: None,
+            said: None,
             context: None,
             spend: None,
             label: None,
@@ -7944,6 +7948,7 @@ pub(crate) mod tests {
             job: job.into(),
             name: format!("job {job}"),
             state,
+            needs: (state == State::Blocked).then(|| format!("{job} says")),
             text: format!("{job} says"),
             dir: Some(PathBuf::from(dir)),
             updated: SystemTime::UNIX_EPOCH + Duration::from_secs(1_000 - age),

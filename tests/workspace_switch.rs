@@ -1262,3 +1262,277 @@ fn a_tree_on_the_backburner_before_the_upgrade_is_parked_and_x_brings_it_back() 
     drop(screen);
     let _ = fs::remove_dir_all(&root);
 }
+
+/// A running background session of Claude Code's, as it leaves files under
+/// `~/.claude`: its session file naming a live process (a `sleep` standing in
+/// for `claude`), its job's `state.json` and timeline, and its transcript.
+struct Job {
+    claude: PathBuf,
+    process: Child,
+    session: serde_json::Value,
+    transcript: PathBuf,
+}
+
+/// `at` seconds since the epoch as a transcript writes it.
+fn timestamp(at: u64) -> String {
+    let out = Command::new("date")
+        .args(["-u", "-d", &format!("@{at}"), "+%Y-%m-%dT%H:%M:%S.000Z"])
+        .output()
+        .unwrap();
+    String::from_utf8(out.stdout).unwrap().trim().to_string()
+}
+
+fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
+/// A file written with its modification time set to `at`.
+fn write_at(path: &Path, text: &str, at: u64) {
+    fs::write(path, text).unwrap();
+    File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(at))
+        .unwrap();
+}
+
+/// Records `job` as the job treetop started in `tree`, as dispatching it does.
+fn dispatched(tree: &Path, job: &str) {
+    let git_dir = Command::new("git")
+        .args(["rev-parse", "--path-format=absolute", "--git-dir"])
+        .current_dir(tree)
+        .output()
+        .unwrap();
+    let record =
+        PathBuf::from(String::from_utf8(git_dir.stdout).unwrap().trim()).join("treetop.json");
+    fs::write(
+        &record,
+        serde_json::json!({ "version": 1, "job": job, "leased_at": 1 }).to_string(),
+    )
+    .unwrap();
+}
+
+impl Job {
+    /// Job `id` working in `tree` under `claude`, its session at `status`,
+    /// its report `state` written at `wrote` with its timeline, and its
+    /// transcript so far.
+    fn start(
+        claude: &Path,
+        id: &str,
+        tree: &Path,
+        status: &str,
+        (state, wrote, timeline): (serde_json::Value, u64, &str),
+        transcript: &[serde_json::Value],
+    ) -> Job {
+        dispatched(tree, id);
+        let process = Command::new("sleep").arg("600").spawn().unwrap();
+        let pid = process.id();
+        let stat = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+        // The process's start time, field 22, the 20th after its name.
+        let start = stat
+            .rsplit_once(')')
+            .unwrap()
+            .1
+            .split_whitespace()
+            .nth(19)
+            .unwrap();
+        let session_id = format!("{id}0000-0000-0000-0000-000000000000");
+        let session = serde_json::json!({"pid": pid, "sessionId": session_id,
+            "cwd": tree, "procStart": start, "kind": "bg", "jobId": id,
+            "name": id, "status": status});
+        let jobs = claude.join("jobs").join(id);
+        fs::create_dir_all(&jobs).unwrap();
+        fs::create_dir_all(claude.join("sessions")).unwrap();
+        fs::create_dir_all(claude.join("projects/p")).unwrap();
+        write_at(&jobs.join("state.json"), &state.to_string(), wrote);
+        write_at(&jobs.join("timeline.jsonl"), timeline, wrote);
+        let job = Job {
+            claude: claude.to_path_buf(),
+            process,
+            session,
+            transcript: claude.join(format!("projects/p/{session_id}.jsonl")),
+        };
+        fs::write(&job.transcript, "").unwrap();
+        for entry in transcript {
+            job.say(entry);
+        }
+        job.set_status(status);
+        job
+    }
+
+    /// Its session's status as Claude Code sets it, the file put in place
+    /// whole.
+    fn set_status(&self, status: &str) {
+        let mut session = self.session.clone();
+        session["status"] = status.into();
+        let path = self
+            .claude
+            .join(format!("sessions/{}.json", self.process.id()));
+        let new = path.with_extension("new");
+        fs::write(&new, session.to_string()).unwrap();
+        fs::rename(&new, &path).unwrap();
+    }
+
+    /// An entry landing in its transcript.
+    fn say(&self, entry: &serde_json::Value) {
+        let mut file = File::options().append(true).open(&self.transcript).unwrap();
+        writeln!(file, "{entry}").unwrap();
+    }
+}
+
+impl Drop for Job {
+    fn drop(&mut self) {
+        let _ = self.process.kill();
+        let _ = self.process.wait();
+    }
+}
+
+/// ANB-161: a tree reads "asks you" only while its agent waits on you, and
+/// says what it asked in its own words. A job Claude Code marks blocked as
+/// your message arrives, with no question, is at work and never echoes your
+/// words back; a job that asked reads "asks you" with its question, and stops
+/// once a tool call of its own shows it was answered, reading done when its
+/// session ends the turn at Claude Code's `shell`.
+#[test]
+fn a_tree_asks_you_only_while_its_agent_waits_on_your_answer() {
+    let mut jobs = Vec::new();
+    let wrote = now() - 60;
+    let Workspaces {
+        root, mut screen, ..
+    } = two_workspaces_with("asks", "", |root| {
+        add_tree(root, "here", "2", Some("here-asks"));
+        let claude = root.join("home/.claude");
+        let (mine, asks) = (root.join("here-trees/1"), root.join("here-trees/2"));
+        let user = |tree: &Path, at: u64, text: &str| {
+            serde_json::json!({"type": "user", "origin": {"kind": "human"}, "cwd": tree,
+                "timestamp": timestamp(at), "message": {"content": text}})
+        };
+        let reply = |tree: &Path, at: u64, text: &str| {
+            serde_json::json!({"type": "assistant", "cwd": tree, "timestamp": timestamp(at),
+                "message": {"model": "claude-opus-5-5",
+                    "content": [{"type": "text", "text": text}]}})
+        };
+        // Your message has just arrived: Claude Code wrote blocked, your
+        // words in its detail, before the agent has asked anything.
+        jobs.push(Job::start(
+            &claude,
+            "a1b2c3d4",
+            &mine,
+            "busy",
+            (
+                serde_json::json!({"state": "blocked", "detail": "Put the inbox beside the list",
+                    "name": "inbox-rail", "needs": null, "needsAsk": null, "output": null,
+                    "worktreePath": mine}),
+                wrote,
+                &format!(
+                    "{}\n",
+                    serde_json::json!({"at": timestamp(wrote - 120), "state": "working",
+                        "detail": "reading", "text": "Reading the layout."})
+                ),
+            ),
+            &[
+                reply(&mine, wrote - 120, "Reading the layout."),
+                user(&mine, wrote, "Put the inbox beside the list"),
+            ],
+        ));
+        // It asked, and its session sits idle waiting on the answer.
+        jobs.push(Job::start(
+            &claude,
+            "e5f6a7b8",
+            &asks,
+            "idle",
+            (
+                serde_json::json!({"state": "blocked", "detail": "asking about auth",
+                    "name": "login", "needs": "Clerk or Supabase?",
+                    "needsAsk": {"id": "q1", "text": "Clerk or Supabase?"}, "output": null,
+                    "worktreePath": asks}),
+                wrote,
+                &format!(
+                    "{}\n",
+                    serde_json::json!({"at": timestamp(wrote), "state": "blocked",
+                        "detail": "asking about auth", "text": "Clerk or Supabase?"})
+                ),
+            ),
+            &[
+                user(&asks, wrote - 200, "Add sign-in"),
+                reply(&asks, wrote - 1, "Clerk or Supabase?"),
+            ],
+        ));
+    });
+    let trees = |text: &str| -> Vec<String> {
+        text.lines()
+            .skip_while(|l| !l.contains("[2] Trees"))
+            .skip(1)
+            .take_while(|l| !l.contains("[3] Linear"))
+            .map(|l| l.chars().take(72).collect::<String>())
+            .filter(|l| l.chars().any(|c| c.is_alphanumeric()))
+            .collect()
+    };
+    let row = |text: &str, branch: &str| -> String {
+        trees(text)
+            .into_iter()
+            .find(|r| r.contains(branch))
+            .unwrap_or_default()
+    };
+    let yours = "Put the inbox beside the list";
+    screen.wait_for("tree 2 asking and tree 1 at work", |text| {
+        row(text, "here-asks").contains("● asks you")
+            && row(text, "here-work").contains("● working")
+    });
+    // Its ask opens its chat, which the stand-in `claude` leaves at once.
+    screen.wait_for("back from its chat", |text| {
+        text.contains("back from e5f6a7b8")
+    });
+    screen.press("j");
+    screen.wait_for("the cursor on tree 1", |text| {
+        text.contains("[1] Tree 1 · here-work")
+    });
+    screen.press("4");
+    screen.press("\r");
+    screen.wait_for("tree 1 saying its own last message", |text| {
+        text.contains("says      · working inbox-rail") && text.contains("Reading the layout.")
+    });
+    let shown = screen.text();
+    assert!(!shown.contains(yours), "your words said back:\n{shown}");
+    assert!(!row(&shown, "here-work").contains("asks you"), "{shown}");
+    screen.press("\x1b");
+    screen.press("2");
+    screen.press("k");
+    screen.wait_for("the cursor on tree 2", |text| {
+        text.contains("[1] Tree 2 · here-asks")
+    });
+    screen.press("4");
+    screen.press("\r");
+    screen.wait_for("tree 2 saying its question", |text| {
+        text.contains("says      ● needs you login") && text.contains("Clerk or Supabase?")
+    });
+    // A tool call of its own lands: it was answered, and works on.
+    let asks = &jobs[1];
+    asks.say(
+        &serde_json::json!({"type": "assistant", "cwd": root.join("here-trees/2"),
+        "timestamp": timestamp(wrote + 10), "message": {"model": "claude-opus-5-5",
+            "content": [{"type": "tool_use", "id": "t1", "name": "Bash",
+                "input": {"command": "cargo test"}}]}}),
+    );
+    asks.set_status("busy");
+    screen.wait_for("tree 2 back at work", |text| {
+        row(text, "here-asks").contains("● working") && text.contains("says      · working login")
+    });
+    // Its turn ends at Claude Code's `shell`, waiting on nobody.
+    asks.set_status("shell");
+    screen.wait_for("tree 2 done", |text| {
+        row(text, "here-asks").contains("✓ done")
+    });
+    let shown = screen.text();
+    assert!(
+        trees(&shown).iter().all(|r| !r.contains("asks you")),
+        "{shown}"
+    );
+    drop(screen);
+    drop(jobs);
+    let _ = fs::remove_dir_all(&root);
+}

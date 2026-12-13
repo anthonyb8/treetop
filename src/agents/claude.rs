@@ -220,14 +220,27 @@ fn live_session(home: &Path, session: &Session, start: Option<u64>, dir: PathBuf
         dir,
         live: true,
         pid: Some(session.pid),
-        status: session.status.clone(),
+        status: session.status.as_deref().map(protocol_status),
         background: is_background,
         active_at: None,
         answered_at: None,
+        said: None,
         context: None,
         spend: None,
         label: label(home),
     })
+}
+
+/// A session's status in the plugin protocol's words. Claude Code sets
+/// `shell` as a background turn ends, waiting on nobody, so it reads idle;
+/// any other word goes through as it is, and treetop reads one it does not
+/// know as no status, never as asking.
+fn protocol_status(status: &str) -> String {
+    match status {
+        "shell" => "idle",
+        other => other,
+    }
+    .to_string()
 }
 
 /// The last `cwd` in a transcript's tail. The tail can begin or end mid-entry,
@@ -274,8 +287,7 @@ fn last_turn(tail: &str) -> Option<u64> {
         (line.kind == "assistant" && !is_synthetic)
             .then_some(line.timestamp)
             .flatten()
-            .and_then(|at| crate::reports::unix(&at))
-            .and_then(|secs| u64::try_from(secs).ok())
+            .and_then(|at| secs(&at))
     })
 }
 
@@ -314,8 +326,47 @@ fn last_prompt(tail: &str) -> Option<u64> {
         (line.kind == "user" && is_human && !line.is_meta && !is_command)
             .then_some(line.timestamp)
             .flatten()
-            .and_then(|at| crate::reports::unix(&at))
-            .and_then(|secs| u64::try_from(secs).ok())
+            .and_then(|at| secs(&at))
+    })
+}
+
+/// A transcript entry as the readers of the session's own replies take it.
+#[derive(Deserialize)]
+struct Reply {
+    #[serde(rename = "type")]
+    kind: String,
+    timestamp: Option<String>,
+    #[serde(rename = "isSidechain", default)]
+    is_sidechain: bool,
+    message: Option<Value>,
+}
+
+/// Whether a part of a reply's content calls a tool.
+fn is_tool_call(part: &Value) -> bool {
+    part.get("type").and_then(Value::as_str) == Some("tool_use")
+}
+
+/// A transcript's timestamp in seconds since the epoch.
+fn secs(at: &str) -> Option<u64> {
+    crate::reports::unix(at).and_then(|secs| u64::try_from(secs).ok())
+}
+
+/// When the session last called a tool of its own in `tail`, in seconds
+/// since the epoch: a call made after it asked means it was answered. A
+/// subagent's calls are its own. None with no call in `tail`.
+fn last_tool_call(tail: &str) -> Option<u64> {
+    tail.lines().rev().find_map(|line| {
+        let line: Reply = serde_json::from_str(line).ok()?;
+        let calls = line
+            .message
+            .as_ref()
+            .and_then(|m| m.get("content"))
+            .and_then(Value::as_array)
+            .is_some_and(|content| content.iter().any(is_tool_call));
+        (line.kind == "assistant" && !line.is_sidechain && calls)
+            .then_some(line.timestamp)
+            .flatten()
+            .and_then(|at| secs(&at))
     })
 }
 
@@ -334,6 +385,44 @@ fn last_turn_in(path: &Path) -> Option<u64> {
         .as_deref()
         .and_then(last_turn)
         .or_else(|| tail_of(path, DEEP_TAIL).as_deref().and_then(last_turn))
+}
+
+/// The session's last message in `tail`: the text of its own last reply,
+/// Claude Code's replies of its own making and subagents' skipped. Some(None)
+/// when a tool call came after it, since what it said then is under way, and
+/// None with neither in `tail`.
+fn last_words(tail: &str) -> Option<Option<String>> {
+    tail.lines().rev().find_map(|line| {
+        let line: Reply = serde_json::from_str(line).ok()?;
+        let message = line
+            .message
+            .filter(|_| line.kind == "assistant" && !line.is_sidechain)?;
+        if message.get("model").and_then(Value::as_str) == Some("<synthetic>") {
+            return None;
+        }
+        let parts = message.get("content")?.as_array()?;
+        if parts.iter().any(is_tool_call) {
+            return Some(None);
+        }
+        let text: Vec<&str> = parts
+            .iter()
+            .filter(|part| part.get("type").and_then(Value::as_str) == Some("text"))
+            .filter_map(|part| part.get("text").and_then(Value::as_str))
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .collect();
+        (!text.is_empty()).then(|| Some(text.join("\n\n")))
+    })
+}
+
+/// The session's last message in the transcript at `path`, from its tail,
+/// else further back.
+fn last_words_in(path: &Path) -> Option<String> {
+    tail(path)
+        .as_deref()
+        .and_then(last_words)
+        .or_else(|| tail_of(path, DEEP_TAIL).as_deref().and_then(last_words))
+        .flatten()
 }
 
 fn tail_of(path: &Path, bytes: u64) -> Option<String> {
@@ -727,7 +816,16 @@ fn live_sessions(config: &Path, within: Option<&[PathBuf]>) -> Vec<Seen> {
             // It last worked at its last reply, not when its transcript last
             // grew: Claude Code writes there between turns too.
             let active_at = transcript.as_deref().and_then(last_turn_in);
-            let answered_at = end.as_deref().and_then(last_prompt);
+            // Answered by a prompt typed to it, or by working on: a tool
+            // call it made after asking.
+            let answered_at = end
+                .as_deref()
+                .and_then(|end| last_prompt(end).max(last_tool_call(end)));
+            // A background session's last words are in its job's report.
+            let said = transcript
+                .as_deref()
+                .filter(|_| session.kind.as_deref() != Some("bg"))
+                .and_then(last_words_in);
             live_session(
                 config,
                 &session,
@@ -737,6 +835,7 @@ fn live_sessions(config: &Path, within: Option<&[PathBuf]>) -> Vec<Seen> {
             .map(|seen| Seen {
                 active_at,
                 answered_at,
+                said,
                 context,
                 spend,
                 ..seen
@@ -774,6 +873,7 @@ fn cold(within: Option<&[PathBuf]>) -> Vec<Seen> {
             Some(Seen {
                 active_at,
                 answered_at: None,
+                said: None,
                 attach: Some(attach(home, &report.job)),
                 label: label(home),
                 id: Some(report.job),
@@ -1608,6 +1708,46 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_session_says_the_text_of_its_last_reply_and_nothing_while_a_tool_runs() {
+        let asked = r#"{"type":"user","origin":{"kind":"human"},"message":{"content":"Where should the inbox sit?"}}
+{"type":"assistant","message":{"model":"claude-opus-5-5","content":[{"type":"thinking","thinking":"..."}]}}
+{"type":"assistant","message":{"model":"claude-opus-5-5","content":[{"type":"text","text":"Beside the list, or under it?"}]}}
+{"type":"assistant","isSidechain":true,"message":{"model":"claude-opus-5-5","content":[{"type":"text","text":"a subagent's"}]}}
+{"type":"assistant","message":{"model":"<synthetic>","content":[{"type":"text","text":"No response requested."}]}}
+{"type":"system","subtype":"away_summary"}"#;
+        assert_eq!(
+            last_words(asked),
+            Some(Some("Beside the list, or under it?".into())),
+            "a finished turn's question, past Claude Code's own records"
+        );
+        let answered = format!(
+            "{asked}\n{}",
+            r#"{"type":"user","origin":{"kind":"human"},"message":{"content":"Beside it"}}"#
+        );
+        assert_eq!(
+            last_words(&answered),
+            Some(Some("Beside the list, or under it?".into())),
+            "a message of yours last leaves its words as they were"
+        );
+        let running = format!(
+            "{answered}\n{}",
+            r#"{"type":"assistant","message":{"model":"claude-opus-5-5","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{}}]}}"#
+        );
+        assert_eq!(last_words(&running), Some(None), "a tool call under way");
+        assert_eq!(last_words(r#"{"type":"user","message":{}}"#), None);
+    }
+
+    #[test]
+    fn a_session_was_answered_by_a_tool_call_of_its_own() {
+        let tail = r#"{"type":"assistant","timestamp":"2026-11-06T16:57:15.149Z","message":{"content":[{"type":"tool_use","name":"Bash"}]}}
+{"type":"assistant","isSidechain":true,"timestamp":"2026-11-06T16:58:00.000Z","message":{"content":[{"type":"tool_use","name":"Read"}]}}
+{"type":"assistant","timestamp":"2026-11-06T16:59:00.000Z","message":{"content":[{"type":"text","text":"Which?"}]}}
+{"type":"user","timestamp":"2026-11-06T17:00:00.000Z","message":{"content":[{"type":"tool_result","content":"ok"}]}}"#;
+        assert_eq!(last_tool_call(tail), Some(1_793_984_235));
+        assert_eq!(last_tool_call(r#"{"type":"assistant","message":{}}"#), None);
+    }
+
     /// The shape of a session file as Claude Code 2.1 writes it.
     const SESSION: &str = r#"{"pid":2263518,"sessionId":"e6b79280-2509-446f-ab75-bf36407bf701",
       "cwd":"/home/me/app","startedAt":1791475782827,"procStart":"163482243","version":"2.1.294",
@@ -1806,6 +1946,116 @@ mod tests {
         );
         assert_eq!(last_cwd(tail), Some(PathBuf::from("/p/11/app/ui")));
         assert_eq!(last_cwd("no entries"), None);
+    }
+
+    /// Tree 4 of the marks fixture, its job `j4` having asked "Where should
+    /// the inbox sit?" with its report written at `wrote`, read the way
+    /// treetop reads it: its running session under a config dir of its own,
+    /// at `status`, whose transcript is `transcript`. What its row's mark
+    /// says, and whether the tree needs you.
+    fn tree_four_with_session(status: &str, wrote: &str, transcript: &str) -> (&'static str, bool) {
+        let home = std::env::temp_dir().join(format!(
+            "treetop-claude-asks-{status}-{wrote}-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&home);
+        fs::create_dir_all(home.join("sessions")).unwrap();
+        fs::create_dir_all(home.join("projects/p")).unwrap();
+        let pid = std::process::id();
+        let id = "0b5e1100-0000-0000-0000-000000000000";
+        let session = json!({"pid": pid, "sessionId": id, "cwd": "/pool/4/app",
+            "procStart": live::stat(pid).unwrap().start.to_string(), "kind": "bg",
+            "jobId": "j4", "name": "inbox-rail", "status": status});
+        fs::write(home.join("sessions/0.json"), session.to_string()).unwrap();
+        fs::write(home.join(format!("projects/p/{id}.jsonl")), transcript).unwrap();
+        let seen = live_sessions(&home, None);
+        let _ = fs::remove_dir_all(&home);
+        let (dir, agent) = crate::agents::from_plugin("claude", seen.into_iter().next().unwrap());
+        let mut app = crate::marks::tests::app();
+        let wrote = crate::reports::unix(wrote).unwrap();
+        for report in app.reports.iter_mut().filter(|r| r.job == "j4") {
+            report.updated = std::time::UNIX_EPOCH + Duration::from_secs(wrote as u64);
+        }
+        let mut agents: HashMap<PathBuf, Vec<crate::agents::Agent>> = app
+            .trees
+            .iter()
+            .map(|t| (t.path.clone(), t.agents.clone()))
+            .collect();
+        agents.insert(dir, vec![agent]);
+        app.apply_agents(&agents);
+        let row = crate::ui::tests::screen_lines(&app, 200, 40)
+            .into_iter()
+            .find(|l| l.starts_with('│') && l.contains("me/anb-41-inbox-rail"))
+            .unwrap();
+        let four = app.trees.iter().find(|t| t.name == "4").unwrap();
+        let mark = ["asks you", "working", "done", "agent"]
+            .into_iter()
+            .find(|mark| row.contains(mark))
+            .unwrap_or_else(|| panic!("no mark in {row}"));
+        (mark, app.needs_you(four))
+    }
+
+    #[test]
+    fn an_interactive_session_says_its_last_reply_and_a_background_one_leaves_it_to_its_job() {
+        let reply = r#"{"type":"assistant","cwd":"/pool/4/app","message":{"model":"claude-opus-5-5","content":[{"type":"text","text":"Beside the list, or under it?"}]}}
+"#;
+        let said = |kind: &str| {
+            let home = std::env::temp_dir()
+                .join(format!("treetop-claude-said-{kind}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&home);
+            fs::create_dir_all(home.join("sessions")).unwrap();
+            fs::create_dir_all(home.join("projects/p")).unwrap();
+            let pid = std::process::id();
+            let id = "5a1d0000-0000-0000-0000-000000000000";
+            let session = json!({"pid": pid, "sessionId": id, "cwd": "/pool/4/app",
+                "procStart": live::stat(pid).unwrap().start.to_string(), "kind": kind,
+                "name": "inbox-rail", "status": "idle"});
+            fs::write(home.join("sessions/0.json"), session.to_string()).unwrap();
+            fs::write(home.join(format!("projects/p/{id}.jsonl")), reply).unwrap();
+            let seen = live_sessions(&home, None);
+            let _ = fs::remove_dir_all(&home);
+            seen.into_iter().next().unwrap().said
+        };
+        assert_eq!(
+            said("interactive").as_deref(),
+            Some("Beside the list, or under it?")
+        );
+        assert_eq!(said("bg"), None, "its words are in its job's report");
+    }
+
+    #[test]
+    fn an_agent_answered_since_it_asked_never_reads_asks_you_at_a_status_it_is_not_asking_in() {
+        // Answered a minute after it asked, it runs a shell command.
+        let answered = r#"{"type":"user","origin":{"kind":"human"},"cwd":"/pool/4/app","timestamp":"2026-11-06T16:58:00.000Z","message":{"content":"Beside the list"}}
+{"type":"assistant","cwd":"/pool/4/app","timestamp":"2026-11-06T16:58:05.000Z","message":{"model":"claude-opus-5-5","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"cargo test"}}]}}
+"#;
+        // Claude Code's `shell`, set as a background turn ends, is idle: its
+        // tree reads done. A status it has yet to invent is no status, so it
+        // reads as an agent at work, never as asking.
+        for (status, mark) in [
+            ("shell", "done"),
+            ("idle", "done"),
+            ("compacting", "agent"),
+            ("busy", "working"),
+        ] {
+            assert_eq!(
+                tree_four_with_session(status, "2026-11-06T16:57:15.000Z", answered),
+                (mark, false),
+                "{status}, answered after its report"
+            );
+            // Its report rewritten as the answer came, as Claude Code does:
+            // the tool call after it is what says it was answered.
+            assert_eq!(
+                tree_four_with_session(status, "2026-11-06T16:58:00.000Z", answered),
+                (mark, false),
+                "{status}, its report written with the answer"
+            );
+        }
+        // Waiting is Claude Code's own word that it asks.
+        assert_eq!(
+            tree_four_with_session("waiting", "2026-11-06T16:57:15.000Z", answered),
+            ("asks you", true)
+        );
     }
 
     #[test]

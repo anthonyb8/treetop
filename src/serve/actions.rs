@@ -443,6 +443,7 @@ mod tests {
             plugin: Some("claude".into()),
             active_at: None,
             answered_at: None,
+            said: None,
             context: None,
             spend: None,
             label: None,

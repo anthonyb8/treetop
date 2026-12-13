@@ -4,9 +4,14 @@
 //! nothing from the agents:
 //!
 //! - `state.json`: its `state` (working, blocked, done, stopped or failed), a one-line
-//!   `detail`, the question in `needs` while blocked, the answer in
+//!   `detail`, the question in `needs` and `needsAsk` while blocked (blocked
+//!   without either is your message arriving, read as working), the answer in
 //!   `output.result` once done, and where it works (`worktreePath`, else `cwd`).
-//! - `timeline.jsonl`: one `{at, state, detail}` line per step.
+//! - `timeline.jsonl`: one `{at, state, detail, text}` line per step, `text`
+//!   being the agent's own message at that step, empty where it had none.
+//!
+//! What it said is in its own words, never `detail`, a status line that can
+//! even be your own reply.
 //!
 //! `treetop status` hands each job's latest word to the assistant too.
 //!
@@ -88,8 +93,10 @@ pub struct Report {
     pub job: String,
     pub name: String,
     pub state: State,
-    /// What it has to say: the question while blocked, the answer once done,
-    /// else what it is doing now.
+    /// The question it asked, while its report says blocked.
+    pub needs: Option<String>,
+    /// Its last message: its answer once done, else the latest its timeline
+    /// holds; empty when it has said nothing.
     pub text: String,
     /// Where it works: the tree it took, else where it was started.
     pub dir: Option<PathBuf>,
@@ -106,9 +113,9 @@ struct Raw {
     #[serde(default)]
     name: Option<String>,
     #[serde(default)]
-    detail: Option<String>,
-    #[serde(default)]
     needs: Option<Value>,
+    #[serde(default)]
+    needs_ask: Option<Value>,
     #[serde(default)]
     output: Option<Value>,
     #[serde(default)]
@@ -125,6 +132,8 @@ struct RawStep {
     state: Option<String>,
     #[serde(default)]
     detail: Option<String>,
+    #[serde(default)]
+    text: Option<String>,
 }
 
 fn non_empty(text: Option<&str>) -> Option<String> {
@@ -136,19 +145,36 @@ fn non_empty(text: Option<&str>) -> Option<String> {
 /// The job as a report, from the text of its two files.
 fn report(job: &str, state_json: &str, timeline: &str, updated: SystemTime) -> Option<Report> {
     let raw: Raw = serde_json::from_str(state_json).ok()?;
-    let state = State::parse(&raw.state)?;
-    let detail = non_empty(raw.detail.as_deref());
-    let said = match state {
-        State::Blocked => non_empty(raw.needs.as_ref().and_then(Value::as_str)),
-        State::Done => non_empty(
-            raw.output
-                .as_ref()
-                .and_then(|o| o.get("result"))
+    let needs_ask = raw.needs_ask.as_ref().filter(|a| !a.is_null());
+    // The question in its own words: `needs`, else `needsAsk`'s text.
+    let needs = non_empty(raw.needs.as_ref().and_then(Value::as_str)).or_else(|| {
+        non_empty(
+            needs_ask
+                .and_then(|a| a.get("text"))
                 .and_then(Value::as_str),
-        ),
-        State::Working | State::Stopped | State::Failed => None,
+        )
+    });
+    // Claude Code writes blocked as your message arrives, before the agent
+    // has asked anything, with no question and your words in `detail`: only
+    // a question, `needs` or `needsAsk`, makes it an ask.
+    let asks = needs.is_some() || needs_ask.is_some();
+    let state = match State::parse(&raw.state)? {
+        State::Blocked if !asks => State::Working,
+        state => state,
     };
+    let needs = needs.filter(|_| state == State::Blocked);
+    let result = non_empty(
+        raw.output
+            .as_ref()
+            .and_then(|o| o.get("result"))
+            .and_then(Value::as_str),
+    )
+    .filter(|_| state == State::Done);
     let lines: Vec<&str> = timeline.lines().filter(|l| !l.trim().is_empty()).collect();
+    let last_message = lines.iter().rev().find_map(|line| {
+        let step: RawStep = serde_json::from_str(line).ok()?;
+        non_empty(step.text.as_deref())
+    });
     let steps = lines[lines.len().saturating_sub(STEPS)..]
         .iter()
         .filter_map(|line| serde_json::from_str::<RawStep>(line).ok())
@@ -162,11 +188,23 @@ fn report(job: &str, state_json: &str, timeline: &str, updated: SystemTime) -> O
         job: job.to_string(),
         name: non_empty(raw.name.as_deref()).unwrap_or_else(|| job.to_string()),
         state,
-        text: said.or(detail).unwrap_or_default(),
+        needs,
+        text: result.or(last_message).unwrap_or_default(),
         dir: raw.worktree_path.or(raw.cwd),
         updated,
         steps,
     })
+}
+
+impl Report {
+    /// What it says at `state`, the state it is read as: the question it
+    /// asked while that is blocked, else its last message.
+    pub fn says(&self, state: State) -> &str {
+        match &self.needs {
+            Some(needs) if state == State::Blocked => needs,
+            _ => &self.text,
+        }
+    }
 }
 
 fn modified(path: &Path) -> Option<SystemTime> {
@@ -314,6 +352,7 @@ pub fn age(since: SystemTime) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agents::Status;
 
     /// The shape of a job's state as Claude Code writes it, trimmed.
     const BLOCKED: &str = r#"{"state":"blocked","detail":"asking about the branch",
@@ -323,9 +362,12 @@ mod tests {
     const TIMELINE: &str = concat!(
         r#"{"at":"2026-10-14T00:26:26.595Z","state":"working","detail":"fixing a query","text":""}"#,
         "\n",
-        r#"{"at":"2026-10-14T00:28:12.336Z","state":"blocked","detail":"asking","text":"x"}"#,
+        r#"{"at":"2026-10-14T00:28:12.336Z","state":"blocked","detail":"asking","text":"Two jobs died. Retry them now?"}"#,
         "\n",
         "{not json\n",
+        // Your reply comes back as the step's detail, with no words of its own.
+        r#"{"at":"2026-10-14T00:30:00.000Z","state":"blocked","detail":"after the deploy","text":""}"#,
+        "\n",
     );
 
     fn read(state: &str) -> Report {
@@ -370,20 +412,101 @@ mod tests {
         let report = read(BLOCKED);
         assert_eq!(report.state, State::Blocked);
         assert_eq!(report.name, "end-759-pickup");
-        assert_eq!(report.text, "Retry the dead jobs now or after deploy?");
+        assert_eq!(
+            report.says(State::Blocked),
+            "Retry the dead jobs now or after deploy?"
+        );
+        // Answered since, it says its own last message, never the stale
+        // question nor a step's detail.
+        assert_eq!(
+            report.says(State::Working),
+            "Two jobs died. Retry them now?"
+        );
         assert_eq!(report.dir, Some(PathBuf::from("/p/10/app")));
-        assert_eq!(report.steps.len(), 2, "a line that is not json is skipped");
+        assert_eq!(report.steps.len(), 3, "a line that is not json is skipped");
         assert_eq!(report.steps[1].state, Some(State::Blocked));
     }
 
     #[test]
-    fn a_done_job_says_its_result_else_its_detail() {
+    fn a_done_job_says_its_result_else_its_last_message_never_its_detail() {
         let done = BLOCKED
             .replace(r#""state":"blocked""#, r#""state":"done""#)
             .replace(r#""output":null"#, r#""output":{"result":"Tests green."}"#);
-        assert_eq!(read(&done).text, "Tests green.");
+        assert_eq!(read(&done).says(State::Done), "Tests green.");
         let bare = BLOCKED.replace(r#""state":"blocked""#, r#""state":"done""#);
-        assert_eq!(read(&bare).text, "asking about the branch");
+        assert_eq!(
+            read(&bare).says(State::Done),
+            "Two jobs died. Retry them now?"
+        );
+        let silent = report("48af0855", &bare, "", SystemTime::UNIX_EPOCH).unwrap();
+        assert_eq!(
+            silent.says(State::Done),
+            "",
+            "its detail is no word of its own"
+        );
+    }
+
+    #[test]
+    fn a_job_blocked_by_your_message_alone_does_not_ask_you_nor_say_your_words() {
+        // Claude Code marks a job blocked as your message arrives, before
+        // the agent has asked anything: no question, your words in `detail`.
+        let yours = "Put the inbox beside the list";
+        let state = format!(
+            r#"{{"state":"blocked","detail":"{yours}","name":"j4","needs":null,
+              "output":null,"worktreePath":"/pool/4/app"}}"#
+        );
+        let timeline = r#"{"at":"2026-11-06T16:57:00.000Z","state":"working","detail":"reading","text":"Reading the layout."}"#;
+        for status in [Status::Busy, Status::Idle] {
+            let mut app = crate::marks::tests::app();
+            let mut reports: Vec<Report> = app
+                .reports
+                .iter()
+                .filter(|r| r.job != "j4")
+                .cloned()
+                .collect();
+            reports.push(report("j4", &state, timeline, SystemTime::now()).unwrap());
+            app.apply_reports(reports);
+            let four = app.trees.iter_mut().find(|t| t.name == "4").unwrap();
+            four.agents[0].status = Some(status);
+            let four = app.trees.iter().find(|t| t.name == "4").unwrap();
+            assert!(!app.needs_you(four), "{status:?}");
+            app.tab = crate::app::WindowTab::Info;
+            let lines = crate::ui::tests::screen_lines(&app, 200, 40);
+            let row = lines
+                .iter()
+                .find(|l| l.starts_with('│') && l.contains("me/anb-41-inbox-rail"))
+                .unwrap();
+            assert!(!row.contains("asks you"), "{status:?}: {row}");
+            assert!(
+                lines.iter().any(|l| l.contains("Reading the layout.")),
+                "{status:?} says its own last message: {lines:#?}"
+            );
+            assert!(
+                !lines.iter().any(|l| l.contains(yours)),
+                "{status:?}: {lines:#?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_blocked_job_asks_only_with_a_question_in_needs_or_needs_ask() {
+        let question = r#""needs":"Retry the dead jobs now or after deploy?""#;
+        let ask_only = BLOCKED.replace(
+            question,
+            r#""needsAsk":{"id":"b1","text":"Add the guide?"}"#,
+        );
+        let asks = read(&ask_only);
+        assert_eq!(asks.state, State::Blocked);
+        assert_eq!(
+            asks.says(State::Blocked),
+            "Add the guide?",
+            "the question in its own words, not its last message"
+        );
+        // An ask in a shape treetop cannot read words from still asks.
+        let wordless = BLOCKED.replace(question, r#""needsAsk":{"id":"b1"}"#);
+        assert_eq!(read(&wordless).state, State::Blocked);
+        let neither = BLOCKED.replace(question, r#""needs":null,"needsAsk":null"#);
+        assert_eq!(read(&neither).state, State::Working);
     }
 
     #[test]
