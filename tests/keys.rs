@@ -42,17 +42,17 @@ fn keys_of(listing: &str, context: &str, action: &str) -> Option<String> {
 
 #[test]
 fn a_rebound_action_shows_on_its_new_key() {
-    let out = treetop(&config_home("rebound", "park = \"Z\""), Some("keys"));
+    let out = treetop(&config_home("rebound", "park = \"Q\""), Some("keys"));
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
         out.status.success(),
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    assert_eq!(keys_of(&stdout, "trees", "park").as_deref(), Some("Z"));
-    // Z was fold_parked's, which the binding takes it from.
+    assert_eq!(keys_of(&stdout, "trees", "park").as_deref(), Some("Q"));
+    // Q was share_code's, which the binding takes it from.
     assert_eq!(
-        keys_of(&stdout, "trees", "fold_parked").as_deref(),
+        keys_of(&stdout, "trees", "share_code").as_deref(),
         Some("none")
     );
     assert_eq!(keys_of(&stdout, "trees", "new_agent").as_deref(), Some("n"));
@@ -111,7 +111,7 @@ fn init_adds_every_action_commented_out_and_once_only() {
     );
     let written = std::fs::read_to_string(&config).unwrap();
     assert!(written.starts_with("layout = \"table\"\n"), "{written}");
-    assert!(written.contains("\n# park = \"z\"\n"), "{written}");
+    assert!(written.contains("\n# park = \"x\"\n"), "{written}");
     // Commented out, it changes no key.
     let out = treetop(&home, Some("keys")).stdout;
     assert_eq!(String::from_utf8_lossy(&out), before);

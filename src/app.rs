@@ -22,7 +22,7 @@ use crate::pr_view::{self, PrPopup, PrRead, Tab};
 use crate::reports::{Report, State};
 use crate::scratch::Scratch;
 use crate::ship::{self, Answer, PrView, Stage};
-use crate::sidecar::{Shelf, Sidecar};
+use crate::sidecar::Sidecar;
 use crate::tree_issues::{Asked, Key, Said, TreeIssues};
 
 /// Where a tree's latest job stands, shown in its STATUS cell.
@@ -214,7 +214,7 @@ enum Needs {
 
 /// The commands on the tree under the cursor, in the menu's order, each
 /// with the action that does it and what it needs.
-const TREE_COMMANDS: [(&str, Action, Needs); 16] = [
+const TREE_COMMANDS: [(&str, Action, Needs); 15] = [
     ("Type to the agent", Action::Insert, Needs::Nothing),
     (
         "Go to the tree in a shell",
@@ -237,20 +237,14 @@ const TREE_COMMANDS: [(&str, Action, Needs); 16] = [
     ("Park it", Action::Park, Needs::Nothing),
     ("Return it to the pool", Action::Return, Needs::Nothing),
     ("Open the PR on GitHub", Action::OpenPr, Needs::Pr),
-    (
-        "Put it on the Backburner",
-        Action::Backburner,
-        Needs::Nothing,
-    ),
     ("Mark it", Action::Mark, Needs::Nothing),
 ];
 
 /// The commands on the marked trees: those that take marks.
-const MARKED_COMMANDS: [(&str, Action); 4] = [
+const MARKED_COMMANDS: [(&str, Action); 3] = [
     ("Return them to the pool", Action::Return),
     ("Message their agents", Action::Message),
     ("Park them", Action::Park),
-    ("Put them on the Backburner", Action::Backburner),
 ];
 
 /// The commands on the ports of the tree under the cursor.
@@ -279,7 +273,7 @@ const NEW_PLAN_COMMAND: &str = "New planning chat";
 /// The commands read everywhere, each with the action that does it, or the
 /// fixed key that does; the menu leaves out those that do nothing where it
 /// is opened.
-const EVERYWHERE_COMMANDS: [(&str, Hint); 18] = [
+const EVERYWHERE_COMMANDS: [(&str, Hint); 16] = [
     ("Start a new agent", Hint::Bound(Action::NewAgent)),
     (
         "Start an agent in a fresh tree",
@@ -294,11 +288,6 @@ const EVERYWHERE_COMMANDS: [(&str, Hint); 18] = [
     ("Open the assistant's chat", Hint::Bound(Action::Assistant)),
     (CHECKOUT_COMMAND, Hint::Fixed("")),
     (NEW_PLAN_COMMAND, Hint::Fixed("")),
-    ("Fold Parked, or open it", Hint::Bound(Action::FoldParked)),
-    (
-        "Fold the Backburner, or open it",
-        Hint::Bound(Action::FoldBackburner),
-    ),
     ("Two windows, or one", Hint::Bound(Action::Double)),
     ("Zoom the table or the windows", Hint::Bound(Action::Zoom)),
     ("Restart on the newer treetop", Hint::Bound(Action::Update)),
@@ -390,9 +379,7 @@ pub enum Group {
     /// The open workspace's planning chats, in no tree, on the pool's base
     /// board.
     Planning,
-    /// The trees worked on, but not now.
-    Backburner,
-    /// The trees set aside, not worked on at all.
+    /// The trees set aside, at the bottom of every board.
     Parked,
 }
 
@@ -1067,7 +1054,6 @@ fn acts_on_tree(action: Action) -> bool {
             | Action::Message
             | Action::Diff
             | Action::Return
-            | Action::Backburner
             | Action::Park
             | Action::OpenPort
             | Action::SharePort
@@ -1146,12 +1132,7 @@ impl App {
 
     /// The tree is set aside, under Parked.
     pub fn is_parked(tree: &Tree) -> bool {
-        Self::shelf_of(tree) == Some(Shelf::Parked)
-    }
-
-    /// Where the tree is set aside, if anywhere.
-    pub fn shelf_of(tree: &Tree) -> Option<Shelf> {
-        tree.sidecar.as_ref().and_then(|s| s.shelf())
+        tree.sidecar.as_ref().is_some_and(|s| s.is_parked())
     }
 
     /// The bases with a board of their own: the pool's first, then each
@@ -1252,41 +1233,19 @@ impl App {
         }
     }
 
-    /// The group `tree` is listed under on its board: Parked or Backburner
-    /// for one set aside, even when it waits on you, else its base's. None
+    /// The group `tree` is listed under on its board: Parked for one set
+    /// aside, even when it waits on you, else its base's. None
     /// for a free tree and for the main checkout, which is listed with its
     /// branch's trees only while an agent works there.
     pub fn group_of(&self, tree: &Tree) -> Option<Group> {
         if tree.is_main || !tree.is_held() {
             return None;
         }
-        Some(match Self::shelf_of(tree) {
-            Some(Shelf::Parked) => Group::Parked,
-            Some(Shelf::Backburner) => Group::Backburner,
-            None => Group::Base(self.base_of(tree).unwrap_or_default()),
+        Some(if Self::is_parked(tree) {
+            Group::Parked
+        } else {
+            Group::Base(self.base_of(tree).unwrap_or_default())
         })
-    }
-
-    /// What `fold_parked`'s key does to Parked as it stands, after a `; `;
-    /// nothing while it is on no key.
-    fn says_parked(&self) -> String {
-        let key = self.keymap.label(Action::FoldParked);
-        if key.is_empty() {
-            String::new()
-        } else if self.is_folded(&Group::Parked) {
-            format!("; {key} opens Parked")
-        } else {
-            format!("; {key} folds Parked")
-        }
-    }
-
-    /// Folds Parked, or opens it again.
-    fn toggle_parked(&mut self) {
-        if self.shows_panels() {
-            self.is_parked_shut = !self.is_parked_shut;
-        } else {
-            self.is_parked_open = !self.is_parked_open;
-        }
     }
 
     /// The group is folded to its heading. Parked starts folded in the table
@@ -1302,7 +1261,8 @@ impl App {
 
     fn toggle_fold(&mut self, group: &Group) {
         match group {
-            Group::Parked => self.toggle_parked(),
+            Group::Parked if self.shows_panels() => self.is_parked_shut = !self.is_parked_shut,
+            Group::Parked => self.is_parked_open = !self.is_parked_open,
             _ => {
                 if !self.folded.remove(group) {
                     self.folded.insert(group.clone());
@@ -1329,8 +1289,8 @@ impl App {
     }
 
     /// The board as it shows: its base's trees, the planning chats under
-    /// Planning on the pool's base board, then Backburner and Parked under
-    /// their headings, each holding only this board's. Within a group,
+    /// Planning on the pool's base board, then Parked under its heading,
+    /// holding only this board's. Within a group,
     /// trees waiting on you come first, then the most recently active, and
     /// trees with no activity in pool order last. A folded group shows its
     /// heading alone; a filter opens every group and leaves out those it
@@ -1338,7 +1298,6 @@ impl App {
     pub fn rows(&self) -> Vec<ListRow<'_>> {
         let board = self.board();
         let needle = self.filter.to_lowercase();
-        let shelved = [Group::Backburner, Group::Parked];
         let mut trees: Vec<(Group, &Tree)> = self
             .trees
             .iter()
@@ -1349,18 +1308,11 @@ impl App {
                 (self.group_of(t).unwrap_or(base), t)
             })
             .collect();
-        // The base's own trees, in no group of the shelves, come first.
-        trees.sort_by_cached_key(|(group, t)| {
-            (
-                shelved.iter().position(|g| g == group),
-                self.order_in_group(t),
-            )
-        });
-        let mut rows: Vec<ListRow> = trees
-            .iter()
-            .filter(|(group, _)| !shelved.contains(group))
-            .map(|(_, t)| ListRow::Tree(t))
-            .collect();
+        trees.sort_by_cached_key(|(_, t)| self.order_in_group(t));
+        let (parked, own): (Vec<_>, Vec<_>) = trees
+            .into_iter()
+            .partition(|(group, _)| *group == Group::Parked);
+        let mut rows: Vec<ListRow> = own.into_iter().map(|(_, t)| ListRow::Tree(t)).collect();
         // Planning chats are in no tree, so they show on the board opened
         // first, with nothing to show them elsewhere until stage groups do.
         if board == self.bases_in_use().into_iter().next() {
@@ -1382,24 +1334,16 @@ impl App {
                 }
             }
         }
-        for group in shelved {
-            let members: Vec<&Tree> = trees
-                .iter()
-                .filter(|(g, _)| *g == group)
-                .map(|(_, t)| *t)
-                .collect();
-            if members.is_empty() {
-                continue;
-            }
-            let is_folded = needle.is_empty() && self.is_folded(&group);
+        if !parked.is_empty() {
+            let is_folded = needle.is_empty() && self.is_folded(&Group::Parked);
             rows.push(ListRow::Heading {
-                waiting: members.iter().filter(|t| self.needs_you(t)).count(),
-                count: members.len(),
+                waiting: parked.iter().filter(|(_, t)| self.needs_you(t)).count(),
+                count: parked.len(),
                 is_folded,
-                group,
+                group: Group::Parked,
             });
             if !is_folded {
-                rows.extend(members.into_iter().map(ListRow::Tree));
+                rows.extend(parked.into_iter().map(|(_, t)| ListRow::Tree(t)));
             }
         }
         rows
@@ -1441,25 +1385,19 @@ impl App {
         }
     }
 
-    /// `z` and `x`: sets the tree under the cursor aside on `shelf`, Parked
-    /// or Backburner, or brings it back from there. Only a leased tree can
-    /// be set aside. The cursor follows the tree to its new group, which
-    /// opens for it if folded, since its trees are worked on; Parked alone
-    /// stays folded, its trees out of sight.
-    fn toggle_shelf(&mut self, shelf: Shelf) -> Outcome {
+    /// `x`: parks the tree under the cursor, or brings it back from
+    /// Parked. Only a leased tree can be parked. The cursor follows the tree
+    /// to its new group; Parked stays folded, its trees out of sight.
+    fn toggle_park(&mut self) -> Outcome {
         if self.shows_panels() && !self.marked.is_empty() {
-            return self.shelve_marked(shelf);
+            return self.park_marked();
         }
         let Some(tree) = self.current() else {
             return Outcome::Continue;
         };
         let name = tree.name.clone();
         if tree.is_main {
-            let verb = match shelf {
-                Shelf::Parked => "park",
-                Shelf::Backburner => "put on the Backburner",
-            };
-            self.message = Some(format!("tree {name} is not leased: nothing to {verb}"));
+            self.message = Some(format!("tree {name} is not leased: nothing to park"));
             return Outcome::Continue;
         }
         let path = tree.path.clone();
@@ -1468,24 +1406,15 @@ impl App {
             .as_deref()
             .cloned()
             .unwrap_or_else(Sidecar::leased_now);
-        let to = (record.shelf() != Some(shelf)).then_some(shelf);
-        record.shelve(to);
-        self.message = Some(match to {
-            Some(Shelf::Parked) => format!("parked tree {name}{}", self.says_parked()),
-            Some(Shelf::Backburner) => format!("tree {name} is on the Backburner"),
-            None => format!("tree {name} is back from {}", shelf.name()),
+        let on = !record.is_parked();
+        record.park(on);
+        self.message = Some(if on {
+            format!("parked tree {name}")
+        } else {
+            format!("tree {name} is back from Parked")
         });
         if let Some(tree) = self.trees.iter_mut().find(|t| t.path == path) {
             tree.sidecar = Some(Box::new(record.clone()));
-        }
-        if let Some(group) = self
-            .trees
-            .iter()
-            .find(|t| t.path == path)
-            .and_then(|t| self.group_of(t))
-            && group != Group::Parked
-        {
-            self.folded.remove(&group);
         }
         let last = self.rows().len().saturating_sub(1);
         self.selected = self.selected.min(last);
@@ -1493,10 +1422,10 @@ impl App {
         Outcome::Record { path, record }
     }
 
-    /// Puts every marked tree on `shelf`, or brings them all back from it
-    /// when all of them are already there, and clears the marks. A marked
-    /// tree nobody holds, or the main checkout, is left as it is.
-    fn shelve_marked(&mut self, shelf: Shelf) -> Outcome {
+    /// Parks every marked tree, or brings them all back when all of them
+    /// are already parked, and clears the marks. A marked tree nobody holds,
+    /// or the main checkout, is left as it is.
+    fn park_marked(&mut self) -> Outcome {
         let held: Vec<PathBuf> = self
             .trees
             .iter()
@@ -1514,24 +1443,23 @@ impl App {
                 .cloned()
                 .unwrap_or_else(Sidecar::leased_now)
         };
-        let is_all_there = self
+        let on = !self
             .trees
             .iter()
             .filter(|t| held.contains(&t.path))
-            .all(|t| record_of(t).shelf() == Some(shelf));
-        let to = (!is_all_there).then_some(shelf);
+            .all(Self::is_parked);
         let mut records = Vec::new();
         for tree in self.trees.iter_mut().filter(|t| held.contains(&t.path)) {
             let mut record = record_of(tree);
-            record.shelve(to);
+            record.park(on);
             tree.sidecar = Some(Box::new(record.clone()));
             records.push((tree.path.clone(), record));
         }
         let n = records.len();
-        self.message = Some(match to {
-            Some(Shelf::Parked) => format!("parked {n} trees{}", self.says_parked()),
-            Some(Shelf::Backburner) => format!("{n} trees are on the Backburner"),
-            None => format!("{n} trees are back from {}", shelf.name()),
+        self.message = Some(if on {
+            format!("parked {n} trees")
+        } else {
+            format!("{n} trees are back from Parked")
         });
         let last = self.rows().len().saturating_sub(1);
         self.selected = self.selected.min(last);
@@ -6045,18 +5973,7 @@ impl App {
             Action::Resume => return self.resume(),
             Action::HandOff => return self.hand_off(),
             Action::Ship => return self.ship(),
-            Action::Park => return self.toggle_shelf(Shelf::Parked),
-            Action::Backburner => return self.toggle_shelf(Shelf::Backburner),
-            Action::FoldBackburner => {
-                self.toggle_fold(&Group::Backburner);
-                let last = self.rows().len().saturating_sub(1);
-                self.selected = self.selected.min(last);
-            }
-            Action::FoldParked => {
-                self.toggle_parked();
-                let last = self.rows().len().saturating_sub(1);
-                self.selected = self.selected.min(last);
-            }
+            Action::Park => return self.toggle_park(),
             // The assistant's chat, where it answers.
             Action::Assistant => return self.converse(String::new()),
             Action::NewAgent => self.open_start(),
@@ -6151,12 +6068,11 @@ pub(crate) mod tests {
     fn a_rebound_key_parks_the_tree_and_the_one_it_replaced_does_nothing() {
         let mut app = app();
         app.keymap = keymap_ok("park = \"Z\"");
-        assert_eq!(press(&mut app, KeyCode::Char('z')), Outcome::Continue);
+        assert_eq!(press(&mut app, KeyCode::Char('x')), Outcome::Continue);
         let Outcome::Record { record, .. } = press(&mut app, KeyCode::Char('Z')) else {
             panic!("Z records the park");
         };
         assert!(record.parked);
-        // Z was fold_parked's, so the message names no key for it.
         assert_eq!(app.message.as_deref(), Some("parked tree 4"));
     }
 
@@ -6174,11 +6090,11 @@ pub(crate) mod tests {
         assert!(record.parked);
         // An action on no key is still in the palette, with none shown.
         ctrl(&mut app, 'p');
-        type_into_palette(&mut app, "fold parked");
+        type_into_palette(&mut app, "rename");
         let first = picked(&app);
         assert_eq!(
             (first.label.as_str(), first.key.as_str()),
-            ("Fold Parked, or open it", "")
+            ("Rename the branch", "")
         );
     }
 
@@ -6252,14 +6168,14 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn marked_trees_are_shelved_together_and_come_back_together() {
+    fn marked_trees_are_parked_together_and_come_back_together() {
         let mut app = crate::marks::tests::app();
         app.look = crate::config::Look::Panels;
         app.show_panels(true);
         let two: Vec<PathBuf> = app.trees[..2].iter().map(|t| t.path.clone()).collect();
-        let shelve = |app: &mut App| {
+        let park = |app: &mut App| {
             app.marked.extend(two.iter().cloned());
-            let Outcome::Records(records) = press(app, KeyCode::Char('z')) else {
+            let Outcome::Records(records) = press(app, KeyCode::Char('x')) else {
                 panic!("one record each");
             };
             assert!(app.marked.is_empty(), "the marks clear");
@@ -6270,11 +6186,11 @@ pub(crate) mod tests {
             assert_eq!(paths, want);
             records
                 .into_iter()
-                .map(|(_, r)| r.shelf())
+                .map(|(_, r)| r.is_parked())
                 .collect::<Vec<_>>()
         };
-        assert_eq!(shelve(&mut app), [Some(Shelf::Parked); 2]);
-        assert_eq!(shelve(&mut app), [None; 2], "all parked, so all come back");
+        assert_eq!(park(&mut app), [true; 2]);
+        assert_eq!(park(&mut app), [false; 2], "all parked, so all come back");
     }
 
     /// The panels with planning chat `plan 1` for the workspace, which the
@@ -6690,11 +6606,11 @@ pub(crate) mod tests {
     fn parked_trees_show_in_the_panels_until_folded() {
         let mut app = crate::marks::tests::in_panels();
         assert!(!app.is_folded(&Group::Parked));
-        press(&mut app, KeyCode::Char('Z'));
+        app.toggle_fold(&Group::Parked);
         assert!(app.is_folded(&Group::Parked));
         let mut app = crate::marks::tests::app();
         assert!(app.is_folded(&Group::Parked), "the table's starts folded");
-        press(&mut app, KeyCode::Char('Z'));
+        app.toggle_fold(&Group::Parked);
         assert!(!app.is_folded(&Group::Parked));
     }
 
@@ -6828,12 +6744,12 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn in_the_table_layout_z_shelves_the_tree_under_the_cursor_whatever_is_marked() {
+    fn in_the_table_layout_x_parks_the_tree_under_the_cursor_whatever_is_marked() {
         let mut app = crate::marks::tests::app();
         app.marked.insert(app.trees[1].path.clone());
         app.reselect(Some(app.trees[0].path.clone()));
-        let Outcome::Record { path, .. } = press(&mut app, KeyCode::Char('z')) else {
-            panic!("z shelves one");
+        let Outcome::Record { path, .. } = press(&mut app, KeyCode::Char('x')) else {
+            panic!("x parks one");
         };
         assert_eq!(path, app.trees[0].path);
         // On a heading, with no tree under it, nothing.
@@ -6842,7 +6758,7 @@ pub(crate) mod tests {
             .iter()
             .position(|r| matches!(r, ListRow::Heading { .. }))
             .unwrap();
-        assert_eq!(press(&mut app, KeyCode::Char('z')), Outcome::Continue);
+        assert_eq!(press(&mut app, KeyCode::Char('x')), Outcome::Continue);
     }
 
     #[test]
@@ -7472,7 +7388,6 @@ pub(crate) mod tests {
                     let name = match group {
                         Group::Base(base) => base,
                         Group::Planning => "planning".into(),
-                        Group::Backburner => "backburner".into(),
                         Group::Parked => "parked".into(),
                     };
                     format!("{}{name} {count}", if is_folded { "▸" } else { "▾" })
@@ -7524,11 +7439,11 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_shelf_heading_folds_on_enter_and_holds_only_its_boards_trees() {
+    fn the_parked_heading_folds_on_enter_and_holds_only_its_boards_trees() {
         let mut app = app();
         app.base = Some("development".into());
         let mut parked = Sidecar::leased_now();
-        parked.shelve(Some(Shelf::Parked));
+        parked.park(true);
         let mut elsewhere = parked.clone();
         elsewhere.base = Some("main".into());
         app.apply_sidecars(HashMap::from([
@@ -7671,42 +7586,46 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn z_parks_a_tree_out_of_sight_and_z_again_brings_it_back() {
+    fn x_parks_a_tree_out_of_sight_and_x_again_brings_it_back() {
         let mut app = app();
-        let Outcome::Record { path, record } = press(&mut app, KeyCode::Char('z')) else {
-            panic!("z records the park");
+        let Outcome::Record { path, record } = press(&mut app, KeyCode::Char('x')) else {
+            panic!("x records the park");
         };
         assert_eq!(path, PathBuf::from("/p/4/app"));
         assert!(record.parked);
-        assert_eq!(
-            app.message.as_deref(),
-            Some("parked tree 4; Z opens Parked")
-        );
+        assert_eq!(app.message.as_deref(), Some("parked tree 4"));
         assert_eq!(shape(&app), ["8", "▸parked 1"]);
         app.filter = "end-1".into();
         assert_eq!(shape(&app), ["▾parked 1", "4"], "a filter still finds it");
         app.filter.clear();
-        press(&mut app, KeyCode::Char('Z'));
-        assert_eq!(shape(&app), ["8", "▾parked 1", "4"]);
+        app.selected = 1;
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(shape(&app), ["8", "▾parked 1", "4"], "Enter opens it");
         press(&mut app, KeyCode::End);
-        let Outcome::Record { record, .. } = press(&mut app, KeyCode::Char('z')) else {
-            panic!("z records it back");
+        let Outcome::Record { record, .. } = press(&mut app, KeyCode::Char('x')) else {
+            panic!("x records it back");
         };
         assert!(!record.parked);
+        assert_eq!(app.message.as_deref(), Some("tree 4 is back from Parked"));
         assert_eq!(shape(&app), ["4", "8"]);
+        assert_eq!(
+            app.current().map(|t| t.name.as_str()),
+            Some("4"),
+            "the cursor follows it back"
+        );
     }
 
     #[test]
-    fn a_workspace_opened_from_its_cache_lists_shelved_trees_in_their_groups_at_once() {
+    fn a_workspace_opened_from_its_cache_lists_parked_trees_under_parked_at_once() {
         let root = std::env::temp_dir().join(format!("treetop-cached-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        let listing: Vec<String> = [("4", Some(Shelf::Backburner)), ("8", Some(Shelf::Parked)), ("9", None)]
+        let listing: Vec<String> = [("4", true), ("8", true), ("9", false)]
             .into_iter()
-            .map(|(name, shelf)| {
+            .map(|(name, parked)| {
                 let tree = root.join(name);
                 std::fs::create_dir_all(tree.join(".git")).unwrap();
                 let mut record = Sidecar::leased_now();
-                record.shelve(shelf);
+                record.park(parked);
                 crate::sidecar::write(&tree, &record).unwrap();
                 format!(
                     r#"{{"name":"{name}","status":"leased","branch":"b{name}","lease_holder":"me","path":"{}","leased_at":null,"processes":[]}}"#,
@@ -7718,7 +7637,7 @@ pub(crate) mod tests {
         app.set_cached(parse(&format!("[{}]", listing.join(","))).unwrap());
         assert_eq!(
             shape(&app),
-            ["9", "▾backburner 1", "4", "▸parked 1"],
+            ["9", "▸parked 2"],
             "before the git clock has read a single sidecar"
         );
         assert_eq!(app.current().map(|t| t.name.as_str()), Some("9"));
@@ -7726,74 +7645,11 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn x_puts_a_tree_on_the_backburner_with_the_cursor_and_x_again_brings_it_back() {
-        let mut app = app();
-        let Outcome::Record { path, record } = press(&mut app, KeyCode::Char('x')) else {
-            panic!("x records the backburner");
-        };
-        assert_eq!(path, PathBuf::from("/p/4/app"));
-        assert_eq!(record.shelf(), Some(Shelf::Backburner));
-        assert_eq!(app.message.as_deref(), Some("tree 4 is on the Backburner"));
-        assert_eq!(
-            shape(&app),
-            ["8", "▾backburner 1", "4"],
-            "after the trees in hand, open"
-        );
-        assert_eq!(
-            app.current().map(|t| t.name.as_str()),
-            Some("4"),
-            "the cursor follows it"
-        );
-        press(&mut app, KeyCode::Char('X'));
-        assert_eq!(shape(&app), ["8", "▸backburner 1"]);
-        press(&mut app, KeyCode::Char('X'));
-        select(&mut app, "4");
-        let Outcome::Record { record, .. } = press(&mut app, KeyCode::Char('z')) else {
-            panic!("z parks it from the Backburner");
-        };
-        assert_eq!(
-            record.shelf(),
-            Some(Shelf::Parked),
-            "on one shelf at a time"
-        );
-        assert!(!record.backburner);
-        assert_eq!(shape(&app), ["8", "▸parked 1"]);
-        press(&mut app, KeyCode::Char('Z'));
-        select(&mut app, "4");
-        press(&mut app, KeyCode::Char('x'));
-        assert_eq!(app.current().map(|t| t.name.as_str()), Some("4"));
-        let Outcome::Record { record, .. } = press(&mut app, KeyCode::Char('x')) else {
-            panic!("x records it back");
-        };
-        assert_eq!(record.shelf(), None);
-        assert_eq!(
-            app.message.as_deref(),
-            Some("tree 4 is back from Backburner")
-        );
-        assert_eq!(shape(&app), ["4", "8"]);
-        assert_eq!(
-            app.current().map(|t| t.name.as_str()),
-            Some("4"),
-            "and back with it"
-        );
-    }
-
-    #[test]
-    fn x_opens_a_backburner_folded_while_it_was_empty_so_the_cursor_follows() {
-        let mut app = app();
-        press(&mut app, KeyCode::Char('X'));
-        select(&mut app, "4");
-        press(&mut app, KeyCode::Char('x'));
-        assert_eq!(shape(&app), ["8", "▾backburner 1", "4"]);
-        assert_eq!(app.current().map(|t| t.name.as_str()), Some("4"));
-    }
-
-    #[test]
     fn a_parked_tree_that_needs_you_stays_parked_at_the_top_of_parked() {
         let mut app = app();
-        press(&mut app, KeyCode::Char('z'));
+        press(&mut app, KeyCode::Char('x'));
         select(&mut app, "8");
-        press(&mut app, KeyCode::Char('z'));
+        press(&mut app, KeyCode::Char('x'));
         let parked = |job: Option<&str>| {
             let mut record = Sidecar::leased_now();
             record.parked = true;
@@ -7817,7 +7673,8 @@ pub(crate) mod tests {
             )),
             "the folded heading says one waits on you"
         );
-        press(&mut app, KeyCode::Char('Z'));
+        app.selected = 0;
+        press(&mut app, KeyCode::Enter);
         assert_eq!(
             shape(&app),
             ["▾parked 2", "8", "4"],
@@ -8135,9 +7992,9 @@ pub(crate) mod tests {
         press(&mut app, KeyCode::Char('x'));
         app.selected = 1;
         press(&mut app, KeyCode::Char('l'));
-        assert_eq!(shape(&app)[1], "▸backburner 1", "l folds the heading");
+        assert_eq!(shape(&app)[1], "▾parked 1", "l opens the heading");
         press(&mut app, KeyCode::Char('l'));
-        assert_eq!(shape(&app)[1], "▾backburner 1", "and opens it again");
+        assert_eq!(shape(&app)[1], "▸parked 1", "and folds it again");
     }
 
     #[test]
@@ -11291,9 +11148,8 @@ pub(crate) mod tests {
         assert_eq!(app.current().map(|t| t.name.as_str()), Some("8"));
         assert!(app.filter.is_empty(), "the filter that hid it is cleared");
         let mut record = Sidecar::leased_now();
-        record.shelve(Some(Shelf::Backburner));
+        record.park(true);
         app.apply_sidecars(HashMap::from([(PathBuf::from("/p/4/app"), record)]));
-        app.folded.insert(Group::Backburner);
         assert!(
             !app.rows()
                 .iter()
@@ -11303,7 +11159,7 @@ pub(crate) mod tests {
         type_into_palette(&mut app, "4");
         press(&mut app, KeyCode::Enter);
         assert_eq!(app.current().map(|t| t.name.as_str()), Some("4"));
-        assert!(!app.folded.contains(&Group::Backburner), "its group opened");
+        assert!(!app.is_folded(&Group::Parked), "its group opened");
         let mut elsewhere = Sidecar::leased_now();
         elsewhere.base = Some("main".into());
         app.apply_sidecars(HashMap::from([(PathBuf::from("/p/8/app"), elsewhere)]));

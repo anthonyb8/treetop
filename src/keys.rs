@@ -157,10 +157,7 @@ actions! {
     Rename "rename" [Trees] [] "Rename the branch of the tree";
     Base "base" [Trees] ["b"] "The next base branch's board of trees";
     Mark "mark" [Trees] ["space"] "Mark the tree";
-    Park "park" [Trees] ["z"] "Park the tree";
-    FoldParked "fold_parked" [Trees] ["Z"] "Fold Parked, or open it";
-    Backburner "backburner" [Trees] ["x"] "Put the tree on the Backburner";
-    FoldBackburner "fold_backburner" [Trees] ["X"] "Fold the Backburner, or open it";
+    Park "park" [Trees] ["x"] "Park the tree, or unpark it";
     Issue "issue" [Trees, Window] ["I"] "Open the tree's issue";
     OpenPort "open_port" [Trees] ["o"] "Open the tree's port in the browser";
     SharePort "share_port" [Trees] ["p"] "Share the tree's port with the phone";
@@ -469,7 +466,14 @@ impl fmt::Display for Key {
 /// The names of actions treetop no longer has. A `[keys]` entry naming one
 /// is ignored with a warning rather than stopping treetop, so a config
 /// written for an older treetop still opens.
-const RETIRED: [&str; 3] = ["plan_new", "plan_draft", "plan_create"];
+const RETIRED: [&str; 6] = [
+    "plan_new",
+    "plan_draft",
+    "plan_create",
+    "backburner",
+    "fold_backburner",
+    "fold_parked",
+];
 
 /// Every action's keys: treetop's own, with each action `[keys]` names on
 /// the keys it gives instead.
@@ -522,8 +526,8 @@ impl Keymap {
                 .map_err(entry)?;
         }
         // A key `[keys]` gives one action is taken from treetop's own action
-        // on it where both are read, so `park = "Z"` needs no second entry
-        // moving `fold_parked` off Z; that action is left on its other keys,
+        // on it where both are read, so `park = "Q"` needs no second entry
+        // moving `share_code` off Q; that action is left on its other keys,
         // or none. Two entries of `[keys]` on one key are still refused.
         let given: Vec<(Action, Key)> = keys
             .iter()
@@ -992,15 +996,11 @@ pub(crate) mod tests {
     #[test]
     fn a_binding_replaces_that_actions_keys_and_no_others() {
         let keymap =
-            keymap_ok("park = \"Z\"\nfold_parked = \"z\"\nnext_tab = [\"]\", \"ctrl+n\"]\n");
+            keymap_ok("park = \"Z\"\nshare_code = \"z\"\nnext_tab = [\"]\", \"ctrl+n\"]\n");
         assert_eq!(keymap.keys(Action::Park), [key("Z")]);
-        assert_eq!(keymap.keys(Action::FoldParked), [key("z")]);
+        assert_eq!(keymap.keys(Action::ShareCode), [key("z")]);
         assert_eq!(keymap.keys(Action::NextTab), [key("]"), key("ctrl+n")]);
-        assert_eq!(
-            keymap.keys(Action::Backburner),
-            [key("x")],
-            "unnamed, as shipped"
-        );
+        assert_eq!(keymap.keys(Action::Diff), [key("D")], "unnamed, as shipped");
         let z = event(KeyCode::Char('Z'), KeyModifiers::SHIFT);
         assert_eq!(keymap.action(Context::Trees, &z), Some(Action::Park));
         // No key at all is allowed, but for the way back to Normal.
@@ -1024,6 +1024,10 @@ pub(crate) mod tests {
             keymap.warnings()
         );
         assert!(keymap_ok("park = \"Y\"").warnings().is_empty());
+        // ANB-168's: a config from before Parked took the Backburner's key.
+        let keymap = keymap_ok("backburner = \"x\"\nfold_parked = \"Z\"");
+        assert_eq!(keymap.keys(Action::Park), [key("x")], "x is not taken");
+        assert_eq!(keymap.warnings().len(), 2, "{:?}", keymap.warnings());
     }
 
     #[test]

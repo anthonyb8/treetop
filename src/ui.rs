@@ -102,14 +102,7 @@ const HELP: [(&str, &[HelpRow]); 7] = [
             (&[Bound(Action::Diff)], "diff vs base"),
             (&[Bound(Action::Mark)], "mark"),
             (&[Bound(Action::Return)], "return tree"),
-            (
-                &[Bound(Action::Backburner), Bound(Action::FoldBackburner)],
-                "backburner, fold it",
-            ),
-            (
-                &[Bound(Action::Park), Bound(Action::FoldParked)],
-                "park, fold Parked",
-            ),
+            (&[Bound(Action::Park)], "park, unpark"),
             (&[Bound(Action::Base)], "next base's board"),
             (&[Bound(Action::Filter)], "filter"),
             (&[Fixed("Esc")], "clear filter, marks"),
@@ -217,14 +210,7 @@ const PANELS_HELP: [(&str, &[HelpRow]); 8] = [
             (&[Bound(Action::Diff)], "diff vs base"),
             (&[Bound(Action::Mark)], "mark"),
             (&[Bound(Action::Return)], "return tree"),
-            (
-                &[Bound(Action::Backburner), Bound(Action::FoldBackburner)],
-                "backburner, fold it",
-            ),
-            (
-                &[Bound(Action::Park), Bound(Action::FoldParked)],
-                "park, fold Parked",
-            ),
+            (&[Bound(Action::Park)], "park, unpark"),
             (&[Bound(Action::Base)], "next base's board"),
             (&[Bound(Action::Filter)], "filter"),
             (&[Fixed("Esc")], "clear filter, marks"),
@@ -2091,8 +2077,7 @@ fn chat_row(
 /// A heading's words, shortened whole to `room` columns in [2] Trees.
 fn shelf_words(group: &Group, count: usize, room: usize) -> Option<Cell<'static>> {
     let words = match group {
-        Group::Parked => format!("{count} set aside"),
-        Group::Backburner => format!("{count} not now"),
+        Group::Parked => format!("Parked {count}"),
         Group::Planning => format!("Planning {count}"),
         Group::Base(_) => return None,
     };
@@ -2109,7 +2094,6 @@ fn heading_row(group: &Group, count: usize, waiting: usize, is_folded: bool) -> 
         // A board's own trees are under its title, not a heading.
         Group::Base(base) => ("base", format!("{base}  {count}")),
         Group::Planning => ("planning", format!("{count} chats")),
-        Group::Backburner => ("backburner", format!("{count} not now")),
         Group::Parked => ("parked", format!("{count} set aside")),
     };
     let waits = if is_folded && waiting > 0 {
@@ -10844,7 +10828,7 @@ mod panels_tests {
         app.is_parked_shut = true;
         let tall = panel_rows(&screen(&app, 120, 60), "[2] Trees").join("\n");
         assert!(
-            tall.contains("1 set asi…") || tall.contains("1 set aside"),
+            tall.contains("Parked 1") || tall.contains("Parked…"),
             "{tall}"
         );
         app.is_parked_shut = false;
@@ -10980,18 +10964,18 @@ mod panels_tests {
         app.palette = None;
         app.is_help = true;
         let shown = screen(&app, 220, 60).join("\n");
-        assert!(shown.contains(" Y Z     park, fold Parked"), "{shown}");
+        assert!(shown.contains(" Y       park, unpark"), "{shown}");
         // A row of two actions, one of them on no key, keeps its place.
-        app.keymap = crate::keys::tests::keymap_ok("park = \"Z\"");
+        app.keymap = crate::keys::tests::keymap_ok("next_tab = []");
         let shown = screen(&app, 220, 60).join("\n");
-        assert!(shown.contains(" Z -     park, fold Parked"), "{shown}");
-        app.keymap = crate::keys::tests::keymap_ok("park = []");
+        assert!(shown.contains(" [ -     window tabs"), "{shown}");
+        app.keymap = crate::keys::tests::keymap_ok("prev_tab = []");
         let shown = screen(&app, 220, 60).join("\n");
-        assert!(shown.contains(" - Z     park, fold Parked"), "{shown}");
+        assert!(shown.contains(" - ]     window tabs"), "{shown}");
         // A row with none of its actions on a key is left out.
-        app.keymap = crate::keys::tests::keymap_ok("park = []\nfold_parked = []");
+        app.keymap = crate::keys::tests::keymap_ok("prev_tab = []\nnext_tab = []");
         let shown = screen(&app, 220, 60).join("\n");
-        assert!(!shown.contains("fold Parked"), "{shown}");
+        assert!(!shown.contains("window tabs"), "{shown}");
     }
 
     #[test]

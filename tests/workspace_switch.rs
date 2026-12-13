@@ -568,7 +568,7 @@ fn the_info_panel_follows_the_cursor_from_tree_to_tree() {
         text.contains("processes ") && text.lines().last().unwrap_or("").starts_with(" NORMAL ")
     });
     let shown = screen.text();
-    assert!(!shown.contains("backburner"), "x put it there:\n{shown}");
+    assert!(!shown.contains("Parked"), "x put it there:\n{shown}");
     drop(screen);
     let _ = fs::remove_dir_all(&root);
 }
@@ -1136,6 +1136,68 @@ fn b_switches_trees_to_the_board_of_another_base() {
             && !shown.contains("here-work")
             && text.contains("[1] Tree 2 · here-hotfix")
     });
+    drop(screen);
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// ANB-168: a tree a treetop with a Backburner put there shows under Parked
+/// at the bottom of its board after the upgrade, and `x` brings it back,
+/// its record written as parked alone.
+#[test]
+fn a_tree_on_the_backburner_before_the_upgrade_is_parked_and_x_brings_it_back() {
+    let mut record = PathBuf::new();
+    let Workspaces {
+        root, mut screen, ..
+    } = two_workspaces_with("backburner", "", |root| {
+        add_tree(root, "here", "2", Some("here-later"));
+        let git_dir = Command::new("git")
+            .args(["rev-parse", "--path-format=absolute", "--git-dir"])
+            .current_dir(root.join("here-trees/2"))
+            .output()
+            .unwrap();
+        record =
+            PathBuf::from(String::from_utf8(git_dir.stdout).unwrap().trim()).join("treetop.json");
+        fs::write(
+            &record,
+            serde_json::json!({ "version": 1, "backburner": true, "leased_at": 1 }).to_string(),
+        )
+        .unwrap();
+    });
+    // [2]'s rows, as the left column draws them.
+    let trees = |text: &str| -> Vec<String> {
+        text.lines()
+            .skip_while(|l| !l.contains("[2] Trees"))
+            .skip(1)
+            .take_while(|l| !l.contains("[3] Linear"))
+            .map(|l| l.chars().take(72).collect::<String>())
+            .filter(|l| l.chars().any(|c| c.is_alphanumeric()))
+            .collect()
+    };
+    let at = |rows: &[String], what: &str| rows.iter().position(|r| r.contains(what));
+    screen.wait_for("tree 2 under Parked, below tree 1", |text| {
+        let rows = trees(text);
+        let (Some(work), Some(parked), Some(later)) = (
+            at(&rows, "here-work"),
+            at(&rows, "Parked"),
+            at(&rows, "here-later"),
+        ) else {
+            return false;
+        };
+        work < parked && parked < later && later == rows.len() - 1
+    });
+    screen.press("G");
+    screen.wait_for("the cursor on tree 2", |text| {
+        text.contains("[1] Tree 2 · here-later")
+    });
+    screen.press("x");
+    screen.wait_for("tree 2 back on the board", |text| {
+        let rows = trees(text);
+        at(&rows, "Parked").is_none() && at(&rows, "here-later").is_some()
+    });
+    let written: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&record).unwrap()).unwrap();
+    assert_eq!(written["parked"], false, "{written}");
+    assert!(written.get("backburner").is_none(), "{written}");
     drop(screen);
     let _ = fs::remove_dir_all(&root);
 }

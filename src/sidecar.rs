@@ -54,30 +54,11 @@ pub struct Sidecar {
     /// folds it away under Parked.
     #[serde(default)]
     pub parked: bool,
-    /// Still being worked on, but not now, so the list shows it under
-    /// Backburner, between the trees in hand and Parked. Never set with
-    /// `parked`: [`Sidecar::shelve`] keeps the two apart.
-    #[serde(default)]
+    /// What a treetop with a Backburner wrote for a tree on it, read as
+    /// parked so the tree stays set aside. [`Sidecar::park`] clears it, and
+    /// once cleared it is not written.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub backburner: bool,
-}
-
-/// Where a held tree is set aside from the trees in hand.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Shelf {
-    /// Worked on, but not now.
-    Backburner,
-    /// Not worked on at all.
-    Parked,
-}
-
-impl Shelf {
-    /// The word the list's heading and messages use.
-    pub fn name(self) -> &'static str {
-        match self {
-            Shelf::Backburner => "Backburner",
-            Shelf::Parked => "Parked",
-        }
-    }
 }
 
 impl Sidecar {
@@ -101,22 +82,15 @@ impl Sidecar {
         }
     }
 
-    /// Where the tree is set aside, if anywhere. Parked wins over a
-    /// Backburner a hand-edited file also sets.
-    pub fn shelf(&self) -> Option<Shelf> {
-        if self.parked {
-            Some(Shelf::Parked)
-        } else if self.backburner {
-            Some(Shelf::Backburner)
-        } else {
-            None
-        }
+    /// The tree is set aside under Parked.
+    pub fn is_parked(&self) -> bool {
+        self.parked || self.backburner
     }
 
-    /// Sets the tree aside on `shelf`, or brings it back with None.
-    pub fn shelve(&mut self, shelf: Option<Shelf>) {
-        self.parked = shelf == Some(Shelf::Parked);
-        self.backburner = shelf == Some(Shelf::Backburner);
+    /// Sets the tree aside under Parked, or brings it back.
+    pub fn park(&mut self, on: bool) {
+        self.parked = on;
+        self.backburner = false;
     }
 }
 
@@ -141,7 +115,7 @@ pub fn read_all(trees: &[Tree]) -> HashMap<PathBuf, Sidecar> {
 }
 
 /// Written through a temporary file and a rename, so a reader never sees
-/// half a record.
+/// half a record. A tree on the old Backburner is written as parked.
 pub fn write(tree: &Path, sidecar: &Sidecar) -> io::Result<()> {
     let target = file(tree).ok_or_else(|| {
         io::Error::new(
@@ -150,7 +124,12 @@ pub fn write(tree: &Path, sidecar: &Sidecar) -> io::Result<()> {
         )
     })?;
     let partial = target.with_extension("json.partial");
-    fs::write(&partial, serde_json::to_string_pretty(sidecar)?)?;
+    let sidecar = Sidecar {
+        parked: sidecar.is_parked(),
+        backburner: false,
+        ..sidecar.clone()
+    };
+    fs::write(&partial, serde_json::to_string_pretty(&sidecar)?)?;
     fs::rename(partial, target)
 }
 
@@ -209,6 +188,23 @@ mod tests {
         remove(&tree).unwrap();
         assert_eq!(read(&tree), None);
         remove(&tree).unwrap();
+    }
+
+    /// ANB-168: a record a treetop with a Backburner wrote stays set aside
+    /// through any later write, which keeps it as parked alone.
+    #[test]
+    fn a_write_of_a_record_on_the_old_backburner_writes_it_as_parked() {
+        let tree = tree("backburner");
+        let path = file(&tree).unwrap();
+        fs::write(&path, r#"{"version":1,"leased_at":1,"backburner":true}"#).unwrap();
+        let mut record = read(&tree).unwrap();
+        record.job = Some("0908e7f3".into());
+        write(&tree, &record).unwrap();
+        let written: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(written["parked"], true, "{written}");
+        assert_eq!(written["job"], "0908e7f3", "{written}");
+        assert!(written.get("backburner").is_none(), "{written}");
     }
 
     #[test]

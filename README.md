@@ -49,12 +49,12 @@ Enter shows the tree's info tab in the window, and the steps of its run are in t
 [2] Trees names the project whose trees it lists and the base branch whose board it shows in its title, `[2] Trees · app · development`; `w`, or a click on that name, lists the workspaces to switch to another (see [Workspaces](#workspaces)).
 Each base branch the trees were cut from is a board of its own, and `b` (`base`) switches to the next one, the cursor on its first tree; treetop opens on the pool's base.
 Trees waiting on you on another board are counted after the base, `[2] Trees · app · development ▲2`, and so are planning chats asking you while the pool's base board is not shown.
-A board's trees come first, then on the pool's base board the workspace's planning chats under Planning, then its trees on the Backburner or parked; the free trees are not listed, and `N` leases one.
+A board's trees come first, then on the pool's base board the workspace's planning chats under Planning, then its parked trees under Parked; the free trees are not listed, and `N` leases one.
 Its table keeps only the `#` and AGENT columns, [4] Info and the window showing the rest.
-AGENT says why each held tree waits, `asks you`, `ci failed` or `agent died`, that it is `done`, or what its agent is doing, then its branch; a shelf's heading's name is in it too.
+AGENT says why each held tree waits, `asks you`, `ci failed` or `agent died`, that it is `done`, or what its agent is doing, then its branch; the Parked and Planning headings' names are in it too.
 In a repository with ship plugins it says `merged` in place of anything but what waits on you, `closed`, `approved`, `changes` or `gate` in place of `done` or of an agent that is not at work, and `in review` or `checks` in place of one that is not at work.
 Ctrl+P on a tree offers what moves its PR on where it applies: `F` sends failed checks, a failed run or changes asked for to its agent, `M` asks an approved PR's agent to `/merge squash` it, and `S` ships the branch, or shows a ship run waiting on you.
-With trees marked, `z` and `x` park them or put them on the Backburner together, or bring them all back when all are there already, and Ctrl+P offers what the marked trees can be given.
+With trees marked, `x` parks them together, or brings them all back when all are parked already, and Ctrl+P offers what the marked trees can be given.
 In the panels the PR tab's sections step with `h` and `l` only, and the double, zoom and the Usage column are off; they stay in the table layout (see [Config](#config)).
 A planning chat is a Claude session in no tree that can read the repository, for planning a project before any tree is leased.
 "New planning chat" on Ctrl+P starts one and opens it, ready to type to; type `/keel-spec` into it to turn what was planned into Linear issues.
@@ -86,10 +86,7 @@ On a screen under 120 columns or 31 rows the table layout shows instead, the tab
 | `D` | `diff` | show the side-by-side diff of the tree under the cursor in the window's diff tab, with the keys |
 | `r` | `return` | return the marked trees, or the one under the cursor, to the pool; its dialog names each tree's branch, its uncommitted and unpushed counts, the pid of every live process a return would stop and any [keel run](#keel-runs) that holds it, and `D` in it destroys them from disk instead, after reviewing treehouse's preview of each |
 | Space | `mark` | mark or unmark the tree under the cursor |
-| `x` | `backburner` | put the tree under the cursor on the Backburner, or bring it back, with the cursor following it |
-| `X` | `fold_backburner` | fold the Backburner, or open it |
-| `z` | `park` | park the tree under the cursor, setting it aside under Parked, or bring it back |
-| `Z` | `fold_parked` | fold Parked, or open it |
+| `x` | `park` | park the tree under the cursor, setting it aside under Parked, or bring it back |
 | `/` | `filter` | filter by number, branch, holder or agent; Enter keeps it, Esc clears it |
 | `o` | `open_port` | open the port the tree serves, `http://localhost:<port>`, in the browser, or the `browser` the config names (see [Config](#config)), or copy it to the clipboard where there is no desktop; a tree serving several, such as a frontend and a backend, offers a menu of them |
 | `p` | `share_port` | share the port the tree serves with your phone and show its address as a QR code to scan with the phone's camera; it runs `tether share <port>`, or the `share` the config names (see [Config](#config)); pressed again on a port already shared, it takes the share down; a tree serving several offers the same menu as `o` |
@@ -127,7 +124,7 @@ Where a tree has several, it names the most pressing live one, waiting on you, t
 The assistant is never a tree's agent.
 A Claude Code session under a config dir other than the default one is labelled with it, `● fix-login [keel]` for one under `~/.keel/claude` (see [Config](#config)).
 Its mark is `●` in bold when the tree's agent needs you, `✓` when it is done and `✗` when its process died, as on a restart (see [What agents say](#what-agents-say)), else the agent's own status: `●` busy, `○` idle, `◌` cold.
-The list is one board per base the held trees were cut from (see [New agents](#new-agents)), a tree whose base is unknown on the pool's: the board's trees, then Backburner, then Parked, each under a heading with a blank line above it.
+The list is one board per base the held trees were cut from (see [New agents](#new-agents)), a tree whose base is unknown on the pool's: the board's trees, then Parked under a heading with a blank line above it.
 `b` steps through the boards, the pool's base first and the rest by name, and `/` filters the board on show.
 The repository's main checkout is a row on its branch's board only while an agent works in it.
 treetop keeps it on its upstream: it fetches every five minutes, and whenever the shared refs move, as an agent's fetch or push moves them, it fast-forwards the checkout and says so on the status line.
@@ -139,10 +136,9 @@ The assistant is never shown there, and neither is a stopped session, since sess
 Within a group, trees waiting on you come first, then those with the most recently active agent, so trees nobody has worked in for a while sink to the bottom.
 An agent's last activity is its latest report, or when its Claude Code transcript last grew.
 The cursor stops on headings too, and Enter on one folds its group to the heading, which then says how many of its trees wait on you, or opens it again; a filter opens every group and leaves out those it finds nothing in.
-Trees still being worked on, but not right now, can go on the Backburner with `x`: they go under the Backburner heading below the trees in hand, open, and the cursor goes with them.
-Trees held for later but not worked on at all can be parked with `z`: they go under the Parked heading, folded at the bottom in the table layout and open in [2] Trees, and `Z` opens or folds it.
-A tree sits on one of the two at a time, so `z` on a tree on the Backburner parks it, and `x` on a parked one puts it on the Backburner.
-A tree on either stays there even when it needs you, sorting to the top of it, a filter still finds it, and returning a tree clears it, since both are kept in its `treetop.json`, as `backburner` and `parked`.
+Trees held for later can be parked with `x`, and `x` again brings one back: they go under the Parked heading, folded at the bottom in the table layout and open in [2] Trees, and Enter on the heading opens or folds it.
+A parked tree stays there even when it needs you, sorting to the top of Parked, a filter still finds it, and returning a tree clears it, since it is kept in its `treetop.json` as `parked`.
+A tree an older treetop put on the Backburner shows under Parked, and its `treetop.json` says `parked` the next time treetop writes it.
 RUN shows only once [keel](#keel-runs) lists a run: the playbook the tree's run follows and the step it is on out of the playbook's, `bug-fix 2/6`, then `paused` or another state when it is not active, `!2` when two of its decisions are flagged for attention, and `stale` when no process was in the tree at keel's last sweep.
 PR is where the tree's branch stands after its agent: its pull request's number and stage, or the step of a pipeline it is going through (see [After the agent](#after-the-agent)).
 The pane below shows the tree under the cursor in full: its path and holder, its agents, ports and processes, everything its agent last said with its latest steps, and the outcome of its last action with the end of its output.
@@ -365,13 +361,13 @@ Each entry names an action as `treetop keys` lists it and gives it one key or a 
 
 ```toml
 [keys]
-park = "Z"
+park = "Q"
 issue_new = "N"
 next_tab = ["]", "ctrl+n"]
 ```
 
-This parks a tree with Shift+z, starts a new issue on the Issues screen with Shift+n, and steps the window's tabs with Ctrl+N as well as `]`.
-An action named here is on only the keys it gives, so `park` is no longer on `z`, and `[]` leaves an action on no key at all.
+This parks a tree with Shift+q, starts a new issue on the Issues screen with Shift+n, and steps the window's tabs with Ctrl+N as well as `]`.
+An action named here is on only the keys it gives, so `park` is no longer on `x`, and `[]` leaves an action on no key at all.
 `treetop keys --init` adds `[keys]` to the end of the config with every action in it, each on its own key, commented out and under a line saying what it does and where, so a key is changed by uncommenting its action's line and editing it.
 It makes the config file where there is none, and leaves one that already has `[keys]` as it is.
 
@@ -382,11 +378,11 @@ A named key is `space`, `enter`, `tab`, `esc`, `left`, `right`, `up`, `down`, `h
 Most terminals send Ctrl+\\ and Ctrl+4 as one byte, which treetop reads as Ctrl+4, so `double` is on both, `"ctrl+\\"` and `"ctrl+4"` as `[keys]` writes them.
 
 A key given here is taken from treetop's own action on it wherever the two are read together, so a binding needs no second entry to clear the way.
-Above, `park = "Z"` takes Shift+z from `fold_parked` on the Trees screen, which is left on its other keys, here none; the Issues screen's `issue_fold_all` keeps its Shift+z, since the two are never read on one screen.
+Above, `park = "Q"` takes Shift+q from `share_code` on the Trees screen, which is left on its other keys, here none; `park = "Z"` would leave the Issues screen's `issue_fold_all` its Shift+z, since the two are never read on one screen.
 A key given to a `global` action is taken from every screen.
 
 treetop will not open on a `[keys]` it cannot use, and `treetop keys` will not list one; each names the entry at fault, such as `keys.prak: no such action; treetop keys lists every one`, and exits.
-An entry naming an action treetop no longer has, such as `plan_new`, `plan_draft` or `plan_create` from the Plan screen it once had, is ignored instead: treetop opens, says so on the bar, and `treetop keys` says so before its list.
+An entry naming an action treetop no longer has, such as `plan_new`, `plan_draft` or `plan_create` from the Plan screen it once had, or `backburner`, `fold_backburner` or `fold_parked` from the two shelves it once had, is ignored instead: treetop opens, says so on the bar, and `treetop keys` says so before its list.
 It refuses:
 
 - an action with no such name;
@@ -416,7 +412,7 @@ The first column is one of `global`, read on every screen and from a chat; `tree
 An action on more than one is one action, with one name and one set of keys, such as `issue_status` in [3] Linear and on the Issues screen.
 Run it after editing `[keys]` to see the result, or why it is refused.
 
-An action left on no key can still be run from the menu, Ctrl+P, where it is listed with no key: it offers most of the Trees screen's actions by name, each with the key it is on, such as `fold_parked` above.
+An action left on no key can still be run from the menu, Ctrl+P, where it is listed with no key: it offers most of the Trees screen's actions by name, each with the key it is on, such as `share_code` above.
 One it does not list, such as an Issues screen action, needs a key to be used.
 
 ## Plugins
@@ -530,7 +526,7 @@ The double is kept per workspace under `$XDG_STATE_HOME/treetop`, so treetop ope
 Inside a chat, Ctrl+\\ still goes to the next agent's chat (see [Agent chats](#agent-chats)).
 
 **Ctrl+P** opens the menu over whatever is on screen, with the actions that apply there grouped under headings, each with the key that does the same at its right, so the menu teaches the keys.
-First the tree under the cursor, headed with its number and what its row says it works on, such as `Tree 2 · Runs know their issues`; with trees marked, `2 marked trees` in its place, with only what takes marks: return, message, park and the Backburner.
+First the tree under the cursor, headed with its number and what its row says it works on, such as `Tree 2 · Runs know their issues`; with trees marked, `2 marked trees` in its place, with only what takes marks: return, message and park.
 Then the tree's ports, where it serves any; then in the panels its issue, such as `Issue ANB-155`, whose keys are read on [3] Linear and say so, as `s on [3]`; then what works everywhere.
 An action only shows where it applies: the PR's, `v` and `O`, on a tree with a PR, `M` on an approved one in the panels, `F` where checks failed, a run failed or changes were asked for, and `R` where the tree's agents have all stopped.
 An action on no key, such as `rename`, shows with none, and runs from the menu all the same.
@@ -1003,8 +999,8 @@ The link is copied as it arrives, and the foot of the screen shows it with `Shar
 A public port's button reads `Public`, in green, and a tap opens the share sheet with its link straight away.
 Only a port one of the pool's trees is serving can go public, as with sharing.
 
-Swipe a card left and let go to park the tree, as `z` does, or swipe a parked card to bring it back; a short swipe springs back.
-Park and Unpark are also at the top of the tree's screen, with Backburner and Off the backburner beside them; the pool shows the Backburner's trees under their own heading, after the bases'.
+Swipe a card left and let go to park the tree, as `x` does, or swipe a parked card to bring it back; a short swipe springs back.
+Park and Unpark are also at the top of the tree's screen.
 
 Open chat, on a tree whose agent is a background Claude Code session, shows its conversation as it happens, read from the session's transcript on the server: what you sent, what Claude wrote, and each tool call folded to one line, such as `Edited src/guard.ts +12 −4` or `Ran the tests ✗`, that opens to what it printed.
 Scrolled to the end it follows new messages; scrolled up, it stays put and a pill says how many came in.

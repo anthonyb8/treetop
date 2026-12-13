@@ -11,7 +11,6 @@ use serde_json::{Value, json};
 use crate::agents::Status;
 use crate::app::{App, Group};
 use crate::pool::Tree;
-use crate::sidecar::Shelf;
 
 /// The whole Pool screen.
 pub fn pool_json(app: &App, workspace: &str) -> Value {
@@ -42,12 +41,10 @@ pub fn pool_json(app: &App, workspace: &str) -> Value {
             "cards": cards,
         }));
     }
-    let shelf = |group: Group| -> Vec<Value> {
-        members(app, &group)
-            .into_iter()
-            .map(|t| card(app, t, now))
-            .collect()
-    };
+    let parked: Vec<Value> = members(app, &Group::Parked)
+        .into_iter()
+        .map(|t| card(app, t, now))
+        .collect();
     json!({
         "workspace": workspace,
         // The listing on show is the last one saved, not yet a live one.
@@ -55,9 +52,8 @@ pub fn pool_json(app: &App, workspace: &str) -> Value {
         "error": app.error,
         "needs_you": needs_you,
         "groups": groups,
-        "backburner": shelf(Group::Backburner),
         "free": app.trees.iter().filter(|t| !t.is_held()).count(),
-        "parked": shelf(Group::Parked),
+        "parked": parked,
         "bases": bases,
     })
 }
@@ -134,7 +130,6 @@ pub fn card(app: &App, tree: &Tree, now: u64) -> Value {
         "says": says.map(|i| i.report.text.clone()).filter(|t| !t.is_empty()),
         "needs_you": app.needs_you(tree),
         "parked": App::is_parked(tree),
-        "backburner": App::shelf_of(tree) == Some(Shelf::Backburner),
         "git": git(tree),
         "ports": tree.ports(),
         "pr": tree.ship.as_ref().map(|s| json!({
@@ -365,6 +360,28 @@ pub(super) mod tests {
         // Tree 12's agent sits idle after its turn: done, not just idle.
         assert_eq!(marks, ["busy", "done", "no-agent"]);
         assert_eq!(json["free"], 1);
+    }
+
+    /// ANB-168: a tree a treetop with a Backburner put there reaches the
+    /// phone as parked, under Parked, so it shows an Unpark.
+    #[test]
+    fn a_tree_on_the_old_backburner_is_a_parked_card_under_parked() {
+        let mut app = pool();
+        let record: crate::sidecar::Sidecar =
+            serde_json::from_str(r#"{"version":1,"leased_at":1,"backburner":true}"#).unwrap();
+        app.apply_sidecars(HashMap::from([(PathBuf::from("/pool/9"), record)]));
+        let json = pool_json(&app, "app");
+        let parked = json["parked"].as_array().unwrap();
+        assert_eq!(parked.len(), 1, "{json:#}");
+        assert_eq!(parked[0]["tree"], "9");
+        assert_eq!(parked[0]["parked"], true);
+        let in_groups = json["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|g| g["cards"].as_array().unwrap())
+            .any(|c| c["tree"] == "9");
+        assert!(!in_groups, "{json:#}");
     }
 
     #[test]
