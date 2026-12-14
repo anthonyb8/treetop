@@ -29,11 +29,8 @@ One whose binary was replaced from outside, by `treetop update` or install.sh, s
 
 ## Release
 
-Bump `version` in `Cargo.toml` in a PR and merge it: the push to main releases that version.
-
-`.github/workflows/release.yml` runs on every push to main and releases only when `Cargo.toml`'s version has no tag yet, so a merge that does not bump it publishes nothing.
-It builds and tests the web app in `web/`, runs the tests, builds static musl binaries for x86_64 and arm64 with the web app embedded, and publishes them with checksums as a GitHub release, which creates the tag at the merge.
-Pushing a `v*` tag by hand still releases that tag, refused when it does not match `Cargo.toml`.
+Run `scripts/release.sh <version>`, such as `scripts/release.sh 0.1.99`, from a clean checkout on Windows.
+It sets the version in `Cargo.toml`, builds the web app in `web/`, runs the tests, builds the release exe with the web app embedded, commits and pushes the bump, and publishes `treetop-v<version>-windows-amd64.tar.gz` with its checksum as a release of `peyton-endo/treetop` through `gh`, which creates the tag. `U` in treetop installs the latest release.
 
 ## Use
 
