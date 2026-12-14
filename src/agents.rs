@@ -40,9 +40,10 @@ impl Status {
     fn parse(text: &str) -> Option<Self> {
         match text {
             "busy" => Some(Status::Busy),
-            // `shell`: its turn is over and a command it left running in
-            // the background, such as a dev server, is all that runs.
-            "idle" | "shell" => Some(Status::Idle),
+            "idle" => Some(Status::Idle),
+            // `shell` is left unread: its turn ended with a background shell
+            // running, which may wake it (a build) or never end (a dev
+            // server). Its job's own report, working or done, says which.
             "waiting" => Some(Status::Waiting),
             "cold" => Some(Status::Cold),
             _ => None,
@@ -289,6 +290,13 @@ fn place(
 mod tests {
     use super::*;
     use crate::pool::parse;
+
+    /// A session waiting on its background shell has no status of its own,
+    /// so its job's working report is not read as done.
+    #[test]
+    fn a_session_waiting_on_its_shell_leaves_its_report_to_say() {
+        assert_eq!(Status::parse("shell"), None);
+    }
 
     fn agent(name: &str, pid: u32, source: Source) -> Agent {
         Agent {
