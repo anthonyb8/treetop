@@ -141,7 +141,9 @@ jobs:
         run: |
           npm ci
           npm run build
-      - run: cargo test --workspace --locked
+      # Tests run on every push in windows-tests.yml, so a release only
+      # builds; the cache keeps compiled dependencies until Cargo.lock moves.
+      - uses: Swatinem/rust-cache@v2
       - run: cargo build --release --locked
       - name: Package
         run: |
