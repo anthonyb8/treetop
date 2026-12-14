@@ -4871,33 +4871,6 @@ impl App {
             .count()
     }
 
-    /// Trees treetop leased that are done with, the longest held first: no
-    /// open PR (merged, closed, or none once PRs are read), no agent running
-    /// or process in them, nothing uncommitted or unpushed, so giving one
-    /// back loses nothing. A start that finds the pool full gives one back
-    /// rather than failing.
-    pub fn spare_trees(&self) -> Vec<Tree> {
-        let mut spare: Vec<Tree> = self
-            .trees
-            .iter()
-            .filter(|t| !t.is_main && t.holder.as_deref() == Some("treetop"))
-            .filter(|t| match &t.ship {
-                Some(s) => matches!(s.stage, Stage::Merged | Stage::Closed),
-                None => self.is_ships_read,
-            })
-            .filter(|t| t.agents.iter().all(|a| a.status == Some(Status::Cold)))
-            .filter(|t| t.processes.is_empty())
-            .filter(|t| {
-                t.work
-                    .as_ref()
-                    .is_some_and(|w| w.changed == 0 && w.unpushed == 0)
-            })
-            .cloned()
-            .collect();
-        spare.sort_by_key(|t| t.lease_began(t.sidecar.as_deref()));
-        spare
-    }
-
     /// Takes where each tree's PR stands. A tree absent from the map has
     /// nothing to say.
     pub fn apply_ship(&mut self, answer: Result<Answer, String>) {
@@ -5900,14 +5873,8 @@ impl App {
             self.steps.remove(&tree.path);
             self.started_at = None;
         }
-        let spare = if launch.is_new_tree {
-            self.spare_trees()
-        } else {
-            Vec::new()
-        };
         let job = Job {
             launch: Some(launch),
-            spare,
             ..Job::new(Kind::Start, tree)
         };
         self.jobs
@@ -11347,8 +11314,12 @@ pub(crate) mod tests {
             tree.holder = Some("treetop".into());
             tree.work = Some(pool::Work::default());
         }
-        let spare =
-            |app: &App| -> Vec<String> { app.spare_trees().into_iter().map(|t| t.name).collect() };
+        let spare = |app: &App| -> Vec<String> {
+            crate::jobs::spare(&app.trees, true)
+                .into_iter()
+                .map(|t| t.name)
+                .collect()
+        };
         // Merged, and no PR at all; an open PR is kept.
         assert_eq!(spare(&app), ["4", "7"]);
         // An ended session does not hold a tree; a running one does.
@@ -12032,12 +12003,15 @@ pub(crate) mod tests {
             .env("SHELL", "pwd")
             .output()
             .unwrap();
-        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
         let shown = String::from_utf8_lossy(&ran.stdout);
         // PowerShell, kept open with -NoExit, prompts `PS <dir>>` from the
         // tree once before its empty input ends it.
         let shown = shown.trim().trim_start_matches("PS ").trim_end_matches('>');
-        assert_eq!(shown, dir.display().to_string(), "{command:?}");
+        // Compared as the same folder: Windows may name the temp dir by its
+        // short 8.3 name on one side and its long one on the other.
+        let same = std::fs::canonicalize(shown).ok() == std::fs::canonicalize(&dir).ok();
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+        assert!(same, "{shown} is not {}: {command:?}", dir.display());
     }
 
     #[test]

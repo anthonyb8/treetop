@@ -20,7 +20,7 @@ use issues::Backend;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::agents::claude;
+use crate::agents::{Status, claude};
 use crate::branch;
 use crate::child::{self, End};
 use crate::config::{self, Hooks};
@@ -238,9 +238,6 @@ pub struct Job {
     /// The agent a Handoff's new agent takes over from, stopped once the new
     /// one runs; or the agent a Delete deletes.
     pub replaces: Option<Replaced>,
-    /// Finished trees a new-tree Start may give back to take the place of,
-    /// when the pool has none free: see `App::spare_trees`.
-    pub spare: Vec<Tree>,
 }
 
 /// An agent another takes over from, as its plugin knows it.
@@ -282,7 +279,6 @@ impl Job {
             ready: Vec::new(),
             shipping: None,
             replaces: None,
-            spare: Vec::new(),
         }
     }
 }
@@ -670,7 +666,7 @@ fn timed_steps(
         }
         let mut out = exec(&mut command, TREEHOUSE_LIMIT, log);
         // treehouse says a full pool as "all N worktrees are in use or dirty".
-        if out.as_ref().is_err_and(|why| why.contains("in use")) && make_room(&job.spare, log) {
+        if out.as_ref().is_err_and(|why| why.contains("in use")) && make_room(log) {
             out = exec(&mut command, TREEHOUSE_LIMIT, log);
         }
         let out = out.map_err(|why| format!("lease: {why}"))?;
@@ -1567,9 +1563,50 @@ fn land(job: &mut Job, log: &mut String) -> bool {
     }
 }
 
-/// Gives back the first of `spare` that goes, to free a tree in a full
-/// pool. Whether one went.
-fn make_room(spare: &[Tree], log: &mut String) -> bool {
+/// Trees treetop leased that are done with, the longest held first: no
+/// open PR (merged, closed, or none when every PR could be read), no agent
+/// running or process in them, nothing uncommitted or unpushed, so giving
+/// one back loses nothing but its ended agents.
+pub fn spare(trees: &[Tree], is_ships_read: bool) -> Vec<Tree> {
+    let mut spare: Vec<Tree> = trees
+        .iter()
+        .filter(|t| !t.is_main && t.holder.as_deref() == Some("treetop"))
+        .filter(|t| match &t.ship {
+            Some(s) => matches!(s.stage, ship::Stage::Merged | ship::Stage::Closed),
+            None => is_ships_read,
+        })
+        .filter(|t| t.agents.iter().all(|a| a.status == Some(Status::Cold)))
+        .filter(|t| t.processes.is_empty())
+        .filter(|t| {
+            t.work
+                .as_ref()
+                .is_some_and(|w| w.changed == 0 && w.unpushed == 0)
+        })
+        .cloned()
+        .collect();
+    spare.sort_by_key(|t| t.lease_began(t.sidecar.as_deref()));
+    spare
+}
+
+/// Gives back the first spare tree that goes, read from the pool now, to
+/// free a tree in a full one. Whether one went.
+fn make_room(log: &mut String) -> bool {
+    let read = std::env::current_dir()
+        .map_err(anyhow::Error::from)
+        .and_then(|dir| pool::main_checkout(&dir))
+        .and_then(|checkout| {
+            let mut trees = crate::cli::work_listing(&checkout)?;
+            let why = crate::cli::read_ship(&checkout, &mut trees);
+            Ok((trees, why.is_none()))
+        });
+    let (trees, is_ships_read) = match read {
+        Ok(read) => read,
+        Err(err) => {
+            let _ = writeln!(log, "could not read the pool to make room: {err:#}");
+            return false;
+        }
+    };
+    let spare = spare(&trees, is_ships_read);
     let freed = spare.iter().find(|tree| give_back(tree, log));
     if let Some(tree) = freed {
         let _ = writeln!(log, "gave back finished tree {} to make room", tree.name);

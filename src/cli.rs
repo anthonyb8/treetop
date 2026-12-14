@@ -477,7 +477,7 @@ pub fn full_listing(checkout: &Path) -> Result<Vec<Tree>> {
 }
 
 /// The pool with every held tree's agents, processes and git state.
-fn work_listing(checkout: &Path) -> Result<Vec<Tree>> {
+pub fn work_listing(checkout: &Path) -> Result<Vec<Tree>> {
     let mut trees = agent_listing(checkout)?;
     let held: Vec<(PathBuf, Check)> = trees
         .iter()

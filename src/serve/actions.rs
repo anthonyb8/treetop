@@ -51,7 +51,6 @@ pub fn dispatch(pool: &Pool, body: &[u8]) -> Reply {
     launch.base = asked.base.filter(|b| !b.is_empty() && asked.tree.is_none());
     let mut job = Job {
         launch: Some(launch),
-        spare: spare(pool, asked.tree.is_none()),
         ..Job::new(Kind::Start, tree)
     };
     let (is_ok, output) = jobs::run(&mut job);
@@ -61,15 +60,6 @@ pub fn dispatch(pool: &Pool, body: &[u8]) -> Reply {
     } else {
         Reply::error(502, &last_line(&output, "the agent did not start"))
     }
-}
-
-/// The finished trees a start in a new tree may give back, as `App::spare_trees`.
-fn spare(pool: &Pool, is_new_tree: bool) -> Vec<Tree> {
-    if !is_new_tree {
-        return Vec::new();
-    }
-    let app = pool.app.lock().unwrap_or_else(PoisonError::into_inner);
-    app.spare_trees()
 }
 
 /// Starts an agent on ticket `id` of issue source `source` in a fresh tree, as
@@ -95,7 +85,6 @@ pub fn pick(pool: &Pool, id: &str, source: Option<String>, body: &[u8]) -> Reply
     }
     let mut job = Job {
         launch: Some(pick_launch(pool, id, source, asked.base)),
-        spare: spare(pool, true),
         ..Job::new(Kind::Start, stand_in("(new tree)".into()))
     };
     let (is_ok, output) = jobs::run(&mut job);
