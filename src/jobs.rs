@@ -739,6 +739,9 @@ fn timed_steps(
     if is_branched || launch.is_new_tree && branch.is_some() {
         timed.mark("branch");
     }
+    if is_leasing {
+        aim_prs(&job.tree.path, launch.base.as_deref(), log);
+    }
     let starter = starter(&launch, &job.tree.path)?;
     let later = Later {
         naming,
@@ -1259,12 +1262,27 @@ fn is_returned(path: &Path) -> bool {
     pool::status(path).is_ok_and(|(trees, _)| trees.iter().any(|t| t.path == path && !t.is_held()))
 }
 
+/// `base`, else the pool's base branch.
+fn base_of(tree: &Path, base: Option<&str>) -> Option<String> {
+    base.map(str::to_string)
+        .or_else(|| pool::main_checkout(tree).ok().and_then(|c| diff::base(&c)))
+}
+
+/// Points a PR opened from the tree's branch at `base`, else the pool's
+/// base branch: `gh pr create` with no `--base`, as `/ship` runs it, takes
+/// the branch's `gh-merge-base` before the repository's default branch.
+fn aim_prs(tree: &Path, base: Option<&str>, log: &mut String) {
+    let (Some(name), Some(base)) = (checked_out(tree), base_of(tree, base)) else {
+        return;
+    };
+    let key = format!("branch.{name}.gh-merge-base");
+    let _ = exec(git(tree).args(["config", &key, &base]), GIT_LIMIT, log);
+}
+
 /// The ref of `base`, else of the pool's base branch, that the tree can
 /// see: `origin/<base>` before a local `<base>`.
 fn base_ref(tree: &Path, base: Option<&str>) -> Option<String> {
-    let base = base
-        .map(str::to_string)
-        .or_else(|| pool::main_checkout(tree).ok().and_then(|c| diff::base(&c)))?;
+    let base = base_of(tree, base)?;
     [format!("origin/{base}"), base]
         .into_iter()
         .find(|r| pool::git(tree, &["rev-parse", "--verify", "--quiet", r]).is_some())
@@ -1791,6 +1809,16 @@ pub(crate) mod tests {
 
     /// A tree left detached on merged work cuts its next branch from the
     /// base's tip; one holding unpushed commits stays where it is.
+    #[test]
+    fn a_prs_base_is_the_pools_so_a_bare_gh_pr_create_aims_there() {
+        let repo = repository("pr-base");
+        commit_in(&repo, &[&["switch", "-q", "-c", "me/fix"]], "fix");
+        let mut log = String::new();
+        aim_prs(&repo, Some("development"), &mut log);
+        let base = pool::git(&repo, &["config", "branch.me/fix.gh-merge-base"]);
+        assert_eq!(base.as_deref().map(str::trim), Some("development"), "{log}");
+    }
+
     #[test]
     fn a_detached_tree_branches_from_the_base_unless_that_strands_work() {
         let repo = repository("start-point");
