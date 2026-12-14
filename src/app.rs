@@ -10000,7 +10000,7 @@ pub(crate) mod tests {
         app.ranking.apply(Ok(crate::ranking::Read {
             issues: vec![crate::ranking::Ranked {
                 issue,
-                why: String::new(),
+                ..Default::default()
             }],
             unranked: None,
         }));

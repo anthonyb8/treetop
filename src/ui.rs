@@ -1348,8 +1348,13 @@ fn draw_ranked(frame: &mut Frame, app: &App, area: Rect, has_keys: bool) {
     let rows = usize::from(area.height).saturating_sub(lines.len());
     for (n, ranked) in ranking.issues.iter().enumerate().skip(first).take(rows) {
         let issue = &ranked.issue;
+        let is_blocked = !ranked.blocked_by.is_empty();
         let mut spans = vec![
             Span::styled(format!(" {:>2} ", n + 1), fg(t.muted)),
+            match is_blocked {
+                true => Span::styled("⊘ ", fg(t.danger)),
+                false => Span::raw(""),
+            },
             Span::styled(format!("{} ", issue.id), fg(t.info)),
         ];
         if let Some(priority) = priority_span(issue) {
@@ -1362,16 +1367,27 @@ fn draw_ranked(frame: &mut Frame, app: &App, area: Rect, has_keys: bool) {
             }
             None => {}
         }
+        // One that cannot be done yet says what blocks it in place of why,
+        // its title making room for that.
+        let (tail, tail_style) = match is_blocked {
+            true => (
+                format!("blocked by {}", ranked.blocked_by.join(", ")),
+                fg(t.danger),
+            ),
+            false => (ranked.why.clone(), fg(t.muted)),
+        };
         let used: usize = spans.iter().map(|s| s.content.chars().count()).sum();
         let room = width.saturating_sub(used);
-        let title = fit(&issue.title, room);
+        let kept = if is_blocked {
+            tail.chars().count() + 3
+        } else {
+            0
+        };
+        let title = fit(&issue.title, room.saturating_sub(kept));
         let rest = room.saturating_sub(title.chars().count() + 3);
         spans.push(Span::raw(title));
-        if !ranked.why.is_empty() && rest > 8 {
-            spans.push(Span::styled(
-                format!(" · {}", fit(&ranked.why, rest)),
-                fg(t.muted),
-            ));
+        if !tail.is_empty() && rest > 8 {
+            spans.push(Span::styled(format!(" · {}", fit(&tail, rest)), tail_style));
         }
         let line = Line::from(spans);
         lines.push(if has_keys && n == ranking.at {
@@ -11006,11 +11022,15 @@ mod panels_tests {
         let ranked = |issue: linear::Issue, why: &str| crate::ranking::Ranked {
             issue,
             why: why.into(),
+            ..Default::default()
         };
         app.ranking.apply(Ok(crate::ranking::Read {
             issues: vec![
                 ranked(issue("ANB-41", 3), "unblocks the rail"),
-                ranked(issue("ANB-77", 1), ""),
+                crate::ranking::Ranked {
+                    blocked_by: vec!["ANB-41".into()],
+                    ..ranked(issue("ANB-77", 1), "")
+                },
             ],
             unranked: None,
         }));
@@ -11028,12 +11048,17 @@ mod panels_tests {
         );
         let second = shown.lines().find(|l| l.contains("ANB-77 ")).unwrap();
         assert!(
-            second.contains(" 2 ANB-77") && second.contains("unassigned"),
+            second.contains(" 2 ⊘ ANB-77") && second.contains("unassigned"),
             "{shown}"
         );
+        assert!(
+            second.contains("⊘ ANB-77") && second.contains("blocked by ANB-41"),
+            "{shown}"
+        );
+        assert!(!first.contains("blocked"), "{shown}");
         assert!(shown.contains("ranked 0s ago"), "{shown}");
         // A click on a row takes the cursor there and shows its issue.
-        super::usage_tests::click_on(&mut app, 160, 46, "ANB-77 title");
+        super::usage_tests::click_on(&mut app, 160, 46, "ANB-77 ");
         assert_eq!(app.ranking.at, 1);
         assert!(app.is_window_focused && app.shown_tab() == WindowTab::Issue);
         assert_eq!(app.shown_issue().unwrap().id, "ANB-77");
