@@ -9699,6 +9699,7 @@ pub(crate) mod tests {
             dir: Some(PathBuf::from(dir)),
             updated: SystemTime::UNIX_EPOCH + Duration::from_secs(1_000 - age),
             steps: Vec::new(),
+            waits_on: None,
         }
     }
 
@@ -10608,7 +10609,7 @@ pub(crate) mod tests {
         ));
     }
 
-    fn attachable(name: &str) -> Agent {
+    pub(crate) fn attachable(name: &str) -> Agent {
         Agent {
             is_background: true,
             attach: Some(vec!["claude".into(), "attach".into(), name.into()]),

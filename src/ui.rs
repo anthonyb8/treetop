@@ -1009,7 +1009,19 @@ fn agent_status(app: &App, agent: &Agent) -> (&'static str, &'static str, Style)
         (Some(Said::Done), _) => with(state_style(State::Done), "done"),
         (_, Some(Status::Idle)) => with(agent_style(Some(Status::Idle)), "idle"),
         (_, Some(Status::Cold)) => with(agent_style(Some(Status::Cold)), "stopped"),
-        (_, None) => with(agent_style(None), "agent"),
+        // Its session waits on a background shell: say on what.
+        (_, None) => match crate::marks::waits_on(app, agent) {
+            Some(on) => (
+                "◌",
+                match on {
+                    "CI" => "waiting on CI",
+                    "Mergify" => "waiting on Mergify",
+                    _ => "waiting on a command",
+                },
+                fg(theme().info),
+            ),
+            None => with(agent_style(None), "agent"),
+        },
     }
 }
 
@@ -10802,6 +10814,34 @@ mod panels_tests {
             all.contains("[1] plan 2") && !all.contains("Split it in two?"),
             "{all}"
         );
+    }
+
+    #[test]
+    fn an_agent_waiting_on_its_shell_says_whether_that_is_ci_or_mergify() {
+        let mut app = in_panels();
+        let agent = Agent {
+            job: Some("j1".into()),
+            status: None,
+            ..crate::app::tests::attachable("ship it")
+        };
+        let said = |app: &App| agent_status(app, &agent).1;
+        assert_eq!(said(&app), "agent", "no report says");
+        let mut report = crate::marks::tests::report(
+            "j1",
+            "/p/4",
+            crate::reports::State::Working,
+            "watching the run",
+            1,
+        );
+        for (on, want) in [
+            ("CI", "waiting on CI"),
+            ("Mergify", "waiting on Mergify"),
+            ("a command", "waiting on a command"),
+        ] {
+            report.waits_on = Some(on);
+            app.reports = vec![report.clone()];
+            assert_eq!(said(&app), want);
+        }
     }
 
     #[test]

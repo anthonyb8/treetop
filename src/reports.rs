@@ -6,6 +6,8 @@
 //! - `state.json`: its `state` (working, blocked, done, stopped or failed), a one-line
 //!   `detail`, the question in `needs` while blocked, the answer in
 //!   `output.result` once done, and where it works (`worktreePath`, else `cwd`).
+//! - its `fan`: the background tasks it waits on, a shell's `label` being
+//!   its command, which says whether it waits on CI or on Mergify.
 //! - `timeline.jsonl`: one `{at, state, detail}` line per step.
 //!
 //! `treetop status` hands each job's latest word to the assistant too.
@@ -97,6 +99,9 @@ pub struct Report {
     pub updated: SystemTime,
     /// Its latest steps, oldest first.
     pub steps: Vec<Step>,
+    /// While working, what its background shell waits on, as `wait_of`
+    /// names it.
+    pub waits_on: Option<&'static str>,
 }
 
 #[derive(Deserialize)]
@@ -115,6 +120,39 @@ struct Raw {
     worktree_path: Option<PathBuf>,
     #[serde(default)]
     cwd: Option<PathBuf>,
+    #[serde(default)]
+    fan: Vec<RawTask>,
+}
+
+#[derive(Deserialize)]
+struct RawTask {
+    #[serde(default)]
+    kind: String,
+    #[serde(default)]
+    label: String,
+}
+
+/// What a background shell running `command` waits on: `Mergify` for its
+/// queue or a merge, `CI` for checks or a workflow run, else `a command`.
+pub fn wait_of(command: &str) -> &'static str {
+    let command = command.to_lowercase();
+    let has = |words: &[&str]| words.iter().any(|w| command.contains(w));
+    if has(&["mergify", "merge queue", "merge_queue", "mergequeue"]) {
+        "Mergify"
+    } else if has(&[
+        "gh run watch",
+        "gh run view",
+        "gh pr checks",
+        "statuscheckrollup",
+        "/check-runs",
+        "/actions/runs",
+    ]) {
+        "CI"
+    } else if has(&["mergedat", "gh pr merge", "\"merged\""]) {
+        "Mergify"
+    } else {
+        "a command"
+    }
 }
 
 #[derive(Deserialize)]
@@ -166,6 +204,10 @@ fn report(job: &str, state_json: &str, timeline: &str, updated: SystemTime) -> O
         dir: raw.worktree_path.or(raw.cwd),
         updated,
         steps,
+        waits_on: (state == State::Working)
+            .then(|| raw.fan.iter().find(|task| task.kind == "shell"))
+            .flatten()
+            .map(|task| wait_of(&task.label)),
     })
 }
 
@@ -320,6 +362,29 @@ pub fn age(since: SystemTime) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_working_job_says_whether_its_shell_waits_on_ci_or_mergify() {
+        let waiting = |label: &str, state: &str| {
+            let json = serde_json::json!({
+                "state": state,
+                "fan": [{"id": "b1", "kind": "shell", "label": label}],
+            });
+            report("j1", &json.to_string(), "", SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .waits_on
+        };
+        let watch = "cd /p/2/app; gh run watch 4933 --exit-status; gh pr view 1194";
+        assert_eq!(waiting(watch, "working"), Some("CI"));
+        assert_eq!(waiting("gh pr checks 12 --watch", "working"), Some("CI"));
+        let queue = "until gh pr view 12 --json mergedAt -q .mergedAt; do sleep 30; done";
+        assert_eq!(waiting(queue, "working"), Some("Mergify"));
+        assert_eq!(waiting("mergify queue show 12", "working"), Some("Mergify"));
+        assert_eq!(waiting("npm run build", "working"), Some("a command"));
+        assert_eq!(waiting(watch, "done"), None, "only while it works");
+        let none = report("j1", r#"{"state":"working"}"#, "", SystemTime::UNIX_EPOCH);
+        assert_eq!(none.unwrap().waits_on, None);
+    }
 
     /// The shape of a job's state as Claude Code writes it, trimmed.
     const BLOCKED: &str = r#"{"state":"blocked","detail":"asking about the branch",

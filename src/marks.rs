@@ -32,18 +32,27 @@ pub fn said(app: &App, tree: &Tree) -> Option<Said> {
 /// What `agent` last came to by its own newest report, for its row: asking
 /// you, finished or dead; None when its report says nothing of the kind.
 pub fn said_by(app: &App, agent: &crate::agents::Agent) -> Option<Said> {
-    let job = agent.job.as_deref()?;
-    let report = app
-        .reports
-        .iter()
-        .filter(|r| r.job == job)
-        .max_by_key(|r| r.updated)?;
+    let report = latest(app, agent)?;
     match crate::app::report_state(report, &app.trees) {
         State::Blocked => Some(Said::NeedsYou),
         State::Failed => Some(Said::Died),
         State::Done => Some(Said::Done),
         _ => None,
     }
+}
+
+/// What `agent`'s background shell waits on, by its job's latest report:
+/// `CI`, `Mergify` or `a command`.
+pub fn waits_on(app: &App, agent: &crate::agents::Agent) -> Option<&'static str> {
+    latest(app, agent)?.waits_on
+}
+
+fn latest<'a>(app: &'a App, agent: &crate::agents::Agent) -> Option<&'a Report> {
+    let job = agent.job.as_deref()?;
+    app.reports
+        .iter()
+        .filter(|r| r.job == job)
+        .max_by_key(|r| r.updated)
 }
 
 /// The reports placed in `tree`, one of this workspace's, the assistant's
@@ -197,6 +206,7 @@ pub mod tests {
             dir: Some(PathBuf::from(dir)),
             updated: SystemTime::now() - Duration::from_secs(ago),
             steps: Vec::new(),
+            waits_on: None,
         }
     }
 

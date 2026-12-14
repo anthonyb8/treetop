@@ -852,6 +852,7 @@ mod tests {
             dir: Some(PathBuf::from(dir)),
             updated: SystemTime::UNIX_EPOCH,
             steps: Vec::new(),
+            waits_on: None,
         }
     }
 
