@@ -12,7 +12,6 @@ use std::process::Command;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
-use ureq::ResponseExt as _;
 
 /// The fork whose releases carry the Windows build.
 const REPO: &str = "peyton-endo/treetop";
@@ -20,21 +19,11 @@ const REPO: &str = "peyton-endo/treetop";
 /// How long one download may take.
 const LIMIT: Duration = Duration::from_secs(120);
 
-/// The largest archive accepted; a release is a few megabytes.
-const LARGEST: u64 = 64 * 1024 * 1024;
-
 /// Installs `version`, such as `v0.1.52`, else the latest release, over the
 /// binary that is running, saying what it does as it goes.
 pub fn run(version: Option<&str>) -> Result<()> {
     println!("{}", install(version, &mut |line| println!("{line}"))?);
     Ok(())
-}
-
-fn agent() -> ureq::Agent {
-    ureq::Agent::config_builder()
-        .timeout_global(Some(LIMIT))
-        .build()
-        .into()
 }
 
 /// The running version, as its tag is written.
@@ -44,7 +33,7 @@ pub fn current() -> String {
 
 /// The latest release's tag, or why it could not be read.
 pub fn latest_release() -> Result<String> {
-    latest(&agent())
+    latest()
 }
 
 /// Whether release `tag` is newer than the one running, comparing their
@@ -65,11 +54,10 @@ pub fn is_newer(tag: &str) -> bool {
 /// was installed and whether the service was restarted on it.
 pub fn install(version: Option<&str>, say: &mut dyn FnMut(&str)) -> Result<String> {
     let current = current();
-    let agent = agent();
     let version = match version {
         Some(v) if v.starts_with('v') => v.to_string(),
         Some(v) => format!("v{v}"),
-        None => latest(&agent)?,
+        None => latest()?,
     };
     let target = installed()?;
     let mut done = if version == current {
@@ -83,10 +71,9 @@ pub fn install(version: Option<&str>, say: &mut dyn FnMut(&str)) -> Result<Strin
             std::env::consts::OS,
             arch()?
         );
-        let url = format!("https://github.com/{REPO}/releases/download/{version}/{name}");
         say(&format!("Downloading treetop {version}..."));
-        let archive = download(&agent, &url)?;
-        let sum = String::from_utf8(download(&agent, &format!("{url}.sha256"))?)
+        let archive = download(&version, &name)?;
+        let sum = String::from_utf8(download(&version, &format!("{name}.sha256"))?)
             .context("the checksum file is not text")?;
         verify(&archive, &sum).with_context(|| format!("{name}: nothing was installed"))?;
         replace(&target, &unpack(&archive)?)?;
@@ -103,19 +90,40 @@ pub fn install(version: Option<&str>, say: &mut dyn FnMut(&str)) -> Result<Strin
     Ok(done)
 }
 
-/// The latest release's tag, read from the redirect GitHub serves for it
-/// rather than the API, which rate-limits anonymous callers.
-fn latest(agent: &ureq::Agent) -> Result<String> {
-    let url = format!("https://github.com/{REPO}/releases/latest");
-    let response = agent.head(&url).call().with_context(|| url.clone())?;
-    let landed = response.get_uri().path().to_string();
-    tag_of(&landed).with_context(|| format!("{url} led to {landed}, which names no release"))
+/// The fork is private, so its releases are read through `gh`, signed in
+/// as someone who can see them, rather than anonymously.
+fn gh(args: &[&str]) -> Result<Vec<u8>> {
+    let mut command = Command::new("gh");
+    command.args(args).args(["--repo", REPO]);
+    let ran = crate::child::run(&mut command, None, LIMIT)
+        .context("running gh, which reads the releases: install it and run gh auth login")?;
+    match ran.end {
+        crate::child::End::Exited(status) if status.success() => Ok(ran.stdout),
+        _ => bail!("gh {}: {}", args.join(" "), ran.text().trim()),
+    }
 }
 
-/// The tag a release page's path ends in, `/o/r/releases/tag/v0.1.52`.
-fn tag_of(path: &str) -> Option<String> {
-    let tag = path.strip_prefix(&format!("/{REPO}/releases/tag/"))?;
-    (tag.starts_with('v') && !tag.contains('/')).then(|| tag.to_string())
+/// The latest release's tag.
+fn latest() -> Result<String> {
+    let out = gh(&["release", "view", "--json", "tagName", "--jq", ".tagName"])?;
+    let tag = String::from_utf8_lossy(&out).trim().to_string();
+    if !tag.starts_with('v') {
+        bail!("{REPO} has no release");
+    }
+    Ok(tag)
+}
+
+/// Asset `name` of release `version`.
+fn download(version: &str, name: &str) -> Result<Vec<u8>> {
+    gh(&[
+        "release",
+        "download",
+        version,
+        "--pattern",
+        name,
+        "--output",
+        "-",
+    ])
 }
 
 fn arch() -> Result<&'static str> {
@@ -124,18 +132,6 @@ fn arch() -> Result<&'static str> {
         "aarch64" => Ok("arm64"),
         other => bail!("treetop ships no build for {other}"),
     }
-}
-
-fn download(agent: &ureq::Agent, url: &str) -> Result<Vec<u8>> {
-    agent
-        .get(url)
-        .call()
-        .with_context(|| url.to_string())?
-        .body_mut()
-        .with_config()
-        .limit(LARGEST)
-        .read_to_vec()
-        .with_context(|| url.to_string())
 }
 
 /// Checks `bytes` against a `sha256sum` line, `<hex>  <name>`.
@@ -376,19 +372,6 @@ mod tests {
         assert!(running.exists(), "a running copy stays");
         drop(lock);
         let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn the_latest_release_is_the_tag_its_page_lands_on() {
-        assert_eq!(
-            tag_of("/peyton-endo/treetop/releases/tag/v0.1.52").as_deref(),
-            Some("v0.1.52")
-        );
-        assert_eq!(
-            tag_of("/peyton-endo/treetop/releases"),
-            None,
-            "no release yet"
-        );
     }
 
     #[test]

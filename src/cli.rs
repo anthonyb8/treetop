@@ -838,6 +838,8 @@ mod tests {
             context: None,
             spend: None,
             label: None,
+            dir: None,
+            issue: None,
         }
     }
 
