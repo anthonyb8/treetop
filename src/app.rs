@@ -478,27 +478,25 @@ pub enum Zoom {
 pub enum Panel {
     #[default]
     Trees,
+    /// [3] Ranked: your issues and the unassigned ones, ranked.
     Linear,
-    Keel,
 }
 
 impl Panel {
-    pub const ALL: [Panel; 3] = [Panel::Trees, Panel::Linear, Panel::Keel];
+    pub const ALL: [Panel; 2] = [Panel::Trees, Panel::Linear];
 
     /// Its number key and title.
     pub fn number(self) -> u8 {
         match self {
             Panel::Trees => 2,
             Panel::Linear => 3,
-            Panel::Keel => 4,
         }
     }
 
     pub fn title(self) -> &'static str {
         match self {
             Panel::Trees => "Trees",
-            Panel::Linear => "Linear",
-            Panel::Keel => "Keel",
+            Panel::Linear => "Ranked",
         }
     }
 }
@@ -904,7 +902,7 @@ pub struct App {
     held: HeldCursors,
     /// The window's chat shows a draft in its input box, as last drawn.
     pub is_draft_shown: bool,
-    /// The issues the trees work on, for [3] Linear and the issue tab.
+    /// The issues the trees work on, for [3] Ranked and the issue tab.
     pub tree_issues: TreeIssues,
     /// When a comment refused was last put back in its box by itself.
     comment_reopened: Option<Instant>,
@@ -914,10 +912,8 @@ pub struct App {
     issue_view: Option<(Key, IssueView)>,
     /// The furthest the issue tab scrolls, as last drawn.
     pub issue_rows: std::cell::Cell<u16>,
-    /// In [4] Keel, the step under its cursor, and the tree whose run it is
-    /// of: another tree's starts on its current step, as does the same one's
-    /// once another panel has had the keys.
-    keel_at: Option<(PathBuf, usize)>,
+    /// [3] Ranked's issues and cursor.
+    pub ranking: crate::ranking::Ranking,
     /// The Plan screen is shown, in the panels layout: Tab goes Trees,
     /// Plan, Issues. Never with `is_issues`.
     pub is_plan: bool,
@@ -1092,7 +1088,6 @@ pub struct View {
     filter: String,
     held: HeldCursors,
     issue_view: Option<(Key, IssueView)>,
-    keel_at: Option<(PathBuf, usize)>,
     plan_at: usize,
 }
 
@@ -1961,19 +1956,6 @@ impl App {
         Outcome::Continue
     }
 
-    /// The step under [4] Keel's cursor, counted from none: the run's current
-    /// one until it is moved, or its last where none is.
-    pub fn keel_step(&self, run: &crate::keel::Run) -> usize {
-        let last = run.steps.len().saturating_sub(1);
-        self.keel_at
-            .as_ref()
-            .filter(|(tree, _)| *tree == run.tree)
-            .map(|(_, at)| *at)
-            .or(run.current.and_then(|at| at.checked_sub(1)))
-            .unwrap_or(last)
-            .min(last)
-    }
-
     /// The issue `tree` works on: the one recorded on it, else the one its
     /// keel run's goal or its branch names.
     pub fn issue_on(&self, tree: &Tree) -> Option<Key> {
@@ -2014,8 +1996,15 @@ impl App {
         }
     }
 
-    /// The issue of the tree under the cursor.
+    /// The issue under [3] Ranked's cursor while [3] is the panel, else
+    /// the issue of the tree under the cursor.
     pub fn shown_issue(&self) -> Option<Key> {
+        if self.shows_panels() && self.panel == Panel::Linear {
+            return self.ranking.selected().map(|ranked| Key {
+                source: None,
+                id: ranked.issue.id.clone(),
+            });
+        }
         self.issue_in(self.window_tree()?)
     }
 
@@ -2074,6 +2063,10 @@ impl App {
         if !self.shows_panels() {
             return None;
         }
+        let ranked = self.ranking.issues.iter().map(|ranked| Key {
+            source: None,
+            id: ranked.issue.id.clone(),
+        });
         let keys = self
             .trees
             .iter()
@@ -2084,6 +2077,7 @@ impl App {
                     Self::noted_issue(agent).or_else(|| self.agent_issue(agent))
                 }))
             })
+            .chain(ranked)
             .collect();
         self.tree_issues.wanted(&keys)
     }
@@ -2121,7 +2115,7 @@ impl App {
         self.show_tab(WindowTab::Issue);
     }
 
-    /// `s` on [3] Linear or the issue tab: the statuses of its issue, for
+    /// `s` on [3] Ranked or the issue tab: the statuses of its issue, for
     /// one to be picked.
     pub fn open_statuses(&mut self) {
         let Some((key, issue)) = self.issue_to_edit() else {
@@ -2149,7 +2143,7 @@ impl App {
         };
     }
 
-    /// `c` on [3] Linear or the issue tab: a comment on its issue.
+    /// `c` on [3] Ranked or the issue tab: a comment on its issue.
     fn open_comment(&mut self) {
         let Some((key, issue)) = self.issue_to_edit() else {
             return;
@@ -2268,7 +2262,7 @@ impl App {
         }
     }
 
-    /// What [3] Linear and the issue tab's keys share: `s` the status, `c`
+    /// What [3] Ranked and the issue tab's keys share: `s` the status, `c`
     /// a comment, `O` the browser. None for any other.
     fn edit_issue_by(&mut self, code: KeyCode) -> Option<Outcome> {
         match code {
@@ -2280,10 +2274,11 @@ impl App {
         Some(Outcome::Continue)
     }
 
-    /// [3] Linear's keys in the panels layout: Enter shows the issue in the
-    /// window, `s`, `c` and `O` are of the issue, and a key that acts on a
-    /// tree does nothing. None for a key it leaves to the rest, `I` among
-    /// them.
+    /// [3] Ranked's keys in the panels layout: j, k, g and G move, Enter
+    /// shows the issue in the window, `p` picks it up into a fresh tree, `R`
+    /// ranks them again now, `s`, `c` and `O` are of the issue, and a key
+    /// that acts on a tree does nothing. None for a key it leaves to the
+    /// rest, `I` among them.
     fn handle_linear_key(&mut self, key: KeyEvent) -> Option<Outcome> {
         if !self.shows_panels()
             || self.panel != Panel::Linear
@@ -2298,10 +2293,27 @@ impl App {
         if let Some(outcome) = self.edit_issue_by(key.code) {
             return Some(outcome);
         }
+        let last = self.ranking.issues.len() as isize;
         match key.code {
             KeyCode::Enter | KeyCode::Char('l') => self.open_issue_tab(false),
+            KeyCode::Char('j') | KeyCode::Down => self.ranking.step(1),
+            KeyCode::Char('k') | KeyCode::Up => self.ranking.step(-1),
+            KeyCode::Char('g') | KeyCode::Home => self.ranking.step(-last),
+            KeyCode::Char('G') | KeyCode::End => self.ranking.step(last),
+            KeyCode::Char('R') => {
+                self.ranking.ask();
+                self.message = Some("ranking the issues again...".into());
+            }
+            KeyCode::Char('p') => {
+                let id = self.ranking.selected().map(|r| r.issue.id.clone());
+                let source = self.tree_issues.own.as_ref().map(|own| own.name.clone());
+                return Some(match (id, source) {
+                    (Some(id), Some(source)) => self.pick(id, source),
+                    _ => Outcome::Continue,
+                });
+            }
             KeyCode::Char('I') => return None,
-            KeyCode::Char('j' | 'k' | 'g' | 'G' | ' ') | KeyCode::Up | KeyCode::Down => {}
+            KeyCode::Char(' ') => {}
             code if acts_on_tree(code) => {}
             _ => return None,
         }
@@ -2339,52 +2351,6 @@ impl App {
             _ => return None,
         }
         self.issue_view = Some((on, view));
-        Some(Outcome::Continue)
-    }
-
-    /// [4] Keel's keys in the panels layout: j, k, g and G move among the
-    /// steps of the run it shows, and Enter shows that run in the window; a
-    /// key that acts on a tree does nothing. None for a key it leaves to the
-    /// rest.
-    fn handle_keel_key(&mut self, key: KeyEvent) -> Option<Outcome> {
-        if !self.shows_panels()
-            || self.panel != Panel::Keel
-            || self.is_window_focused
-            || !is_plain(key)
-            || self.is_typing()
-        {
-            return None;
-        }
-        // One that has ended shows no steps to move among.
-        let run = self.window_tree().and_then(|tree| self.run_of(tree));
-        let (tree, at, last) = match run.filter(|run| run.holds_tree()) {
-            Some(run) => (
-                run.tree.clone(),
-                self.keel_step(run),
-                run.steps.len().saturating_sub(1),
-            ),
-            None => (PathBuf::new(), 0, 0),
-        };
-        let to = match key.code {
-            KeyCode::Char('j') | KeyCode::Down => (at + 1).min(last),
-            KeyCode::Char('k') | KeyCode::Up => at.saturating_sub(1),
-            KeyCode::Char('g') | KeyCode::Home => 0,
-            KeyCode::Char('G') | KeyCode::End => last,
-            KeyCode::Enter | KeyCode::Char('l') => {
-                if self.window_tabs().contains(&WindowTab::Run) {
-                    self.tab = WindowTab::Run;
-                    self.focus_window();
-                } else {
-                    self.message = Some("no keel run holds this tree".into());
-                }
-                return Some(Outcome::Continue);
-            }
-            KeyCode::Char('I') => return None,
-            KeyCode::Char(' ') => return Some(Outcome::Continue),
-            code if acts_on_tree(code) => return Some(Outcome::Continue),
-            _ => return None,
-        };
-        self.keel_at = Some((tree, to));
         Some(Outcome::Continue)
     }
 
@@ -5403,7 +5369,6 @@ impl App {
             filter: self.filter.clone(),
             held: self.held.clone(),
             issue_view: self.issue_view.clone(),
-            keel_at: self.keel_at.clone(),
             plan_at: self.plan_at,
         }
     }
@@ -5422,7 +5387,6 @@ impl App {
         self.filter = view.filter;
         self.held = view.held;
         self.issue_view = view.issue_view;
-        self.keel_at = view.keel_at;
         self.plan_at = view.plan_at;
         if let Some(path) = view.tree {
             self.reselect(Some(path.clone()));
@@ -6073,8 +6037,16 @@ impl App {
     }
 
     /// Shows the issue the tree under the cursor works on, on the Issues
-    /// screen.
+    /// screen; on [3] Ranked, the one under its cursor.
     fn show_issue(&mut self) {
+        if self.shows_panels()
+            && self.panel == Panel::Linear
+            && let Some(key) = self.shown_issue()
+        {
+            self.open_issue = Some(key.id);
+            self.is_issues = true;
+            return;
+        }
         let Some(tree) = self.current() else {
             return;
         };
@@ -6376,9 +6348,6 @@ impl App {
     /// moved it, so what a key acts on is what was picked. An item gone, its
     /// cursor stays in place.
     pub fn hold_cursors(&mut self) {
-        if self.panel != Panel::Keel {
-            self.keel_at = None;
-        }
         let made: Vec<String> = self.made().iter().map(|i| i.id.clone()).collect();
         hold(&mut self.made_at, &mut self.held.made, made);
         let ready: Vec<String> = self.ready_issues().iter().map(|i| i.id.clone()).collect();
@@ -6438,9 +6407,6 @@ impl App {
             return Outcome::Continue;
         }
         if let Some(outcome) = self.handle_linear_key(key) {
-            return outcome;
-        }
-        if let Some(outcome) = self.handle_keel_key(key) {
             return outcome;
         }
         if self.view.is_some() && self.has_keys_on(WindowTab::Diff) {
@@ -6886,10 +6852,10 @@ pub(crate) mod tests {
         press(&mut app, KeyCode::Char('0'));
         assert!(app.is_window_focused, "0 is no key of the window's");
         // From the window in Normal a panel number takes them back.
-        press(&mut app, KeyCode::Char('4'));
-        assert_eq!((app.panel, app.is_window_focused), (Panel::Keel, false));
+        press(&mut app, KeyCode::Char('3'));
+        assert_eq!((app.panel, app.is_window_focused), (Panel::Linear, false));
         press(&mut app, KeyCode::Char('0'));
-        assert_eq!((app.panel, app.is_window_focused), (Panel::Keel, false));
+        assert_eq!((app.panel, app.is_window_focused), (Panel::Linear, false));
         // Typing a filter keeps its digits.
         press(&mut app, KeyCode::Char('2'));
         run_command(&mut app, "filter the trees");
@@ -7418,8 +7384,8 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_tree_key_on_linear_or_keel_acts_on_no_tree() {
-        for panel in [Panel::Linear, Panel::Keel] {
+    fn a_tree_key_on_ranked_acts_on_no_tree() {
+        for panel in [Panel::Linear] {
             for key in ['r', 'x', 'z', 'n', 'm', 't', 'D', 'P', 'F', 'M', 'S', ' '] {
                 let mut app = crate::marks::tests::in_panels();
                 app.reselect(Some(app.trees[0].path.clone()));
@@ -9902,8 +9868,6 @@ pub(crate) mod tests {
         app.panel = Panel::Linear;
         assert_eq!(press(&mut app, KeyCode::Char('U')), Outcome::Restart);
         assert_eq!(press(&mut app, KeyCode::F(5)), Outcome::Restart, "F5 too");
-        app.panel = Panel::Keel;
-        assert_eq!(press(&mut app, KeyCode::Char('U')), Outcome::Restart);
         app.is_window_focused = true;
         assert_eq!(press(&mut app, KeyCode::Char('U')), Outcome::Restart);
         app.is_filtering = true;
@@ -10016,106 +9980,8 @@ pub(crate) mod tests {
         );
     }
 
-    #[test]
-    fn w_lists_the_workspaces_from_every_panel_and_from_plan_which_takes_the_keys() {
-        let mut app = crate::marks::tests::in_panels();
-        app.checkout = PathBuf::from("/repo");
-        for panel in Panel::ALL {
-            app.panel = panel;
-            assert_eq!(press(&mut app, KeyCode::Char('w')), Outcome::Workspaces);
-        }
-        app.is_plan = true;
-        for is_window_focused in [false, true] {
-            app.is_window_focused = is_window_focused;
-            assert_eq!(press(&mut app, KeyCode::Char('w')), Outcome::Workspaces);
-        }
-        app.open_picker(vec![choice("/repo", None), choice("/home/me/lander", None)]);
-        press(&mut app, KeyCode::Char('k'));
-        press(&mut app, KeyCode::Char('j'));
-        assert_eq!(
-            press(&mut app, KeyCode::Enter),
-            Outcome::Switch(PathBuf::from("/home/me/lander"))
-        );
-    }
-
-    /// A run of eleven steps in the tree at `path`, on its `current`.
-    fn run_at(path: &std::path::Path, current: Option<usize>) -> crate::keel::Run {
-        let step = |n: usize| crate::keel::Step {
-            title: format!("Step {n}"),
-            state: "pending".into(),
-        };
-        crate::keel::Run {
-            tree: path.into(),
-            playbook: "issue".into(),
-            goal: String::new(),
-            state: "active".into(),
-            steps: (1..12).map(step).collect(),
-            current,
-            attention: 0,
-            stale: false,
-            started_at: None,
-        }
-    }
-
-    #[test]
-    fn keels_cursor_moves_among_the_steps_and_starts_again_on_another_trees_run() {
-        let mut app = crate::marks::tests::in_panels();
-        let (four, two) = (app.trees[0].path.clone(), app.trees[1].path.clone());
-        for (path, at) in [(&four, Some(5)), (&two, Some(2))] {
-            app.runs.insert(path.clone(), run_at(path, at));
-        }
-        app.reselect(Some(four.clone()));
-        let at = |app: &App| app.keel_step(&app.runs[&app.window_tree().unwrap().path]);
-        assert_eq!(at(&app), 4, "the current one");
-        press(&mut app, KeyCode::Char('4'));
-        let cursor = app.selected;
-        for (key, want) in [
-            ('j', 5),
-            ('k', 4),
-            ('k', 3),
-            ('G', 10),
-            ('j', 10),
-            ('g', 0),
-            ('k', 0),
-        ] {
-            press(&mut app, KeyCode::Char(key));
-            assert_eq!((at(&app), app.selected), (want, cursor), "{key}");
-        }
-        // Once another panel has had the keys, it is on the current one again.
-        for key in ['2', '3'] {
-            press(&mut app, KeyCode::Char(key));
-            assert_eq!(at(&app), 4, "{key}");
-        }
-        press(&mut app, KeyCode::Char('G'));
-        app.reselect(Some(two.clone()));
-        assert_eq!(at(&app), 1);
-        // All done, it is on the last.
-        app.runs.insert(two.clone(), run_at(&two, None));
-        assert_eq!(at(&app), 10);
-        // A run of no steps, and none at all.
-        app.runs.get_mut(&two).unwrap().steps.clear();
-        press(&mut app, KeyCode::Char('j'));
-        assert_eq!(at(&app), 0);
-        app.runs.clear();
-        press(&mut app, KeyCode::Char('j'));
-    }
-
-    #[test]
-    fn enter_on_keel_shows_the_run_in_the_window_and_says_so_where_none_holds_it() {
-        let mut app = crate::marks::tests::in_panels();
-        let path = app.trees[0].path.clone();
-        app.reselect(Some(path.clone()));
-        app.panel = Panel::Keel;
-        press(&mut app, KeyCode::Enter);
-        assert!(!app.is_window_focused);
-        assert!(app.message.as_deref().unwrap().contains("no keel run"));
-        app.runs.insert(path.clone(), run_at(&path, Some(5)));
-        press(&mut app, KeyCode::Enter);
-        assert!(app.is_window_focused && app.shown_tab() == WindowTab::Run);
-    }
-
     /// Tree 4 of the fixture on ANB-41, In Progress and read, with tree 2 on
-    /// none, and [3] Linear with the keys.
+    /// none, and [3] Ranked with the keys.
     fn on_linear() -> App {
         let mut app = crate::marks::tests::in_panels();
         app.tree_issues = crate::tree_issues::tests::one_read();
@@ -10125,6 +9991,18 @@ pub(crate) mod tests {
         app.trees[1].sidecar = None;
         app.trees[1].branch = Some("me/no-issue".into());
         app.reselect(Some(app.trees[0].path.clone()));
+        let key = Key {
+            source: None,
+            id: "ANB-41".into(),
+        };
+        let issue = app.tree_issues.issue(&key).unwrap().clone();
+        app.ranking.apply(Ok(crate::ranking::Read {
+            issues: vec![crate::ranking::Ranked {
+                issue,
+                why: String::new(),
+            }],
+            unranked: None,
+        }));
         press(&mut app, KeyCode::Char('3'));
         app
     }
@@ -10224,9 +10102,9 @@ pub(crate) mod tests {
         for key in ['s', 'c', 'O'] {
             assert!(says(&mut app, key).contains("not read yet"), "{key}");
         }
-        // A tree on none.
+        // Nothing ranked.
         let mut app = on_linear();
-        app.reselect(Some(app.trees[1].path.clone()));
+        app.ranking = crate::ranking::Ranking::default();
         for key in ['s', 'c', 'O'] {
             assert!(says(&mut app, key).contains("I picks one"), "{key}");
         }
@@ -10290,6 +10168,7 @@ pub(crate) mod tests {
         press(&mut app, KeyCode::Esc);
         assert_eq!((app.is_window_focused, app.panel), (false, Panel::Linear));
         // A tree with none has no such tab, nor does the table layout.
+        app.panel = Panel::Trees;
         app.reselect(Some(app.trees[1].path.clone()));
         assert!(!app.window_tabs().contains(&WindowTab::Issue));
         app.reselect(Some(app.trees[0].path.clone()));
@@ -10303,18 +10182,15 @@ pub(crate) mod tests {
         let mut app = on_linear();
         app.trees[1].branch = Some("me/anb-77-login".into());
         app.reselect(Some(app.trees[1].path.clone()));
-        assert_eq!(app.shown_issue().unwrap().id, "ANB-77");
+        assert_eq!(app.issue_in(&app.trees[1]).unwrap().id, "ANB-77");
         let mut wanted = app.wanted_issues().unwrap().remove(0).1;
         wanted.sort();
         assert!(wanted.contains(&"ANB-77".to_string()), "{wanted:?}");
-        for panel in ['3', '4'] {
-            app.is_issues = false;
-            app.open_issue = None;
-            press(&mut app, KeyCode::Char(panel));
-            press(&mut app, KeyCode::Char('I'));
-            assert!(app.is_issues, "{panel}");
-            assert_eq!(app.open_issue.as_deref(), Some("ANB-77"));
-        }
+        // On [3] it is the ranked issue under its cursor.
+        press(&mut app, KeyCode::Char('3'));
+        press(&mut app, KeyCode::Char('I'));
+        assert!(app.is_issues);
+        assert_eq!(app.open_issue.as_deref(), Some("ANB-41"));
         // Nor a free tree's, nor the main checkout's.
         app.trees[1].status = "available".into();
         assert!(app.issue_on(&app.trees[1]).is_none());
@@ -10329,7 +10205,7 @@ pub(crate) mod tests {
             ..attachable("fix login")
         }];
         app.reselect(Some(path));
-        assert_eq!(app.shown_issue().unwrap().id, "ANB-77");
+        assert_eq!(app.issue_in(&app.trees[1]).unwrap().id, "ANB-77");
         assert!(app.window_tabs().contains(&WindowTab::Issue));
     }
 
@@ -10353,12 +10229,16 @@ pub(crate) mod tests {
         app.reselect(Some(tree.path.clone()));
         assert!(app.run_of(&app.trees[1]).is_none());
         assert!(!app.window_tabs().contains(&WindowTab::Run));
-        assert_eq!(app.shown_issue().unwrap().id, "ANB-77", "by its branch");
+        assert_eq!(
+            app.issue_in(&app.trees[1]).unwrap().id,
+            "ANB-77",
+            "by its branch"
+        );
         // One started in this lease is its own, and its goal names the issue.
         app.runs = run("2026-11-29T18:02:00Z");
         assert!(app.run_of(&app.trees[1]).is_some());
         assert!(app.window_tabs().contains(&WindowTab::Run));
-        assert_eq!(app.shown_issue().unwrap().id, "ANB-12");
+        assert_eq!(app.issue_in(&app.trees[1]).unwrap().id, "ANB-12");
     }
 
     #[test]

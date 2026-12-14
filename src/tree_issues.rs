@@ -379,6 +379,7 @@ impl TreeIssues {
     }
 
     /// `key`'s issue shows as its agent noted it, not as read.
+    #[cfg(test)]
     pub fn is_noted(&self, key: &Key) -> bool {
         self.noted.contains(key)
     }

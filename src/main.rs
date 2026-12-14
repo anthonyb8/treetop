@@ -38,6 +38,7 @@ mod plugin;
 mod pool;
 mod popup;
 mod pr_view;
+mod ranking;
 mod refresh;
 mod reports;
 mod scratch;
@@ -435,6 +436,8 @@ enum IssueRead {
         app::ProjectKey,
         std::result::Result<planned::ProjectRead, String>,
     ),
+    /// [3] Ranked's issues, read and ranked.
+    Ranked(std::result::Result<ranking::Read, String>),
 }
 
 fn run(
@@ -631,6 +634,7 @@ fn run(
                 IssueRead::All(read) => app.tree_issues.apply(read),
                 IssueRead::One(key, read) => app.tree_issues.apply_detail(key, read),
                 IssueRead::Project(key, read) => app.apply_project_read(key, read),
+                IssueRead::Ranked(read) => app.ranking.apply(read),
             }
         }
         while let Some(answered) = editor.answered() {
@@ -655,6 +659,16 @@ fn run(
                 let at = Instant::now();
                 let read = tree_issues::read(wanted, at, |name| tickets::named(name, &here));
                 let _ = done.send(IssueRead::All(read));
+            });
+        }
+        // Ranked only while the panels show [3], since a ranking asks a model.
+        if app.shows_panels() && !app.is_issues && !app.is_plan && app.ranking.wanted() {
+            let done = issue_reads_done.clone();
+            let here = checkout.to_path_buf();
+            std::thread::spawn(move || {
+                let read =
+                    tickets::named(None, &here).and_then(|backend| ranking::read(backend.as_ref()));
+                let _ = done.send(IssueRead::Ranked(read));
             });
         }
         if let Some(key) = app.wanted_detail() {
