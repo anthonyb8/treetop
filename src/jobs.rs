@@ -238,7 +238,13 @@ pub struct Job {
     /// The agent a Handoff's new agent takes over from, stopped once the new
     /// one runs; or the agent a Delete deletes.
     pub replaces: Option<Replaced>,
+    /// A Return treetop asked for itself, of a tree it found idle: it goes
+    /// ahead only while the tree is still idle when it runs.
+    pub if_idle: bool,
 }
+
+/// How long a tree nobody works in is kept before treetop gives it back.
+pub const IDLE_AFTER: Duration = Duration::from_secs(30 * 60);
 
 /// An agent another takes over from, as its plugin knows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -279,6 +285,7 @@ impl Job {
             ready: Vec::new(),
             shipping: None,
             replaces: None,
+            if_idle: false,
         }
     }
 }
@@ -1595,6 +1602,31 @@ pub fn is_idle(tree: &Tree) -> bool {
             .is_some_and(|w| w.changed == 0 && w.unpushed == 0)
 }
 
+/// Whether `tree`, found idle a moment ago, still is, read again now: no
+/// process in it, and every agent stopped with nothing done for IDLE_AFTER,
+/// so a session just started in it, or one the last read missed, is never
+/// ended by a return nobody asked for.
+fn still_idle(tree: &Tree, log: &mut String) -> bool {
+    let trees = std::slice::from_ref(tree);
+    let processes = crate::live::processes(trees);
+    let agents = crate::agents::find(trees, &processes, &sidecar::read_all(trees));
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
+    let is_idle = processes.get(&tree.path).is_none_or(Vec::is_empty)
+        && agents.get(&tree.path).is_none_or(|agents| {
+            agents.iter().all(|a| {
+                a.status == Some(Status::Cold)
+                    && a.active_at
+                        .is_none_or(|at| now.saturating_sub(at) > IDLE_AFTER.as_secs())
+            })
+        });
+    if !is_idle {
+        let _ = writeln!(log, "left alone: tree {} is in use again", tree.name);
+    }
+    is_idle
+}
+
 /// The idle trees, the longest held first.
 pub fn spare(trees: &[Tree]) -> Vec<Tree> {
     let mut spare: Vec<Tree> = trees.iter().filter(|t| is_idle(t)).cloned().collect();
@@ -1617,7 +1649,9 @@ fn make_room(log: &mut String) -> bool {
         }
     };
     let spare = spare(&trees);
-    let freed = spare.iter().find(|tree| give_back(tree, log));
+    let freed = spare
+        .iter()
+        .find(|tree| still_idle(tree, log) && give_back(tree, log));
     if let Some(tree) = freed {
         let _ = writeln!(log, "gave back finished tree {} to make room", tree.name);
     }
@@ -1630,6 +1664,15 @@ fn make_room(log: &mut String) -> bool {
 fn give_back(tree: &Tree, log: &mut String) -> bool {
     let path = &tree.path;
     let record = sidecar::read(path);
+    // The lease this return was asked for, as the tree stood then. One leased
+    // again since is someone else's now, with an agent starting in it: its
+    // agents are not ended nor its tree returned.
+    let asked = tree.sidecar.as_ref().and_then(|s| s.lease_id.clone());
+    let current = record.as_ref().and_then(|r| r.lease_id.clone());
+    if asked.is_some() && asked != current {
+        let _ = writeln!(log, "left alone: tree {} was leased again since", tree.name);
+        return false;
+    }
     end_agents(tree, log);
     run_hook("on_return", &hooks(log).on_return, path, log);
     run_hook("on_return", &repo_on_return(path), path, log);
@@ -1678,7 +1721,9 @@ pub fn run(job: &mut Job) -> (bool, String) {
             },
             None => false,
         },
-        Kind::Return => give_back(&job.tree, &mut log),
+        Kind::Return => {
+            (!job.if_idle || still_idle(&job.tree, &mut log)) && give_back(&job.tree, &mut log)
+        }
         Kind::Fix => read_failure(&job.tree, &mut log),
         Kind::Land => land(job, &mut log),
         Kind::Ship => ship_run(job, &mut log),
@@ -1809,6 +1854,25 @@ pub(crate) mod tests {
 
     /// A tree left detached on merged work cuts its next branch from the
     /// base's tip; one holding unpushed commits stays where it is.
+    #[test]
+    fn a_tree_leased_again_since_its_return_was_asked_is_left_alone() {
+        let repo = repository("re-leased");
+        let lease = |id: &str| Sidecar {
+            lease_id: Some(id.into()),
+            ..Sidecar::leased_now()
+        };
+        sidecar::write(&repo, &lease("new")).unwrap();
+        let mut tree = pool::stand_in(repo.clone());
+        tree.name = "7".into();
+        tree.sidecar = Some(Box::new(lease("old")));
+        let mut log = String::new();
+        assert!(!give_back(&tree, &mut log));
+        assert!(log.contains("tree 7 was leased again since"), "{log}");
+        let kept = sidecar::read(&repo).and_then(|s| s.lease_id);
+        assert_eq!(kept.as_deref(), Some("new"), "its record kept");
+        std::fs::remove_dir_all(repo).unwrap();
+    }
+
     #[test]
     fn a_prs_base_is_the_pools_so_a_bare_gh_pr_create_aims_there() {
         let repo = repository("pr-base");

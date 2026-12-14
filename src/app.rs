@@ -41,8 +41,7 @@ impl JobState {
     }
 }
 
-/// How long a tree nobody works in is kept before treetop gives it back.
-const IDLE_AFTER: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+use crate::jobs::IDLE_AFTER;
 
 /// How long its session may go on writing after a report, as it does to
 /// end the turn the report came in, before the report is taken as overtaken:
@@ -4926,7 +4925,13 @@ impl App {
             .cloned()
             .collect();
         match self.queue(Kind::Return, idle) {
-            Outcome::Queue(jobs) => jobs,
+            Outcome::Queue(jobs) => jobs
+                .into_iter()
+                .map(|job| Job {
+                    if_idle: true,
+                    ..job
+                })
+                .collect(),
             _ => Vec::new(),
         }
     }
@@ -11268,6 +11273,7 @@ pub(crate) mod tests {
                 .collect::<Vec<_>>(),
             [(Kind::Return, "4")]
         );
+        assert!(jobs[0].if_idle, "checked again when it runs");
         assert!(app.idle_returns().is_empty(), "once");
         // Unpushed work keeps a tree.
         app.trees[2].work = Some(pool::Work {
