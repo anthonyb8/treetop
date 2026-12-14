@@ -1271,7 +1271,15 @@ fn stop(args: &Value) -> Result<Value, Error> {
 fn remove(args: &Value) -> Result<Value, Error> {
     let id = required(args, "id")?;
     let home = home_for(id)?;
-    let tree = read_job(&home, id).and_then(|job| job.worktree_path);
+    let job = read_job(&home, id);
+    let tree = job.as_ref().and_then(|job| job.worktree_path.clone());
+    // What it left running is ended where it worked: its own worktree, else
+    // the pool tree it was started in, never a main checkout, where your
+    // own servers run.
+    let worked_in = tree.clone().or_else(|| {
+        job.and_then(|job| job.cwd)
+            .filter(|dir| is_linked_tree(dir))
+    });
     // `claude rm` deletes the job's worktree too and refuses where that
     // loses work, saying only how to force it; this says why it is kept.
     if let Some(tree) = &tree
@@ -1288,7 +1296,7 @@ fn remove(args: &Value) -> Result<Value, Error> {
     // Stopped first, so it writes down the commands it leaves running, and
     // those ended, so none holds its worktree's files while it is deleted.
     stop(args)?;
-    end_leftovers(&home.join("jobs").join(id), tree.as_deref());
+    end_leftovers(&home.join("jobs").join(id), worked_in.as_deref());
     claude(&home, &["rm", id], None)?;
     Ok(json!({}))
 }
@@ -1308,6 +1316,16 @@ fn end_leftovers(job_dir: &Path, tree: Option<&Path>) {
     for pid in pids {
         end(pid);
     }
+}
+
+/// Whether `dir` is a linked worktree, such as a pool tree, rather than
+/// its repository's main checkout.
+fn is_linked_tree(dir: &Path) -> bool {
+    let Ok(main) = crate::pool::main_checkout(dir) else {
+        return false;
+    };
+    let real = |p: &Path| fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    real(&main) != real(dir)
 }
 
 /// The pid and start time of each background shell an `adopt.json` names.
@@ -1344,7 +1362,7 @@ fn adopted(text: &str) -> Vec<(u32, u64)> {
 #[cfg(windows)]
 fn started_in(tree: &Path) -> Vec<u32> {
     const LIST: &str = "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and \
-        $_.CommandLine.Contains($env:TREETOP_TREE) } | ForEach-Object { $_.ProcessId }";
+        $_.CommandLine.IndexOf($env:TREETOP_TREE, [StringComparison]::OrdinalIgnoreCase) -ge 0 } | ForEach-Object { $_.ProcessId }";
     let Ok(out) = Command::new("powershell")
         .args(["-NoProfile", "-NonInteractive", "-Command", LIST])
         .env("TREETOP_TREE", tree)
@@ -1737,6 +1755,20 @@ mod tests {
         ]);
         assert_eq!(unsaved(&tree), Some("commits not pushed"));
         assert_eq!(unsaved(&tree.join("gone")), None);
+        // A linked worktree is a tree to end leftovers in; the main one not.
+        let linked = tree.with_extension("linked");
+        let _ = fs::remove_dir_all(&linked);
+        git(&[
+            "worktree",
+            "add",
+            "-q",
+            "--detach",
+            linked.to_str().unwrap(),
+        ]);
+        assert!(is_linked_tree(&linked));
+        assert!(!is_linked_tree(&tree));
+        assert!(!is_linked_tree(&tree.join("gone")));
+        git(&["worktree", "remove", "--force", linked.to_str().unwrap()]);
         fs::remove_dir_all(tree).unwrap();
     }
 
