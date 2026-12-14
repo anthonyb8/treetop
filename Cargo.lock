@@ -760,7 +760,7 @@ dependencies = [
 
 [[package]]
 name = "issues"
-version = "0.1.107"
+version = "0.1.108"
 dependencies = [
  "image",
  "linear",
@@ -842,7 +842,7 @@ dependencies = [
 
 [[package]]
 name = "linear"
-version = "0.1.107"
+version = "0.1.108"
 dependencies = [
  "serde",
  "serde_json",
@@ -2200,7 +2200,7 @@ dependencies = [
 
 [[package]]
 name = "treetop"
-version = "0.1.107"
+version = "0.1.108"
 dependencies = [
  "anyhow",
  "issues",
