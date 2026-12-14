@@ -737,7 +737,7 @@ A cold agent gets it through its plugin, which starts it again.
 The intent is the tree's issue, its title and text, else the task its agent was dispatched with, which `treetop.json` records as `task`.
 On a tree whose run is under way, `S` opens the run in the popup instead, `no-mistakes attach` for no-mistakes, which is where a gate is answered; Ctrl+Q comes back.
 
-A merged tree says so in the return dialog, and `/merged` filters the list to merged trees to mark and return together.
+A merged tree says so in the return dialog, and `/merged` filters the list to merged trees to mark and return together. A start that finds the pool full gives back one tree treetop leased whose PR merged or closed, with no agent, process, uncommitted or unpushed work in it, then leases again.
 When a tree that records its issue merges, treetop follows it up in the background: it marks the issue done where its source sets `finish = true`, then reads the issues it blocks, and names each one with nothing else blocking it and nobody working on it in the status line, `END-1 merged · END-2 ready`.
 Those show `ready` in the Issues screen's WORK column, where `p` picks one up.
 

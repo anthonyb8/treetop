@@ -4499,6 +4499,28 @@ impl App {
             .count()
     }
 
+    /// Trees treetop leased that are done with: their PR merged or closed,
+    /// no agent or process in them, nothing uncommitted or unpushed. A start
+    /// that finds the pool full gives one back rather than failing.
+    pub fn spare_trees(&self) -> Vec<Tree> {
+        self.trees
+            .iter()
+            .filter(|t| !t.is_main && t.holder.as_deref() == Some("treetop"))
+            .filter(|t| {
+                t.ship
+                    .as_ref()
+                    .is_some_and(|s| matches!(s.stage, Stage::Merged | Stage::Closed))
+            })
+            .filter(|t| t.agents.is_empty() && t.processes.is_empty())
+            .filter(|t| {
+                t.work
+                    .as_ref()
+                    .is_some_and(|w| w.changed == 0 && w.unpushed == 0)
+            })
+            .cloned()
+            .collect()
+    }
+
     /// Takes where each tree's PR stands. A tree absent from the map has
     /// nothing to say.
     pub fn apply_ship(&mut self, answer: Result<Answer, String>) {
@@ -5389,8 +5411,14 @@ impl App {
             self.steps.remove(&tree.path);
             self.started_at = None;
         }
+        let spare = if launch.is_new_tree {
+            self.spare_trees()
+        } else {
+            Vec::new()
+        };
         let job = Job {
             launch: Some(launch),
+            spare,
             ..Job::new(Kind::Start, tree)
         };
         self.jobs
@@ -10383,6 +10411,29 @@ pub(crate) mod tests {
         );
         app.apply_ship(ships(&[]));
         assert_eq!(app.ship_error, None);
+    }
+
+    #[test]
+    fn only_treetops_merged_idle_clean_trees_are_spare() {
+        let mut app = app();
+        let merged = |b: &str| ship(b, Stage::Merged, "#12 merged");
+        app.apply_ship(ships(&[
+            ("/p/4/app", merged("feature/end-1-a")),
+            ("/p/8/app", merged("feature/end-2-b")),
+        ]));
+        for tree in &mut app.trees {
+            tree.holder = Some("treetop".into());
+            tree.work = Some(pool::Work::default());
+        }
+        let spare =
+            |app: &App| -> Vec<String> { app.spare_trees().into_iter().map(|t| t.name).collect() };
+        assert_eq!(spare(&app), ["4", "8"]);
+        app.trees[0].work = Some(pool::Work {
+            unpushed: 1,
+            ..pool::Work::default()
+        });
+        app.trees[2].holder = Some("anthony".into());
+        assert!(spare(&app).is_empty());
     }
 
     #[test]

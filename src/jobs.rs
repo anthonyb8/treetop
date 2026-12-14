@@ -232,6 +232,9 @@ pub struct Job {
     /// The agent a Handoff's new agent takes over from, stopped once the new
     /// one runs.
     pub replaces: Option<Replaced>,
+    /// Finished trees a new-tree Start may give back to take the place of,
+    /// when the pool has none free: see `App::spare_trees`.
+    pub spare: Vec<Tree>,
 }
 
 /// An agent another takes over from, as its plugin knows it.
@@ -273,6 +276,7 @@ impl Job {
             ready: Vec::new(),
             shipping: None,
             replaces: None,
+            spare: Vec::new(),
         }
     }
 }
@@ -645,8 +649,12 @@ fn timed_steps(
             command.args(["--base", base]);
             record.base = Some(base.clone());
         }
-        let out =
-            exec(&mut command, TREEHOUSE_LIMIT, log).map_err(|why| format!("lease: {why}"))?;
+        let mut out = exec(&mut command, TREEHOUSE_LIMIT, log);
+        // treehouse says a full pool as "all N worktrees are in use or dirty".
+        if out.as_ref().is_err_and(|why| why.contains("in use")) && make_room(&job.spare, log) {
+            out = exec(&mut command, TREEHOUSE_LIMIT, log);
+        }
+        let out = out.map_err(|why| format!("lease: {why}"))?;
         let lease: Lease = serde_json::from_str(out.trim())
             .map_err(|err| format!("lease: treehouse printed no lease: {err}"))?;
         let path = lease.path.ok_or("lease: treehouse printed no tree")?;
@@ -1505,6 +1513,16 @@ fn land(job: &mut Job, log: &mut String) -> bool {
             false
         }
     }
+}
+
+/// Gives back the first of `spare` that goes, to free a tree in a full
+/// pool. Whether one went.
+fn make_room(spare: &[Tree], log: &mut String) -> bool {
+    let freed = spare.iter().find(|tree| give_back(tree, log));
+    if let Some(tree) = freed {
+        let _ = writeln!(log, "gave back finished tree {} to make room", tree.name);
+    }
+    freed.is_some()
 }
 
 /// Stops the tree's agents, runs the `on_return` hook, returns the tree,
