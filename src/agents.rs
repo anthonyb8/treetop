@@ -39,7 +39,9 @@ pub enum Status {
 impl Status {
     fn parse(text: &str) -> Option<Self> {
         match text {
-            "busy" => Some(Status::Busy),
+            // `shell`: Claude Code waiting on a background shell it started,
+            // which wakes it when it ends, so its turn is not over.
+            "busy" | "shell" => Some(Status::Busy),
             "idle" => Some(Status::Idle),
             "waiting" => Some(Status::Waiting),
             "cold" => Some(Status::Cold),
@@ -268,6 +270,13 @@ fn place(
 mod tests {
     use super::*;
     use crate::pool::parse;
+
+    /// A session waiting on its background shell is still at work, so its
+    /// working report does not read as done.
+    #[test]
+    fn a_session_waiting_on_its_shell_is_busy() {
+        assert_eq!(Status::parse("shell"), Some(Status::Busy));
+    }
 
     fn agent(name: &str, pid: u32, source: Source) -> Agent {
         Agent {
