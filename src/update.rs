@@ -14,7 +14,8 @@ use std::time::Duration;
 use anyhow::{Context as _, Result, bail};
 use ureq::ResponseExt as _;
 
-const REPO: &str = "anthonyb8/treetop";
+/// The fork whose releases carry the Windows build.
+const REPO: &str = "peyton-endo/treetop";
 
 /// How long one download may take.
 const LIMIT: Duration = Duration::from_secs(120);
@@ -77,7 +78,11 @@ pub fn install(version: Option<&str>, say: &mut dyn FnMut(&str)) -> Result<Strin
             target.display()
         )
     } else {
-        let name = format!("treetop-{version}-linux-{}.tar.gz", arch()?);
+        let name = format!(
+            "treetop-{version}-{}-{}.tar.gz",
+            std::env::consts::OS,
+            arch()?
+        );
         let url = format!("https://github.com/{REPO}/releases/download/{version}/{name}");
         say(&format!("Downloading treetop {version}..."));
         let archive = download(&agent, &url)?;
@@ -169,7 +174,8 @@ fn unpack(archive: &[u8]) -> Result<Vec<u8>> {
         if !status.success() {
             bail!("tar could not unpack the release: {status}");
         }
-        fs::read(dir.join("treetop")).context("the release holds no treetop binary")
+        fs::read(dir.join(format!("treetop{}", std::env::consts::EXE_SUFFIX)))
+            .context("the release holds no treetop binary")
     })();
     let _ = fs::remove_dir_all(&dir);
     unpacked
@@ -177,11 +183,11 @@ fn unpack(archive: &[u8]) -> Result<Vec<u8>> {
 
 /// Writes `binary` beside `target` and renames it over, so the swap is
 /// atomic and a treetop already running keeps the file it opened.
+#[cfg(unix)]
 fn replace(target: &Path, binary: &[u8]) -> Result<()> {
     let partial = target.with_extension("new");
     let write = || -> std::io::Result<()> {
         fs::write(&partial, binary)?;
-        #[cfg(unix)]
         fs::set_permissions(&partial, fs::Permissions::from_mode(0o755))?;
         fs::rename(&partial, target)
     };
@@ -194,8 +200,63 @@ fn replace(target: &Path, binary: &[u8]) -> Result<()> {
     })
 }
 
+/// A running exe cannot be written over on Windows, but it can be renamed:
+/// it is moved aside, to be removed by a later update once it has ended,
+/// and `binary` written in its place. A failed write puts it back.
+#[cfg(windows)]
+fn replace(target: &Path, binary: &[u8]) -> Result<()> {
+    let dir = target.parent().context("finding the binary's folder")?;
+    sweep(dir, "treetop-old");
+    let aside = dir.join(format!("treetop-old-{}.exe", std::process::id()));
+    fs::rename(target, &aside).with_context(|| format!("moving {} aside", target.display()))?;
+    if let Err(err) = fs::write(target, binary) {
+        let _ = fs::rename(&aside, target);
+        bail!("could not write {}: {err}", target.display());
+    }
+    Ok(())
+}
+
+/// Removes the `<prefix>*.exe` files in `dir` no process holds; locked
+/// ones stay.
+#[cfg(windows)]
+fn sweep(dir: &Path, prefix: &str) {
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().to_lowercase();
+        if name.starts_with(prefix) && name.ends_with(".exe") {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// The installed build: `TREETOP_BUILD` where set, else the running exe,
+/// or the build beside it when it is a restart's `treetop-next-<pid>.exe`
+/// copy.
+#[cfg(windows)]
+fn installed() -> Result<PathBuf> {
+    if let Some(build) = std::env::var_os("TREETOP_BUILD") {
+        return Ok(build.into());
+    }
+    let exe = std::env::current_exe().context("finding the running binary")?;
+    Ok(build_of(&exe))
+}
+
+#[cfg(windows)]
+fn build_of(exe: &Path) -> PathBuf {
+    let is_copy = exe.file_name().is_some_and(|name| {
+        name.to_string_lossy()
+            .to_lowercase()
+            .starts_with("treetop-next")
+    });
+    if is_copy {
+        exe.with_file_name("treetop.exe")
+    } else {
+        exe.to_path_buf()
+    }
+}
+
 /// The path of the running binary, as installed: what `/proc/self/exe`
 /// names, without the ` (deleted)` Linux adds once the file was replaced.
+#[cfg(unix)]
 fn installed() -> Result<PathBuf> {
     let exe = fs::read_link("/proc/self/exe")
         .or_else(|_| std::env::current_exe())
@@ -203,6 +264,7 @@ fn installed() -> Result<PathBuf> {
     Ok(without_deleted(&exe).0)
 }
 
+#[cfg(unix)]
 fn without_deleted(exe: &Path) -> (PathBuf, bool) {
     let text = exe.to_string_lossy();
     match text.strip_suffix(" (deleted)") {
@@ -211,23 +273,16 @@ fn without_deleted(exe: &Path) -> (PathBuf, bool) {
     }
 }
 
-/// On Windows a running binary cannot be replaced, so the `treetop` command
-/// runs a copy and names the build it copied in `TREETOP_BUILD`: a build
-/// newer than the copy running is one to restart on; then its path.
+/// On Windows a running binary cannot be replaced: an update or install
+/// writes a new build, which is one to restart on once it is newer than the
+/// build was when this treetop first looked; then its path.
 #[cfg(windows)]
 pub fn is_replaced() -> Option<PathBuf> {
-    let build = PathBuf::from(std::env::var_os("TREETOP_BUILD")?);
-    let running = std::env::current_exe().ok()?;
-    is_built_after(&build, &running).then_some(build)
-}
-
-/// `build` was written after `running`; false where either cannot be read.
-#[cfg(windows)]
-fn is_built_after(build: &Path, running: &Path) -> bool {
-    let time = |path: &Path| fs::metadata(path).and_then(|m| m.modified()).ok();
-    time(build)
-        .zip(time(running))
-        .is_some_and(|(built, ran)| built > ran)
+    static FIRST: std::sync::OnceLock<Option<std::time::SystemTime>> = std::sync::OnceLock::new();
+    let build = installed().ok()?;
+    let built = fs::metadata(&build).and_then(|m| m.modified()).ok();
+    let first = (*FIRST.get_or_init(|| built))?;
+    built.is_some_and(|built| built > first).then_some(build)
 }
 
 /// Copies `build` beside the running binary, so the build is not locked,
@@ -247,12 +302,7 @@ pub fn stage(build: &Path) -> Result<PathBuf> {
 /// by treetops that have ended are removed; locked ones stay.
 #[cfg(windows)]
 fn stage_in(build: &Path, dir: &Path, pid: u32) -> Result<PathBuf> {
-    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
-        let name = entry.file_name().to_string_lossy().to_lowercase();
-        if name.starts_with("treetop-next") && name.ends_with(".exe") {
-            let _ = fs::remove_file(entry.path());
-        }
-    }
+    sweep(dir, "treetop-next");
     let to = dir.join(format!("treetop-next-{pid}.exe"));
     fs::copy(build, &to)
         .with_context(|| format!("copying {} to {}", build.display(), to.display()))?;
@@ -277,27 +327,25 @@ pub fn is_replaced() -> Option<PathBuf> {
 mod tests {
     use super::*;
 
+    /// An update swaps the build while the old one may still be running:
+    /// the old moves aside, the new takes its name, and a restart's copy
+    /// finds the build beside it.
     #[cfg(windows)]
     #[test]
-    fn a_build_newer_than_the_running_copy_is_staged_with_its_time() {
-        let dir = std::env::temp_dir().join(format!("treetop-stage-{}", std::process::id()));
+    fn an_update_moves_the_running_build_aside_and_writes_the_new_one() {
+        let dir = std::env::temp_dir().join(format!("treetop-swap-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
-        let (build, running) = (dir.join("build.exe"), dir.join("running.exe"));
-        fs::write(&running, b"old").unwrap();
-        fs::write(&build, b"new").unwrap();
-        let later = std::time::SystemTime::now() + Duration::from_secs(60);
-        fs::File::options()
-            .write(true)
-            .open(&build)
-            .unwrap()
-            .set_modified(later)
-            .unwrap();
-        assert!(is_built_after(&build, &running));
-        assert!(!is_built_after(&running, &build));
-        assert!(
-            !is_built_after(&dir.join("gone.exe"), &running),
-            "no build, no restart"
-        );
+        let build = dir.join("treetop.exe");
+        fs::write(&build, b"old").unwrap();
+        replace(&build, b"new").unwrap();
+        assert_eq!(fs::read(&build).unwrap(), b"new");
+        let aside = dir.join(format!("treetop-old-{}.exe", std::process::id()));
+        assert_eq!(fs::read(&aside).unwrap(), b"old");
+        replace(&build, b"newer").unwrap();
+        assert_eq!(fs::read(&build).unwrap(), b"newer");
+        assert_eq!(build_of(&dir.join("treetop-next-7.exe")), build);
+        assert_eq!(build_of(&build), build);
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -333,11 +381,11 @@ mod tests {
     #[test]
     fn the_latest_release_is_the_tag_its_page_lands_on() {
         assert_eq!(
-            tag_of("/anthonyb8/treetop/releases/tag/v0.1.52").as_deref(),
+            tag_of("/peyton-endo/treetop/releases/tag/v0.1.52").as_deref(),
             Some("v0.1.52")
         );
         assert_eq!(
-            tag_of("/anthonyb8/treetop/releases"),
+            tag_of("/peyton-endo/treetop/releases"),
             None,
             "no release yet"
         );
@@ -367,6 +415,7 @@ mod tests {
         assert!(verify(b"hello", "").is_err());
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_replaced_binary_is_told_by_the_suffix_linux_gives_it() {
         let (path, is_deleted) =

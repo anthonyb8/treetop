@@ -120,8 +120,45 @@ jobs:
           path: treetop-*.tar.gz*
           if-no-files-found: error
 
+  # The Windows build `treetop update` (U) installs there: treetop.exe in a
+  # tar.gz, which Windows' own tar unpacks.
+  build-windows:
+    needs: version
+    if: needs.version.outputs.release == 'true'
+    env:
+      TAG: ${{ needs.version.outputs.tag }}
+    runs-on: windows-2025
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: 24
+      - name: Build the web app
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+      - run: cargo test --workspace --locked
+      - run: cargo build --release --locked
+      - name: Package
+        run: |
+          name="treetop-$TAG-windows-amd64.tar.gz"
+          tar czf "$name" -C target/release treetop.exe
+          sha256sum "$name" > "$name.sha256"
+      - uses: actions/upload-artifact@v7.0.1
+        with:
+          name: windows-amd64
+          path: treetop-*.tar.gz*
+          if-no-files-found: error
+
   release:
-    needs: [version, build]
+    needs: [version, build, build-windows]
+    # The Windows build alone is enough to release, so a Linux build that
+    # fails does not hold back Windows' update.
+    if: always() && needs.build-windows.result == 'success'
     runs-on: ubuntu-24.04
     permissions:
       contents: write

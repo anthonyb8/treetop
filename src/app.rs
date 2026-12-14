@@ -4765,7 +4765,7 @@ impl App {
     /// ship Linux builds alone, so on Windows none is offered: U there
     /// restarts on the local build, which the `treetop` command names.
     pub fn apply_release(&mut self, tag: String) {
-        let is_installable = !cfg!(windows) && crate::update::is_newer(&tag);
+        let is_installable = crate::update::is_newer(&tag);
         self.newer = is_installable.then_some(tag);
     }
 
@@ -9839,19 +9839,14 @@ pub(crate) mod tests {
         app.apply_release("v0.0.1".into());
         assert_eq!(app.newer, None, "an older release is no update");
         app.apply_release("v999.0.0".into());
-        if cfg!(windows) {
-            assert_eq!(app.newer, None, "releases ship no Windows build");
-            assert_eq!(press(&mut app, KeyCode::Char('U')), Outcome::Restart);
-        } else {
-            assert_eq!(press(&mut app, KeyCode::Char('U')), Outcome::Update);
-            app.is_updating = true;
-            assert_eq!(
-                press(&mut app, KeyCode::Char('U')),
-                Outcome::Continue,
-                "once"
-            );
-            app.is_updating = false;
-        }
+        assert_eq!(press(&mut app, KeyCode::Char('U')), Outcome::Update);
+        app.is_updating = true;
+        assert_eq!(
+            press(&mut app, KeyCode::Char('U')),
+            Outcome::Continue,
+            "once"
+        );
+        app.is_updating = false;
 
         app.replaced = Some(PathBuf::from("/home/me/.local/bin/treetop"));
         app.jobs
