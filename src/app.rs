@@ -41,6 +41,9 @@ impl JobState {
     }
 }
 
+/// How long a tree nobody works in is kept before treetop gives it back.
+const IDLE_AFTER: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+
 /// How long its session may go on writing after a report, as it does to
 /// end the turn the report came in, before the report is taken as overtaken:
 /// an ask's own reply lands within seconds of it, and an answer comes later.
@@ -4918,6 +4921,45 @@ impl App {
                 }),
                 ..Job::new(Kind::Land, tree)
             });
+        }
+    }
+
+    /// Returns for the trees treetop leased that nobody has worked in for
+    /// IDLE_AFTER: idle (see `jobs::is_idle`), not parked or on the
+    /// backburner, no action of their own under way, and both the lease and
+    /// its agents' last turn that long ago, so an answer just given is not
+    /// swept away before it is read. Read once agents and reports are known.
+    pub fn idle_returns(&mut self) -> Vec<Job> {
+        if !self.is_read() {
+            return Vec::new();
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs());
+        let idle: Vec<Tree> = self
+            .trees
+            .iter()
+            .filter(|t| crate::jobs::is_idle(t))
+            .filter(|t| {
+                t.sidecar
+                    .as_ref()
+                    .is_none_or(|s| !s.parked && !s.backburner)
+            })
+            .filter(|t| self.jobs.get(&t.path).is_none_or(|s| !s.is_active()))
+            .filter(|t| {
+                let last = t
+                    .agents
+                    .iter()
+                    .filter_map(|a| a.active_at)
+                    .chain(t.lease_began(t.sidecar.as_deref()))
+                    .max();
+                last.is_some_and(|at| now.saturating_sub(at) > IDLE_AFTER.as_secs())
+            })
+            .cloned()
+            .collect();
+        match self.queue(Kind::Return, idle) {
+            Outcome::Queue(jobs) => jobs,
+            _ => Vec::new(),
         }
     }
 
@@ -11300,39 +11342,56 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn only_treetops_idle_clean_trees_with_no_open_pr_are_spare() {
+    fn idle_trees_are_given_back_once_nobody_has_worked_in_them_for_a_while() {
         let mut app = app();
-        let merged = |b: &str| ship(b, Stage::Merged, "#12 merged");
-        app.apply_ship(ships(&[
-            ("/p/4/app", merged("feature/end-1-a")),
-            (
-                "/p/8/app",
-                ship("feature/end-2-b", Stage::Review, "#13 in review"),
-            ),
-        ]));
+        app.is_agents_read = true;
+        app.is_reports_read = true;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let hour_ago = now - 3600;
         for tree in &mut app.trees {
             tree.holder = Some("treetop".into());
             tree.work = Some(pool::Work::default());
+            tree.sidecar = Some(Box::new(Sidecar {
+                leased_at: hour_ago,
+                ..Sidecar::leased_now()
+            }));
+            tree.leased_at = None;
         }
-        let spare = |app: &App| -> Vec<String> {
-            crate::jobs::spare(&app.trees, true)
-                .into_iter()
-                .map(|t| t.name)
-                .collect()
-        };
-        // Merged, and no PR at all; an open PR is kept.
-        assert_eq!(spare(&app), ["4", "7"]);
+        let names =
+            |trees: Vec<Tree>| -> Vec<String> { trees.into_iter().map(|t| t.name).collect() };
         // An ended session does not hold a tree; a running one does.
         let mut ended = agent("old");
         ended.status = Some(Status::Cold);
-        app.trees[0].agents = vec![ended];
+        ended.active_at = Some(hour_ago);
+        app.trees[0].agents = vec![ended.clone()];
         app.trees[1].agents = vec![agent("live")];
-        assert_eq!(spare(&app), ["4"]);
-        app.trees[0].work = Some(pool::Work {
+        assert_eq!(names(crate::jobs::spare(&app.trees)), ["4", "8"]);
+        // A session that ended a minute ago keeps its tree a while yet; a
+        // parked tree is kept.
+        app.trees[2].agents = vec![Agent {
+            active_at: Some(now - 60),
+            ..ended
+        }];
+        app.trees[0].sidecar.as_mut().unwrap().parked = true;
+        assert!(app.idle_returns().is_empty());
+        app.trees[0].sidecar.as_mut().unwrap().parked = false;
+        let jobs = app.idle_returns();
+        assert_eq!(
+            jobs.iter()
+                .map(|j| (j.kind, j.tree.name.as_str()))
+                .collect::<Vec<_>>(),
+            [(Kind::Return, "4")]
+        );
+        assert!(app.idle_returns().is_empty(), "once");
+        // Unpushed work keeps a tree.
+        app.trees[2].work = Some(pool::Work {
             unpushed: 1,
             ..pool::Work::default()
         });
-        assert!(spare(&app).is_empty());
+        assert_eq!(names(crate::jobs::spare(&app.trees)), ["4"]);
     }
 
     #[test]

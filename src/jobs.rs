@@ -1563,27 +1563,23 @@ fn land(job: &mut Job, log: &mut String) -> bool {
     }
 }
 
-/// Trees treetop leased that are done with, the longest held first: no
-/// open PR (merged, closed, or none when every PR could be read), no agent
-/// running or process in them, nothing uncommitted or unpushed, so giving
-/// one back loses nothing but its ended agents.
-pub fn spare(trees: &[Tree], is_ships_read: bool) -> Vec<Tree> {
-    let mut spare: Vec<Tree> = trees
-        .iter()
-        .filter(|t| !t.is_main && t.holder.as_deref() == Some("treetop"))
-        .filter(|t| match &t.ship {
-            Some(s) => matches!(s.stage, ship::Stage::Merged | ship::Stage::Closed),
-            None => is_ships_read,
-        })
-        .filter(|t| t.agents.iter().all(|a| a.status == Some(Status::Cold)))
-        .filter(|t| t.processes.is_empty())
-        .filter(|t| {
-            t.work
-                .as_ref()
-                .is_some_and(|w| w.changed == 0 && w.unpushed == 0)
-        })
-        .cloned()
-        .collect();
+/// A tree treetop leased that nothing works in: no agent running, no
+/// process, nothing uncommitted or unpushed, so giving it back loses
+/// nothing but its ended agents. Its branch stays, pushed.
+pub fn is_idle(tree: &Tree) -> bool {
+    !tree.is_main
+        && tree.holder.as_deref() == Some("treetop")
+        && tree.agents.iter().all(|a| a.status == Some(Status::Cold))
+        && tree.processes.is_empty()
+        && tree
+            .work
+            .as_ref()
+            .is_some_and(|w| w.changed == 0 && w.unpushed == 0)
+}
+
+/// The idle trees, the longest held first.
+pub fn spare(trees: &[Tree]) -> Vec<Tree> {
+    let mut spare: Vec<Tree> = trees.iter().filter(|t| is_idle(t)).cloned().collect();
     spare.sort_by_key(|t| t.lease_began(t.sidecar.as_deref()));
     spare
 }
@@ -1594,19 +1590,15 @@ fn make_room(log: &mut String) -> bool {
     let read = std::env::current_dir()
         .map_err(anyhow::Error::from)
         .and_then(|dir| pool::main_checkout(&dir))
-        .and_then(|checkout| {
-            let mut trees = crate::cli::work_listing(&checkout)?;
-            let why = crate::cli::read_ship(&checkout, &mut trees);
-            Ok((trees, why.is_none()))
-        });
-    let (trees, is_ships_read) = match read {
+        .and_then(|checkout| crate::cli::work_listing(&checkout));
+    let trees = match read {
         Ok(read) => read,
         Err(err) => {
             let _ = writeln!(log, "could not read the pool to make room: {err:#}");
             return false;
         }
     };
-    let spare = spare(&trees, is_ships_read);
+    let spare = spare(&trees);
     let freed = spare.iter().find(|tree| give_back(tree, log));
     if let Some(tree) = freed {
         let _ = writeln!(log, "gave back finished tree {} to make room", tree.name);

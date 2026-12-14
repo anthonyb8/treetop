@@ -548,6 +548,9 @@ fn run(
                             || chat.agent == app::SHELL && app.keeps_shell(&chat.tree)
                     });
                     keeper.keep(app.kept());
+                    for job in app.idle_returns() {
+                        worker.push(job);
+                    }
                 }
             }
         }
