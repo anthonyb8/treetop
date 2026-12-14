@@ -4871,26 +4871,31 @@ impl App {
             .count()
     }
 
-    /// Trees treetop leased that are done with: their PR merged or closed,
-    /// no agent or process in them, nothing uncommitted or unpushed. A start
-    /// that finds the pool full gives one back rather than failing.
+    /// Trees treetop leased that are done with, the longest held first: no
+    /// open PR (merged, closed, or none once PRs are read), no agent running
+    /// or process in them, nothing uncommitted or unpushed, so giving one
+    /// back loses nothing. A start that finds the pool full gives one back
+    /// rather than failing.
     pub fn spare_trees(&self) -> Vec<Tree> {
-        self.trees
+        let mut spare: Vec<Tree> = self
+            .trees
             .iter()
             .filter(|t| !t.is_main && t.holder.as_deref() == Some("treetop"))
-            .filter(|t| {
-                t.ship
-                    .as_ref()
-                    .is_some_and(|s| matches!(s.stage, Stage::Merged | Stage::Closed))
+            .filter(|t| match &t.ship {
+                Some(s) => matches!(s.stage, Stage::Merged | Stage::Closed),
+                None => self.is_ships_read,
             })
-            .filter(|t| t.agents.is_empty() && t.processes.is_empty())
+            .filter(|t| t.agents.iter().all(|a| a.status == Some(Status::Cold)))
+            .filter(|t| t.processes.is_empty())
             .filter(|t| {
                 t.work
                     .as_ref()
                     .is_some_and(|w| w.changed == 0 && w.unpushed == 0)
             })
             .cloned()
-            .collect()
+            .collect();
+        spare.sort_by_key(|t| t.lease_began(t.sidecar.as_deref()));
+        spare
     }
 
     /// Takes where each tree's PR stands. A tree absent from the map has
@@ -11328,12 +11333,15 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn only_treetops_merged_idle_clean_trees_are_spare() {
+    fn only_treetops_idle_clean_trees_with_no_open_pr_are_spare() {
         let mut app = app();
         let merged = |b: &str| ship(b, Stage::Merged, "#12 merged");
         app.apply_ship(ships(&[
             ("/p/4/app", merged("feature/end-1-a")),
-            ("/p/8/app", merged("feature/end-2-b")),
+            (
+                "/p/8/app",
+                ship("feature/end-2-b", Stage::Review, "#13 in review"),
+            ),
         ]));
         for tree in &mut app.trees {
             tree.holder = Some("treetop".into());
@@ -11341,12 +11349,18 @@ pub(crate) mod tests {
         }
         let spare =
             |app: &App| -> Vec<String> { app.spare_trees().into_iter().map(|t| t.name).collect() };
-        assert_eq!(spare(&app), ["4", "8"]);
+        // Merged, and no PR at all; an open PR is kept.
+        assert_eq!(spare(&app), ["4", "7"]);
+        // An ended session does not hold a tree; a running one does.
+        let mut ended = agent("old");
+        ended.status = Some(Status::Cold);
+        app.trees[0].agents = vec![ended];
+        app.trees[1].agents = vec![agent("live")];
+        assert_eq!(spare(&app), ["4"]);
         app.trees[0].work = Some(pool::Work {
             unpushed: 1,
             ..pool::Work::default()
         });
-        app.trees[2].holder = Some("anthony".into());
         assert!(spare(&app).is_empty());
     }
 
