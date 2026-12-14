@@ -1296,6 +1296,10 @@ fn remove(args: &Value) -> Result<Value, Error> {
     // Stopped first, so it writes down the commands it leaves running, and
     // those ended, so none holds its worktree's files while it is deleted.
     stop(args)?;
+    // Through Claude whether or not it looks live: a worker only killed with
+    // the leftovers is one Claude's daemon starts again, and `claude rm`
+    // then deletes its job while it runs on. Not running, it says so.
+    let _ = claude(&home, &["stop", id], None);
     end_leftovers(&home.join("jobs").join(id), worked_in.as_deref());
     claude(&home, &["rm", id], None)?;
     Ok(json!({}))
