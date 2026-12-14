@@ -8,13 +8,13 @@
   import SwipeRow from "../components/SwipeRow.svelte";
   import { chooseWorkspace, nav } from "../nav.svelte";
   import { Pull, PULL_PX } from "../pull.svelte";
-  import { remember, recall } from "../store";
+  import { cache, cached } from "../store";
 
   /** How often the pool is asked for while the screen is open. */
   const EVERY_MS = 5000;
 
   let workspaces = $state<string[]>([]);
-  let pool = $state<Pool | null>(recall<Pool>(poolKey(nav.workspace)));
+  let pool = $state<Pool | null>(cached<Pool>(poolKey(nav.workspace)));
   // Why the last ask failed; the pool on show is then the last one seen.
   let failure = $state<string | null>(null);
   let isLoading = $state(false);
@@ -36,7 +36,7 @@
       pool = fresh;
       nav.needs = fresh.needs_you.length;
       failure = null;
-      remember(poolKey(asked), fresh);
+      cache(poolKey(asked), fresh);
     } catch (err) {
       failure = err instanceof ApiError ? err.message : "Something went wrong";
     } finally {
@@ -67,7 +67,7 @@
 
   function choose(name: string) {
     chooseWorkspace(name);
-    pool = recall<Pool>(poolKey(name));
+    pool = cached<Pool>(poolKey(name));
     void load();
   }
 

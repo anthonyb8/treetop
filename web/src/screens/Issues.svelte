@@ -16,7 +16,7 @@
   import { filterWords, lineOf, type IssueFilters } from "../issues";
   import { chooseSource, nav } from "../nav.svelte";
   import { Pull, PULL_PX } from "../pull.svelte";
-  import { recall, remember } from "../store";
+  import { cache, cached, recall, remember } from "../store";
 
   /** Whether this is the screen on show; underneath another it stays as it was. */
   let { isActive }: { isActive: boolean } = $props();
@@ -29,7 +29,7 @@
 
   type FilterKey = keyof IssueFilters;
 
-  let sources = $state<IssueSources | null>(recall<IssueSources>("issue-sources"));
+  let sources = $state<IssueSources | null>(cached<IssueSources>("issue-sources"));
   // undefined until read; null for a source that cannot change its issues.
   let team = $state<IssueTeam | null | undefined>(undefined);
   let viewName = $state<string | null>(recall<string>("issue-view"));
@@ -72,7 +72,7 @@
       if (seq !== asked) return;
       list = fresh;
       failure = null;
-      remember(cacheKey(source, lineAsked, groupAsked), fresh);
+      cache(cacheKey(source, lineAsked, groupAsked), fresh);
     } catch (err) {
       if (seq !== asked) return;
       failure = err instanceof ApiError ? err.message : "Something went wrong";
@@ -85,7 +85,7 @@
     try {
       const fresh = await fetchIssueSources(nav.workspace);
       sources = fresh;
-      remember("issue-sources", fresh);
+      cache("issue-sources", fresh);
     } catch (err) {
       if (!sources) failure = err instanceof ApiError ? err.message : "Something went wrong";
     }
@@ -122,7 +122,7 @@
   // and at once on coming back to it.
   $effect(() => {
     if (!isActive || !shown || !view) return;
-    list = isWaitingForWords ? { sections: [] } : recall<IssueList>(cacheKey(shown, line, group));
+    list = isWaitingForWords ? { sections: [] } : cached<IssueList>(cacheKey(shown, line, group));
     failure = null;
     if (isWaitingForWords) return;
     const first = setTimeout(() => void load(), isSearching ? SEARCH_REST_MS : 0);
