@@ -10,6 +10,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { extname, join, normalize } from "node:path";
 import { expect, test, type BrowserContext, type Page } from "@playwright/test";
+import type { Card } from "../src/api";
 import { pool, shot } from "./fixtures";
 
 test.use({ serviceWorkers: "allow" });
@@ -135,6 +136,27 @@ test("a phone on the released worker answers from the server once updated, keepi
   await context.setOffline(true);
   await expect(page.reload()).rejects.toThrow(/ERR_INTERNET_DISCONNECTED/);
   await context.setOffline(false);
+});
+
+// 0.1.98 gave each card a `row`; a phone that last saw the pool under 0.1.97
+// kept cards without one, and drawing them stopped the app from starting.
+test("a phone holding a pool an earlier release saved starts and shows the server's", async ({ context }) => {
+  const withoutRow = ({ row: _row, ...card }: Card) => ({ ...card, agent: "claude", more: 0, backburner: false });
+  const saved = {
+    ...pool,
+    needs_you: pool.needs_you.map(withoutRow),
+    groups: pool.groups.map((group) => ({ ...group, cards: group.cards.map(withoutRow) })),
+    parked: pool.parked.map(withoutRow),
+    backburner: [],
+  };
+  await context.addInitScript((saved) => {
+    if (sessionStorage.getItem("planted")) return;
+    sessionStorage.setItem("planted", "1");
+    localStorage.setItem("treetop:pool:", JSON.stringify(saved));
+  }, saved);
+
+  await phone(context);
+  expect(state.pages).toBe(1);
 });
 
 test("an app whose script fails to load once reloads by itself and starts", async ({ context }) => {

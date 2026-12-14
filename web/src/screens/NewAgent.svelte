@@ -1,12 +1,12 @@
 <script lang="ts">
   import { ApiError, dispatch, fetchPool, type Pool } from "../api";
   import { back, go, nav } from "../nav.svelte";
-  import { recall, remember } from "../store";
+  import { cached, recall, remember } from "../store";
 
   /** The tree to start in, when the screen was opened from one. */
   let { tree = null }: { tree?: string | null } = $props();
 
-  let pool = $state<Pool | null>(recall<Pool>(`pool:${nav.workspace ?? ""}`));
+  let pool = $state<Pool | null>(cached<Pool>(`pool:${nav.workspace ?? ""}`));
   let task = $state("");
   let where = $state<"fresh" | "here">("fresh");
   let base = $state("");
