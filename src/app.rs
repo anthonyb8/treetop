@@ -2039,7 +2039,9 @@ impl App {
             .or_else(|| self.agent_issue(agent))
             .or_else(|| self.tree_issues.on(None, None, None, Some(&agent.name)))
             .or_else(|| is_lead.then(|| self.issue_on(tree)).flatten())
-            .map_or_else(|| agent.name.clone(), |key| key.id)
+            .map(|key| key.id)
+            .or_else(|| crate::tree_issues::ticket_in(&agent.name))
+            .unwrap_or_else(|| agent.name.clone())
     }
 
     /// The issue `agent` noted it works on.

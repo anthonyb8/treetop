@@ -60,6 +60,20 @@ pub fn id_in(text: &str, team: &str) -> Option<String> {
     })
 }
 
+/// The first ticket `text` names in any team, such as END-1604 in
+/// `start END-1604`: capitals, a dash and a number, as a word of its own,
+/// so `utf-8` is none.
+pub fn ticket_in(text: &str) -> Option<String> {
+    text.split(|c: char| !(c.is_alphanumeric() || c == '-'))
+        .find_map(|word| {
+            let (team, number) = word.split_once('-')?;
+            let is_team =
+                (2..=10).contains(&team.len()) && team.chars().all(|c| c.is_ascii_uppercase());
+            let is_number = !number.is_empty() && number.chars().all(|c| c.is_ascii_digit());
+            (is_team && is_number && number != "0").then(|| word.to_string())
+        })
+}
+
 /// `id` as its source writes it: a team's key and a number, such as
 /// `anb-41`, in capitals, and any other as it is.
 fn tidy(id: &str) -> String {
@@ -804,6 +818,21 @@ pub mod tests {
 
     fn state(all: &TreeIssues, id: &str) -> String {
         all.issue(&key(id)).unwrap().state.clone()
+    }
+
+    #[test]
+    fn a_ticket_in_any_team_is_named_in_capitals_as_a_word_of_its_own() {
+        for (text, id) in [
+            ("start END-1604", Some("END-1604")),
+            ("END-1566 start", Some("END-1566")),
+            ("fix (ANB-7) now", Some("ANB-7")),
+            ("utf-8 fix", None),
+            ("end-12 lower", None),
+            ("END-12x", None),
+            ("We need to pull back Ui", None),
+        ] {
+            assert_eq!(ticket_in(text).as_deref(), id, "{text}");
+        }
     }
 
     #[test]
