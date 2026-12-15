@@ -86,7 +86,7 @@ A repository with no `ship` entry uses `["github"]`; `ship = []` turns the colum
 
 **The built-in GitHub plugin.**
 `treetop plugin github`, over `gh`, so the user's own login and host carry over and no token is handled.
-`status` is one call per repository, not per branch: `gh pr list --state all --limit 100 --json number,headRefName,headRefOid,state,isDraft,reviewDecision,statusCheckRollup,url,mergedAt`, matched to the branches it was asked about, the newest PR winning where a branch has several.
+`status` is one call per branch asked about, up to eight at once, since one for the last 100 PRs times out where each has many checks: `gh pr list --state all --head <branch> --limit 5 --json number,headRefName,headRefOid,state,isDraft,reviewDecision,statusCheckRollup,url,mergedAt`, the newest PR winning where a branch has several.
 `logs` reads the failing run with `gh run view --log-failed` and the requested changes with `gh pr view --json reviews,comments`, and keeps the last 200 lines.
 It answers `unavailable` with no `gh`, no login or no GitHub remote, which blanks the column.
 It has no `run`.

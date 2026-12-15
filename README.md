@@ -788,7 +788,7 @@ treetop's return dialog and the phone's sheet warn of such a run, and `treetop r
 Once an agent is done, its tree's work still has a PR to get through: checks, review, the merge.
 [4] Info's PR row follows it, from the repository's ship plugins, so treetop knows no forge, CI or gate of its own.
 
-- **GitHub**, built in and the default, reads every PR of the repository with one `gh pr list` and matches them to the trees' branches, the newest PR winning where a branch has several.
+- **GitHub**, built in and the default, reads the PRs of each tree's branch with a `gh pr list` of its own, up to eight at once, the newest PR winning where a branch has several.
   It uses your own `gh` login, so treetop holds no token, and it only reads: it never pushes, opens, merges or reviews a PR.
   The column shows `#12 draft`, `#12 ci …` while checks run, `#12 ✗ ci`, `#12 changes`, `#12 review`, `#12 approved`, `#12 merged` or `#12 closed`; the info tab adds the link, the checks and the review.
   With no `gh`, no login or no GitHub remote, the column stays empty and the info tab says why.
