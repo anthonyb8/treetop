@@ -1848,6 +1848,7 @@ pub(crate) mod tests {
             url: Some("https://github.com/o/r/pull/12".into()),
             head: Some(head.into()),
             detail: Vec::new(),
+            queue: None,
             plugin: "github".into(),
         }
     }

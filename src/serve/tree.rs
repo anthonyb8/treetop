@@ -161,6 +161,7 @@ mod tests {
             url: Some("https://example.com/41".into()),
             head: None,
             detail: vec!["test failed".into()],
+            queue: None,
             plugin: "github".into(),
         }));
         let mut reports = app.reports.clone();

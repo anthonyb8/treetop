@@ -967,7 +967,7 @@ fn agent_row(
     room: usize,
     number: String,
 ) -> Vec<Cell<'static>> {
-    let (glyph, said, style) = agent_status(app, agent);
+    let (glyph, said, style) = agent_status(app, tree, agent);
     let name = app.agent_title(tree, agent);
     let label = agent
         .label
@@ -984,21 +984,25 @@ fn agent_row(
     ]
 }
 
-/// What `agent` is doing, as its glyph, word and style, the same on every
+/// What `agent` of `tree` is doing, as its glyph, word and style, the same on every
 /// row: asking you, by its own report or its session, before all else, as
 /// its chat shows a question; then dead, by its report; then working while
 /// its session is busy, whatever an older report said; then done, idle or
 /// stopped.
-fn agent_status(app: &App, agent: &Agent) -> (&'static str, &'static str, Style) {
+fn agent_status(app: &App, tree: &Tree, agent: &Agent) -> (&'static str, String, Style) {
     use crate::marks::Said;
-    let with = |(glyph, style): (&'static str, Style), word| (glyph, word, style);
+    let with = |(glyph, style): (&'static str, Style), word: &str| (glyph, word.into(), style);
     if app
         .removing
         .values()
         .any(|id| agent.job.as_ref() == Some(id))
     {
         let t = theme();
-        return ("…", "deleting...", fg(t.info).add_modifier(Modifier::BOLD));
+        return (
+            "…",
+            "deleting...".into(),
+            fg(t.info).add_modifier(Modifier::BOLD),
+        );
     }
     match (crate::marks::said_by(app, agent), agent.status) {
         (Some(Said::NeedsYou), _) | (_, Some(Status::Waiting)) => {
@@ -1013,11 +1017,13 @@ fn agent_status(app: &App, agent: &Agent) -> (&'static str, &'static str, Style)
         (_, None) => match crate::marks::waits_on(app, agent) {
             Some(on) => (
                 "◌",
-                // Short enough for [2] Trees' STATUS column.
-                match on {
-                    "CI" => "wait CI",
-                    "Mergify" => "wait merge",
-                    _ => "wait cmd",
+                // Short enough for [2] Trees' STATUS column. A queue runs CI
+                // of its own, so the PR's place in one says more than either.
+                match (on, tree.ship.as_ref().and_then(|ship| ship.queue)) {
+                    ("CI" | "Mergify", Some(place)) => queue_said(place),
+                    ("CI", None) => "wait CI".into(),
+                    ("Mergify", None) => "wait merge".into(),
+                    _ => "wait cmd".into(),
                 },
                 fg(theme().info),
             ),
@@ -1120,6 +1126,7 @@ fn state_said(
         return None;
     }
     let stage = tree.ship.as_ref().map(|s| s.stage).filter(|_| says_pr);
+    let place = tree.ship.as_ref().and_then(|s| s.queue);
     let lead = app.agents_in_order(tree).into_iter().next();
     // The PR column has the failure, so what its agent does about it, or
     // waits on, is said here.
@@ -1152,7 +1159,7 @@ fn state_said(
         .is_some_and(|a| matches!(a.status, Some(Status::Busy | Status::Waiting)));
     stage
         .filter(|_| !is_busy)
-        .and_then(|stage| pr_to_act_on(stage).or_else(|| pr_on_its_way(stage)))
+        .and_then(|stage| pr_to_act_on(stage).or_else(|| pr_on_its_way(stage, place)))
         .or_else(|| agent_said(app, tree))
 }
 
@@ -1171,11 +1178,19 @@ fn pr_to_act_on(stage: Stage) -> Option<(String, Style)> {
     Some((said.into(), stage_style(stage)))
 }
 
-/// What it says of one moving on by itself.
-fn pr_on_its_way(stage: Stage) -> Option<(String, Style)> {
+/// A PR's place in its merge queue, as STATUS says it.
+fn queue_said(place: usize) -> String {
+    format!("queue {}", crate::ship::ordinal(place))
+}
+
+/// What it says of one moving on by itself, at `place` in its merge queue.
+fn pr_on_its_way(stage: Stage, place: Option<usize>) -> Option<(String, Style)> {
     let said = match stage {
         Stage::Checks => "◌ checks",
-        Stage::Queued => "◌ queued",
+        Stage::Queued => {
+            let said = place.map_or_else(|| "queued".into(), queue_said);
+            return Some((format!("◌ {said}"), stage_style(stage)));
+        }
         Stage::Review => "○ in review",
         _ => return None,
     };
@@ -1185,7 +1200,7 @@ fn pr_on_its_way(stage: Stage) -> Option<(String, Style)> {
 /// What the tree's agent is doing; None with no agent.
 fn agent_said(app: &App, tree: &Tree) -> Option<(String, Style)> {
     let agent = app.agents_in_order(tree).into_iter().next()?;
-    let (mark, said, style) = agent_status(app, agent);
+    let (mark, said, style) = agent_status(app, tree, agent);
     Some((format!("{mark} {said}"), style))
 }
 
@@ -7476,6 +7491,7 @@ mod sidebar_tests {
                 url: Some("https://github.com/anthonyb8/treetop/pull/12".into()),
                 head: None,
                 detail: vec!["checks 3 passed, 1 failed".into(), "review approved".into()],
+                queue: None,
                 plugin: "github".into(),
             })),
             processes: vec![
@@ -10854,7 +10870,7 @@ mod panels_tests {
             status: None,
             ..crate::app::tests::attachable("ship it")
         };
-        let said = |app: &App| agent_status(app, &agent).1;
+        let said = |app: &App| agent_status(app, &app.trees[0], &agent).1;
         assert_eq!(said(&app), "agent", "no report says");
         let mut report = crate::marks::tests::report(
             "j1",
@@ -11378,6 +11394,12 @@ mod panels_tests {
         let row = seven(&app);
         assert!(
             row.contains("◌ wait merge") && row.contains("✗ e2e"),
+            "{row}"
+        );
+        app.trees[2].ship.as_mut().unwrap().queue = Some(2);
+        let row = seven(&app);
+        assert!(
+            row.contains("◌ queue 2nd") && row.contains("✗ e2e"),
             "{row}"
         );
         // Nobody on it: it is yours.

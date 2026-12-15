@@ -208,6 +208,7 @@ mod tests {
             url: None,
             head: None,
             detail: Vec::new(),
+            queue: None,
             plugin: "github".into(),
         }));
     }

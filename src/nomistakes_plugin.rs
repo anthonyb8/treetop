@@ -223,6 +223,7 @@ fn ship_of(status: &Status, branch: &str, head: Option<&str>) -> Option<Ship> {
         url: None,
         head: Some(run.head.clone()).filter(|h| !h.is_empty()),
         detail: vec![format!("run {} {}", run.id, run.status), run.steps_line()],
+        queue: None,
         plugin: String::new(),
     })
 }

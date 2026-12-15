@@ -83,9 +83,24 @@ pub struct Ship {
     /// Lines for the detail pane.
     #[serde(default)]
     pub detail: Vec<String>,
+    /// Its place in the merge queue, 1 the next to merge; None out of one, or
+    /// where that is not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue: Option<usize>,
     /// The plugin that said it, filled in by treetop.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub plugin: String,
+}
+
+/// `place` as it is said: 1st, 2nd, 3rd, 4th, 11th.
+pub fn ordinal(place: usize) -> String {
+    let end = match (place % 10, place % 100) {
+        (1, n) if n != 11 => "st",
+        (2, n) if n != 12 => "nd",
+        (3, n) if n != 13 => "rd",
+        _ => "th",
+    };
+    format!("{place}{end}")
 }
 
 impl Ship {
@@ -422,6 +437,7 @@ mod tests {
             url: None,
             head: None,
             detail: Vec::new(),
+            queue: None,
             plugin: plugin.into(),
         }
     }

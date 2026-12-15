@@ -13,9 +13,11 @@
 //! its CI, from the same read, so they cost nothing more: Mergify's
 //! merge queue makes a PR `queued`, or `failed` when the queue takes it out,
 //! and CodeRabbit's review in progress never reads as CI still running. A
-//! branch that conflicts with its base is `conflicts`.
+//! branch that conflicts with its base is `conflicts`. A queued PR's place in
+//! the queue is in no check, so it comes from the `mergify` CLI, asked only
+//! while one is queued; without the CLI or its login, no place is said.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 use std::process::Command;
 use std::thread;
@@ -31,6 +33,9 @@ use crate::ship::{self, Asked, BotReview, CheckView, PrView, Reply, Ship, Stage,
 
 /// How long one `gh` command gets.
 const GH_LIMIT: Duration = Duration::from_secs(30);
+
+/// How long `mergify` gets to say the queue, which the PRs wait on.
+const MERGIFY_LIMIT: Duration = Duration::from_secs(5);
 
 /// How many of a branch's latest PRs `status` reads: more than one, since a
 /// fork's branch may have the same name.
@@ -80,6 +85,9 @@ struct Pr {
     /// Set when GitHub's own auto-merge is on for it.
     #[serde(default)]
     auto_merge_request: Option<Value>,
+    /// Its place in Mergify's queue, 1 the next to merge, as `status` finds.
+    #[serde(skip)]
+    place: Option<usize>,
 }
 
 /// Who reports a check: the repository's own CI, or a service that says
@@ -284,7 +292,13 @@ impl Pr {
             _ if self.review() == "CHANGES_REQUESTED" => {
                 (Stage::Changes, format!("{number} changes"))
             }
-            _ if self.is_queued() => (Stage::Queued, format!("{number} queued")),
+            _ if self.is_queued() => {
+                let label = match self.place {
+                    Some(place) => format!("{number} queue {place}"),
+                    None => format!("{number} queued"),
+                };
+                (Stage::Queued, label)
+            }
             _ if self.is_draft => (Stage::Draft, format!("{number} draft")),
             _ if pending > 0 => (Stage::Checks, format!("{number} ci …")),
             _ if self.review() == "APPROVED" => (Stage::Approved, format!("{number} approved")),
@@ -311,6 +325,9 @@ impl Pr {
         if let Some(review) = review.filter(|_| self.is_open()) {
             detail.push(format!("review {review}"));
         }
+        if let Some(place) = self.place {
+            detail.push(format!("{} in the merge queue", ship::ordinal(place)));
+        }
         if self.is_open() {
             detail.extend(self.services());
         }
@@ -321,6 +338,7 @@ impl Pr {
             url: self.url.clone(),
             head: self.head_ref_oid.clone(),
             detail,
+            queue: self.place,
             plugin: String::new(),
         }
     }
@@ -446,6 +464,39 @@ fn prs_of(dir: &Path, branch: &str) -> Result<Vec<Pr>, Error> {
     serde_json::from_str(&listed).map_err(|err| failed(format!("unreadable gh pr list: {err}")))
 }
 
+/// Each PR's place in Mergify's queue into `base`, by number; empty where
+/// the `mergify` CLI is missing, logged out or slow.
+fn places(dir: &Path, base: &str) -> HashMap<u64, usize> {
+    let mut command = Command::new("mergify");
+    command
+        .args(["queue", "status", "--json", "--branch", base])
+        .current_dir(dir);
+    child::run(&mut command, None, MERGIFY_LIMIT)
+        .ok()
+        .filter(|ran| matches!(ran.end, End::Exited(status) if status.success()))
+        .and_then(|ran| serde_json::from_slice(&ran.stdout).ok())
+        .map(|queue| in_queue(&queue))
+        .unwrap_or_default()
+}
+
+/// The PRs of `queue`, as `mergify queue status --json` prints it, by their
+/// place: the batches being checked, those forming, then the ones waiting.
+fn in_queue(queue: &Value) -> HashMap<u64, usize> {
+    let list = |of: &Value, key: &str| of[key].as_array().cloned().unwrap_or_default();
+    let numbers = ["batches", "forming_batches"]
+        .iter()
+        .flat_map(|key| list(queue, key))
+        .flat_map(|batch| list(&batch, "pull_requests"))
+        .chain(list(queue, "waiting_pull_requests"))
+        .filter_map(|pr| pr["number"].as_u64());
+    let mut places = HashMap::new();
+    for number in numbers {
+        let next = places.len() + 1;
+        places.entry(number).or_insert(next);
+    }
+    places
+}
+
 fn status(args: &Value) -> Result<Value, Error> {
     let dir = args
         .get("dir")
@@ -475,6 +526,21 @@ fn status(args: &Value) -> Result<Value, Error> {
                 .collect()
         });
         prs.extend(read?.into_iter().flatten());
+    }
+    let is_waiting = |pr: &Pr| pr.is_open() && pr.is_queued();
+    let bases: BTreeSet<String> = prs
+        .iter()
+        .filter(|pr| is_waiting(pr))
+        .map(|pr| pr.base_ref_name.clone())
+        .collect();
+    for base in bases {
+        let places = places(dir, &base);
+        for pr in prs
+            .iter_mut()
+            .filter(|pr| is_waiting(pr) && pr.base_ref_name == base)
+        {
+            pr.place = places.get(&pr.number).copied();
+        }
     }
     Ok(json!({ "branches": matched(prs, &trees) }))
 }
@@ -1501,5 +1567,37 @@ mod tests {
             .bot
             .and_then(|b| b.findings.first().and_then(|f| f.lines.clone()));
         assert_eq!(lines.as_deref(), Some("1567-1577"));
+    }
+
+    #[test]
+    fn a_queued_pr_says_its_place_behind_the_batches_being_checked() {
+        let queue = json!({
+            "batches": [{"pull_requests": [{"number": 40}, {"number": 41}]}],
+            "forming_batches": [],
+            "waiting_pull_requests": [{"number": 41}, {"number": 39}],
+        });
+        let places = in_queue(&queue);
+        assert_eq!(places, HashMap::from([(40, 1), (41, 2), (39, 3)]));
+        assert!(in_queue(&json!({"batches": null})).is_empty());
+        let mut pr: Pr = serde_json::from_value(json!({
+            "number": 39, "state": "OPEN", "statusCheckRollup": [
+                {"name": "Mergify Merge Queue", "status": "IN_PROGRESS"},
+            ],
+        }))
+        .unwrap();
+        assert_eq!(pr.ship().label, "#39 queued");
+        pr.place = places.get(&39).copied();
+        let ship = pr.ship();
+        assert_eq!((ship.label.as_str(), ship.queue), ("#39 queue 3", Some(3)));
+        assert!(ship.detail.contains(&"3rd in the merge queue".to_string()));
+    }
+
+    #[test]
+    fn places_are_said_as_ordinals() {
+        let said = [1, 2, 3, 4, 11, 12, 13, 21, 112].map(ship::ordinal);
+        let want = [
+            "1st", "2nd", "3rd", "4th", "11th", "12th", "13th", "21st", "112th",
+        ];
+        assert_eq!(said, want);
     }
 }
