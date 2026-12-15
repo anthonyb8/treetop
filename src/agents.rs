@@ -242,9 +242,14 @@ fn place(
                 agent.job.is_some()
                     && sidecars.get(&t.path).and_then(|s| s.job.as_ref()) == agent.job.as_ref()
             });
-            // A tree whose sidecar names another job is that job's.
+            // A tree whose sidecar names another job is that job's, for a
+            // stopped agent. One running there counts there all the same, so
+            // a session started in a tree without treetop shows in it, and a
+            // return says it is there.
+            let is_cold = agent.status == Some(Status::Cold);
             let worked_in = pool::holding(trees, &dir).filter(|t| {
-                let is_another_jobs = sidecars.get(&t.path).is_some_and(|s| s.job.is_some());
+                let is_another_jobs =
+                    is_cold && sidecars.get(&t.path).is_some_and(|s| s.job.is_some());
                 let last = agent.job.as_ref().and_then(|job| active.get(job));
                 !is_another_jobs
                     && last
@@ -386,6 +391,49 @@ mod tests {
         assert_eq!(agents[0].status, Some(Status::Cold));
         assert_eq!(agents[0].pid, None, "a cold agent has no process");
         assert!(!by_tree.contains_key(Path::new("/p/4/app")));
+    }
+
+    #[test]
+    fn a_running_agent_counts_in_its_tree_though_the_sidecar_names_another_job() {
+        let trees = parse(
+            r#"[
+          {"name":"3","status":"leased","branch":"b","lease_holder":"treetop","path":"/p/3/app","leased_at":null,"processes":[]}
+        ]"#,
+        )
+        .unwrap();
+        let seen = |live: bool| {
+            from_plugin(
+                "claude",
+                Seen {
+                    id: Some("bbbb2222".into()),
+                    name: "started by hand".into(),
+                    dir: PathBuf::from("/p/3/app"),
+                    live,
+                    pid: live.then_some(7),
+                    status: Some("busy".into()),
+                    background: true,
+                    attach: None,
+                    active_at: None,
+                    answered_at: None,
+                    context: None,
+                    spend: None,
+                    label: None,
+                    said: None,
+                },
+            )
+        };
+        let sidecars = HashMap::from([(
+            PathBuf::from("/p/3/app"),
+            Sidecar {
+                job: Some("aaaa1111".into()),
+                ..Sidecar::leased_now()
+            },
+        )]);
+        let active = HashMap::from([("bbbb2222".to_string(), u64::MAX)]);
+        let by_tree = place(&trees, vec![seen(true)], &sidecars, &active);
+        assert_eq!(by_tree[Path::new("/p/3/app")][0].name, "started by hand");
+        let by_tree = place(&trees, vec![seen(false)], &sidecars, &active);
+        assert!(by_tree.is_empty(), "a stopped one stays the named job's");
     }
 
     #[test]
