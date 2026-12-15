@@ -2025,17 +2025,21 @@ impl App {
             .or_else(|| self.agent_issue(agent?))
     }
 
-    /// What [2] Trees calls `agent` in `tree`: the ticket it works on, else
-    /// its title.
+    /// What [2] Trees calls `agent` in `tree`: the ticket it works on, then
+    /// its title; the title alone with no ticket.
     pub fn agent_title(&self, tree: &Tree, agent: &Agent) -> String {
-        self.agent_ticket(tree, agent)
-            .unwrap_or_else(|| agent.name.clone())
+        match self.agent_ticket(tree, agent) {
+            Some(ticket) => crate::tree_issues::titled(&ticket, &agent.name),
+            None => agent.name.clone(),
+        }
     }
 
-    /// The ticket `tree`'s first session works on, which its row goes by.
-    pub fn lead_ticket(&self, tree: &Tree) -> Option<String> {
+    /// What `tree`'s row goes by where its first session works on a ticket:
+    /// the ticket and the session's title.
+    pub fn lead_title(&self, tree: &Tree) -> Option<String> {
         let lead = self.agents_in_order(tree).into_iter().next()?;
-        self.agent_ticket(tree, lead)
+        let ticket = self.agent_ticket(tree, lead)?;
+        Some(crate::tree_issues::titled(&ticket, &lead.name))
     }
 
     /// The ticket `agent` in `tree` works on, by the issue it noted, its own

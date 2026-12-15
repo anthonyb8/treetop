@@ -74,6 +74,20 @@ pub fn ticket_in(text: &str) -> Option<String> {
         })
 }
 
+/// `ticket` then `title`, without the words of the title that only say the
+/// ticket again, as `start END-1604` and `Start 1604` do.
+pub fn titled(ticket: &str, title: &str) -> String {
+    let number = ticket.rsplit('-').next().unwrap_or(ticket);
+    let says_it = |word: &str| {
+        let word = word.trim_matches(|c: char| !c.is_alphanumeric());
+        word.eq_ignore_ascii_case(ticket) || word == number
+    };
+    std::iter::once(ticket)
+        .chain(title.split_whitespace().filter(|word| !says_it(word)))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// `id` as its source writes it: a team's key and a number, such as
 /// `anb-41`, in capitals, and any other as it is.
 fn tidy(id: &str) -> String {
@@ -818,6 +832,20 @@ pub mod tests {
 
     fn state(all: &TreeIssues, id: &str) -> String {
         all.issue(&key(id)).unwrap().state.clone()
+    }
+
+    #[test]
+    fn a_title_follows_its_ticket_without_saying_it_twice() {
+        for (title, want) in [
+            ("Evaluate X post usage", "END-16 Evaluate X post usage"),
+            ("start END-16", "END-16 start"),
+            ("end-16: fix login", "END-16 fix login"),
+            ("Initialize 16 project", "END-16 Initialize project"),
+            ("END-16", "END-16"),
+            ("Fix END-160", "END-16 Fix END-160"),
+        ] {
+            assert_eq!(titled("END-16", title), want);
+        }
     }
 
     #[test]

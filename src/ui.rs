@@ -1050,8 +1050,8 @@ fn why_each(app: &App) -> HashMap<PathBuf, Kind> {
 
 /// A tree's cells in [2] Trees of the panels layout: the full table's, with
 /// why it waits, or what its agent is doing, where that has the pool's
-/// status, and the ticket its first session works on for its branch, which
-/// is cut short there and heads [1] whole.
+/// status, and the ticket its first session works on, then that session's
+/// title, for its branch, which is cut short there and heads [1] whole.
 fn panel_row(
     app: &App,
     tree: &Tree,
@@ -1065,9 +1065,9 @@ fn panel_row(
     if has_pr && let Some(cell) = cells.last_mut() {
         *cell = panel_pr_cell(tree);
     }
-    let ticket = app.lead_ticket(tree).filter(|_| !tree.is_main);
-    if let Some(ticket) = ticket {
-        cells[BRANCH] = Cell::from(fit(&ticket, room));
+    let title = app.lead_title(tree).filter(|_| !tree.is_main);
+    if let Some(title) = title {
+        cells[BRANCH] = Cell::from(fit(&title, room));
     } else if let Some(branch) = &tree.branch {
         cells[BRANCH] = Cell::from(fit(short_branch(app, branch), room));
     }
