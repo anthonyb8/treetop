@@ -218,7 +218,7 @@ enum Needs {
 
 /// The commands on the tree under the cursor, in the menu's order, each
 /// with the action that does it and what it needs.
-const TREE_COMMANDS: [(&str, Action, Needs); 15] = [
+const TREE_COMMANDS: [(&str, Action, Needs); 16] = [
     ("Type to the agent", Action::Insert, Needs::Nothing),
     (
         "Go to the tree in a shell",
@@ -230,6 +230,7 @@ const TREE_COMMANDS: [(&str, Action, Needs); 15] = [
     ("Message the agent", Action::Message, Needs::Nothing),
     ("Resume a stopped agent", Action::Resume, Needs::Stopped),
     ("Hand off to a fresh agent", Action::HandOff, Needs::Nothing),
+    ("Delete the agent", Action::DeleteAgent, Needs::Nothing),
     ("Ship the branch", Action::Ship, Needs::Nothing),
     (
         "Send a failed check to the agent",
@@ -861,6 +862,9 @@ pub struct App {
     is_cursor_placed: bool,
     /// An agent writing the handoff for the one that takes over from it.
     handing: Option<Handing>,
+    /// The agent `delete_agent` has asked about, by its job id, until
+    /// another key: the same key again deletes it.
+    deleting: Option<String>,
     /// The tab the window shows.
     pub tab: WindowTab,
     /// The window has the keys, in Normal: treetop's keys
@@ -1034,6 +1038,7 @@ fn acts_on_tree(action: Action) -> bool {
             | Action::Merge
             | Action::Resume
             | Action::HandOff
+            | Action::DeleteAgent
             | Action::Ship
             | Action::Rename
             | Action::Issue
@@ -3095,6 +3100,14 @@ impl App {
                 job.tree.name,
                 last_line(&output)
             ));
+        } else if let (Kind::Delete, Some(gone)) = (job.kind, &job.replaces) {
+            // Gone from the list at once, not when the next listing lands.
+            self.jobs.remove(&path);
+            for tree in &mut self.trees {
+                tree.agents
+                    .retain(|a| a.job.as_deref() != Some(gone.id.as_str()));
+            }
+            self.message = Some(format!("deleted {}", gone.agent));
         } else if job.kind == Kind::Preview {
             self.jobs.remove(&path);
             self.reviews.push_back(Review {
@@ -4225,6 +4238,53 @@ impl App {
         };
         self.message = Some(why);
         Outcome::Continue
+    }
+
+    /// `E`: deletes the agent of the tree under the cursor, running or cold,
+    /// with its plugin's `remove`, so its session and conversation are gone
+    /// for good, and keeps the tree. The first press asks; a second on the
+    /// same agent deletes it.
+    fn delete_agent(&mut self) -> Outcome {
+        let confirmed = self.deleting.take();
+        let Some(tree) = self.current().cloned() else {
+            return Outcome::Continue;
+        };
+        let Some(agent) = Self::agents_of(&tree).into_iter().next().cloned() else {
+            self.message = Some(format!("no agent in tree {} to delete", tree.name));
+            return Outcome::Continue;
+        };
+        let (Some(plugin), Some(id)) = (agent.plugin, agent.job) else {
+            self.message = Some(format!(
+                "{} is not a background session treetop can delete",
+                agent.name
+            ));
+            return Outcome::Continue;
+        };
+        if self.jobs.get(&tree.path).is_some_and(|s| s.is_active()) {
+            self.message = Some(format!("tree {} already has an action queued", tree.name));
+            return Outcome::Continue;
+        }
+        if confirmed.as_ref() != Some(&id) {
+            let key = self.keymap.label(Action::DeleteAgent);
+            self.message = Some(format!(
+                "{key} again deletes {} and its conversation for good; any other key keeps it",
+                agent.name
+            ));
+            self.deleting = Some(id);
+            return Outcome::Continue;
+        }
+        self.message = Some(format!("deleting {}...", agent.name));
+        let job = Job {
+            replaces: Some(Replaced {
+                agent: agent.name,
+                plugin,
+                id,
+            }),
+            ..Job::new(Kind::Delete, tree)
+        };
+        self.jobs
+            .insert(job.key.clone(), JobState::Queued(Kind::Delete));
+        Outcome::Queue(vec![job])
     }
 
     /// The tree at `path` is waiting on its agent's handoff.
@@ -5380,6 +5440,9 @@ impl App {
     }
 
     pub fn handle_key(&mut self, key: KeyEvent) -> Outcome {
+        if self.keymap.action(Context::Trees, &key) != Some(Action::DeleteAgent) {
+            self.deleting = None;
+        }
         // The palette opens over everything, a diff or a PR with the keys too.
         if self.palette.is_some() {
             return self.handle_palette_key(key);
@@ -5684,6 +5747,7 @@ impl App {
             Action::Merge => return self.ask_to_merge(),
             Action::Resume => return self.resume(),
             Action::HandOff => return self.hand_off(),
+            Action::DeleteAgent => return self.delete_agent(),
             Action::Ship => return self.ship(),
             Action::Park => return self.toggle_park(),
             // The assistant's chat, where it answers.
@@ -9559,6 +9623,44 @@ pub(crate) mod tests {
             None,
             "a running one is typed to"
         );
+    }
+
+    #[test]
+    fn shift_e_twice_deletes_the_trees_agent_and_another_key_keeps_it() {
+        let mut app = app();
+        let agent = Agent {
+            job: Some("0000aaaa".into()),
+            plugin: Some("claude".into()),
+            ..attachable("fix login")
+        };
+        app.apply_agents(&HashMap::from([(PathBuf::from("/p/4/app"), vec![agent])]));
+        select(&mut app, "4");
+        assert_eq!(
+            press(&mut app, KeyCode::Char('E')),
+            Outcome::Continue,
+            "it asks first"
+        );
+        press(&mut app, KeyCode::Char('j'));
+        select(&mut app, "4");
+        assert_eq!(
+            press(&mut app, KeyCode::Char('E')),
+            Outcome::Continue,
+            "a key between keeps it, so it asks again"
+        );
+        let job = queued(press(&mut app, KeyCode::Char('E'))).remove(0);
+        assert_eq!((job.kind, job.tree.name.as_str()), (Kind::Delete, "4"));
+        let gone = job.replaces.clone().unwrap();
+        assert_eq!(
+            (gone.agent.as_str(), gone.plugin.as_str(), gone.id.as_str()),
+            ("fix login", "claude", "0000aaaa")
+        );
+        // Once deleted, it leaves the list at once, its tree's status clear.
+        let path = job.tree.path.clone();
+        app.job_finished(job, true, "deleted fix login (0000aaaa)".into());
+        assert!(app.trees.iter().all(|t| t.agents.is_empty()));
+        assert!(!app.jobs.contains_key(&path));
+        press(&mut app, KeyCode::Char('E'));
+        assert!(app.message.as_deref().unwrap().contains("no agent"));
     }
 
     #[test]

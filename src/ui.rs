@@ -70,6 +70,7 @@ const HELP: [(&str, &[HelpRow]); 8] = [
             (&[Bound(Action::Assistant)], "assistant's chat"),
             (&[Bound(Action::Resume)], "resume agent"),
             (&[Bound(Action::HandOff)], "hand off work"),
+            (&[Bound(Action::DeleteAgent)], "delete agent"),
             (&[Bound(Action::Palette)], "menu"),
         ],
     ),

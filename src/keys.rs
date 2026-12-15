@@ -136,6 +136,7 @@ actions! {
     Assistant "assistant" [Trees] ["A"] "Open the assistant's chat";
     Resume "resume" [Trees] ["R"] "Resume the tree's agent";
     HandOff "hand_off" [Trees] ["H"] "Hand the tree's work to a new agent";
+    DeleteAgent "delete_agent" [Trees] ["E"] "Delete the tree's agent, keeping the tree";
     GoToTree "go_to_tree" [Trees] ["t"] "Go to the tree itself";
     Diff "diff" [Trees] ["D"] "Show the diff of the tree";
     Pr "pr" [Trees] ["v"] "Show the PR of the tree";
