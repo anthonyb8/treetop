@@ -9,11 +9,15 @@
 //! current, so opening it again is instant.
 
 use std::collections::VecDeque;
+#[cfg(unix)]
 use std::fs::File;
 use std::io::{ErrorKind, Read, Write};
+#[cfg(unix)]
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+#[cfg(unix)]
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -21,9 +25,11 @@ use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, bail};
+#[cfg(unix)]
+use anyhow::Context;
+use anyhow::{Result, bail};
 use ratatui::crossterm::event::{
-    Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use ratatui::layout::{Position, Rect};
 use vt100::{MouseProtocolEncoding, MouseProtocolMode};
@@ -186,7 +192,12 @@ pub struct Chat {
     /// The command it runs, which also identifies it: opening the same
     /// command again shows this chat.
     command: Vec<String>,
+    #[cfg(unix)]
     master: File,
+    /// The pseudo console, kept so it can be resized and so it closes with
+    /// the chat.
+    #[cfg(windows)]
+    master: Box<dyn portable_pty::MasterPty + Send>,
     /// What to write to the chat, in order, for the thread that writes it,
     /// so an agent that stops reading never holds treetop up.
     input: Sender<Vec<u8>>,
@@ -195,7 +206,10 @@ pub struct Chat {
     is_dropped: Arc<AtomicBool>,
     parser: vt100::Parser,
     output: Receiver<Vec<u8>>,
+    #[cfg(unix)]
     child: Option<Child>,
+    #[cfg(windows)]
+    child: Option<Box<dyn portable_pty::Child + Send + Sync>>,
     is_ended: bool,
     opened_at: Instant,
     last_output: Option<Instant>,
@@ -247,6 +261,7 @@ fn sync_state(bytes: &[u8]) -> Option<bool> {
     }
 }
 
+#[cfg(unix)]
 fn winsize(rows: u16, cols: u16) -> libc::winsize {
     libc::winsize {
         ws_row: rows,
@@ -256,6 +271,7 @@ fn winsize(rows: u16, cols: u16) -> libc::winsize {
     }
 }
 
+#[cfg(unix)]
 fn close_on_exec(fd: &OwnedFd) -> Result<()> {
     // SAFETY: fcntl on a descriptor we own, setting only FD_CLOEXEC.
     if unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
@@ -264,6 +280,7 @@ fn close_on_exec(fd: &OwnedFd) -> Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
 fn non_blocking(fd: &OwnedFd) -> Result<()> {
     // SAFETY: fcntl on a descriptor we own, adding only O_NONBLOCK.
     let set = unsafe {
@@ -278,9 +295,11 @@ fn non_blocking(fd: &OwnedFd) -> Result<()> {
 
 /// How long a chat's reader or writer waits on its terminal before looking
 /// again, which bounds how long a dropped chat's writer holds it.
+#[cfg(unix)]
 const POLL_WAIT: Duration = Duration::from_millis(100);
 
 /// Waits up to POLL_WAIT for `file` to be ready for `events`.
+#[cfg(unix)]
 fn wait_for(file: &File, events: libc::c_short) {
     let mut fd = libc::pollfd {
         fd: file.as_raw_fd(),
@@ -293,7 +312,112 @@ fn wait_for(file: &File, events: libc::c_short) {
 }
 
 impl Chat {
+    /// Starts `command` in a new pseudo console (ConPTY) of `rows` by `cols`.
+    /// ConPTY reads and writes block, so the threads need no polling; the
+    /// reader can outlive the program, so `pump` asks the child itself
+    /// whether it has exited.
+    #[cfg(windows)]
+    pub fn open(
+        command: &[String],
+        rows: u16,
+        cols: u16,
+        agent: String,
+        tree: String,
+    ) -> Result<Self> {
+        use portable_pty::{CommandBuilder, PtySize, native_pty_system};
+        let Some((program, args)) = command.split_first() else {
+            bail!("the agent's chat command is empty");
+        };
+        let pair = native_pty_system()
+            .openpty(PtySize {
+                rows,
+                cols,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .map_err(|err| anyhow::anyhow!("opening a terminal for the chat: {err}"))?;
+        let mut builder = CommandBuilder::new(program);
+        builder.args(args);
+        builder.env("TERM", "xterm-256color");
+        if let Ok(dir) = std::env::current_dir() {
+            builder.cwd(dir);
+        }
+        let child = pair
+            .slave
+            .spawn_command(builder)
+            .map_err(|err| anyhow::anyhow!("running {program}: {err}"))?;
+        // The console holds its own copy; ours would keep it open after the
+        // program exits.
+        drop(pair.slave);
+        let mut reader = pair
+            .master
+            .try_clone_reader()
+            .map_err(|err| anyhow::anyhow!("reading the chat: {err}"))?;
+        let mut writer = pair
+            .master
+            .take_writer()
+            .map_err(|err| anyhow::anyhow!("writing to the chat: {err}"))?;
+        let (sender, output) = mpsc::channel();
+        let (input, to_write) = mpsc::channel::<Vec<u8>>();
+        let replies = input.clone();
+        thread::spawn(move || {
+            let mut buffer = [0u8; 8192];
+            loop {
+                match reader.read(&mut buffer) {
+                    Ok(0) => return,
+                    Ok(read) => {
+                        let bytes = &buffer[..read];
+                        // ConPTY asks where the cursor is as it starts, and
+                        // draws nothing until it is told; a terminal answers,
+                        // so this one does too. The screen's own cursor is
+                        // placed by what follows.
+                        // shortcut: answers 1;1 whatever the position; read
+                        // it from the parser if a program relies on it.
+                        if bytes.windows(4).any(|w| w == b"[6n") {
+                            let _ = replies.send(b"[1;1R".to_vec());
+                        }
+                        if sender.send(bytes.to_vec()).is_err() {
+                            return;
+                        }
+                    }
+                    Err(err) if err.kind() == ErrorKind::Interrupted => {}
+                    Err(_) => return,
+                }
+            }
+        });
+        let is_dropped = Arc::new(AtomicBool::new(false));
+        let is_gone = Arc::clone(&is_dropped);
+        thread::spawn(move || {
+            for bytes in to_write {
+                if is_gone.load(Ordering::Relaxed) || writer.write_all(&bytes).is_err() {
+                    return;
+                }
+                let _ = writer.flush();
+            }
+        });
+        Ok(Chat {
+            agent,
+            tree,
+            command: command.to_vec(),
+            master: pair.master,
+            input,
+            is_dropped,
+            parser: vt100::Parser::new(rows, cols, SCROLLBACK),
+            output,
+            child: Some(child),
+            is_ended: false,
+            opened_at: Instant::now(),
+            last_output: None,
+            is_ready: false,
+            sync_since: None,
+            ready_at: None,
+            outbox: VecDeque::new(),
+            hints: None,
+        })
+    }
+
     /// Starts `command` in a new pseudo-terminal of `rows` by `cols`.
+    #[cfg(unix)]
     pub fn open(
         command: &[String],
         rows: u16,
@@ -441,6 +565,16 @@ impl Chat {
                     return true;
                 }
             }
+        }
+        // ConPTY keeps its output pipe open after the program exits.
+        #[cfg(windows)]
+        if self
+            .child
+            .as_mut()
+            .is_some_and(|child| matches!(child.try_wait(), Ok(Some(_))))
+        {
+            self.is_ended = true;
+            return true;
         }
         if !self.is_ready {
             let has_settled = self
@@ -663,6 +797,18 @@ impl Chat {
         sent
     }
 
+    #[cfg(windows)]
+    pub fn resize(&mut self, rows: u16, cols: u16) {
+        let _ = self.master.resize(portable_pty::PtySize {
+            rows,
+            cols,
+            pixel_width: 0,
+            pixel_height: 0,
+        });
+        self.parser.screen_mut().set_size(rows, cols);
+    }
+
+    #[cfg(unix)]
     pub fn resize(&mut self, rows: u16, cols: u16) {
         let size = winsize(rows, cols);
         // SAFETY: TIOCSWINSZ on our own master with a valid winsize; the
@@ -680,6 +826,9 @@ impl Drop for Chat {
         let Some(mut child) = self.child.take() else {
             return;
         };
+        #[cfg(windows)]
+        let _ = child.kill();
+        #[cfg(unix)]
         if let Ok(group) = libc::pid_t::try_from(child.id()) {
             // The hangup a closed terminal sends first, which ends an
             // interactive shell that ignores SIGTERM, then SIGTERM.
@@ -1071,6 +1220,77 @@ fn encode_mouse_by(
     Some(if is_wheel { bytes.repeat(lines) } else { bytes })
 }
 
+/// The next event, with `queued` the ones read ahead. On Windows a paste
+/// arrives as keys, a line break as Enter, which would send a chat's
+/// message part way through it; so the keys waiting together are read as
+/// one paste where they look like one, by `as_paste`.
+pub fn read_event(queued: &mut VecDeque<Event>) -> std::io::Result<Event> {
+    use ratatui::crossterm::event;
+    if let Some(next) = queued.pop_front() {
+        return Ok(next);
+    }
+    let first = event::read()?;
+    if !cfg!(windows) || typed(&first).is_none() {
+        return Ok(first);
+    }
+    // A terminal hands a paste over in chunks, the first often one key
+    // alone, so a gap shorter than any typist leaves still counts as it.
+    const PASTE_GAP: Duration = Duration::from_millis(15);
+    let mut burst = vec![first];
+    while event::poll(PASTE_GAP)? {
+        let next = event::read()?;
+        if typed(&next).is_none() {
+            queued.push_back(next);
+            break;
+        }
+        burst.push(next);
+    }
+    if let Some(text) = as_paste(&burst) {
+        return Ok(Event::Paste(text));
+    }
+    let mut burst = burst.into_iter();
+    let first = burst.next().expect("the first key");
+    let later = std::mem::take(queued);
+    queued.extend(burst.chain(later));
+    Ok(first)
+}
+
+/// What a key typed into text adds to it: a character, a line break for
+/// Enter, a tab; an empty string for a key's release, which Windows sends
+/// too. None for any other key or event.
+fn typed(event: &Event) -> Option<String> {
+    let Event::Key(key) = event else {
+        return None;
+    };
+    if key.modifiers.intersects(!KeyModifiers::SHIFT) {
+        return None;
+    }
+    let text = match key.code {
+        KeyCode::Char(c) => c.to_string(),
+        KeyCode::Enter => "\n".into(),
+        KeyCode::Tab => "\t".into(),
+        _ => return None,
+    };
+    Some(if key.kind == KeyEventKind::Press {
+        text
+    } else {
+        String::new()
+    })
+}
+
+/// The text of keys that came in together, where they look pasted: a line
+/// break among other text, or eight characters or more, not all the same,
+/// as a held key repeats. Typed keys rarely wait together, and then not so
+/// many.
+fn as_paste(burst: &[Event]) -> Option<String> {
+    let text: String = burst.iter().filter_map(typed).collect();
+    let count = text.chars().count();
+    let first = text.chars().next()?;
+    let is_varied = text.chars().any(|c| c != first);
+    let is_lines = text.contains('\n') && !text.trim().is_empty() && count > 1;
+    (is_varied && (is_lines || count >= 8)).then_some(text)
+}
+
 /// Reads Shift+F1 to Shift+F12 as F13 to F24 where a key of `keymap` is
 /// on that one and none on the Shift key itself. xterm and the terminals
 /// that copy it, GNOME's among them, send F13 to F24 so, and a Caps Lock
@@ -1165,6 +1385,45 @@ pub fn encode(key: KeyEvent, application_cursor: bool) -> Vec<u8> {
 }
 
 #[cfg(test)]
+mod paste_tests {
+    use super::*;
+
+    /// `text` as Windows sends it typed: each key pressed, then released.
+    fn keys(text: &str) -> Vec<Event> {
+        text.chars()
+            .flat_map(|c| {
+                let code = if c == '\n' {
+                    KeyCode::Enter
+                } else {
+                    KeyCode::Char(c)
+                };
+                [KeyEventKind::Press, KeyEventKind::Release]
+                    .map(|kind| Event::Key(KeyEvent::new_with_kind(code, KeyModifiers::NONE, kind)))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn keys_that_come_together_with_a_line_break_or_many_are_one_paste() {
+        assert_eq!(
+            as_paste(&keys("fix it\nthen ship")).as_deref(),
+            Some("fix it\nthen ship")
+        );
+        assert_eq!(
+            as_paste(&keys("a long line")).as_deref(),
+            Some("a long line")
+        );
+        // Typed keys, a held one repeating and a lone Enter stay keys.
+        assert_eq!(as_paste(&keys("jk")), None);
+        assert_eq!(as_paste(&keys("jjjjjjjjjj")), None);
+        assert_eq!(as_paste(&keys("\n")), None);
+        let ctrl = Event::Key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+        assert_eq!(typed(&ctrl), None, "a shortcut is never text");
+    }
+}
+
+// These tests drive fake programs written as sh scripts.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::keys::tests::keymap_ok;

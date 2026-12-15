@@ -1,5 +1,7 @@
 //! `--help` and `--version` answer from any directory, the way a user checks
 //! what is installed, inside a repository or not.
+// These tests drive fake programs written as sh scripts.
+#![cfg(unix)]
 
 use std::process::Command;
 

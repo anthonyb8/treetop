@@ -153,7 +153,7 @@ fn judge(act: &Act, caller: &Caller) -> Result<(), String> {
 
 /// `path` resolved against `dir`, with a leading `~` as the home directory.
 fn absolute(path: &str, dir: &Path) -> PathBuf {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let home = std::env::home_dir();
     match (path, path.strip_prefix("~/"), home) {
         ("~", _, Some(home)) => home,
         (_, Some(rest), Some(home)) => home.join(rest),

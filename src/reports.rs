@@ -336,7 +336,13 @@ pub fn clock(secs: i64) -> String {
     let time = secs as libc::time_t;
     // SAFETY: localtime_r reads `time` and fills the zeroed `tm` we own.
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    #[cfg(unix)]
     if unsafe { libc::localtime_r(&time, &mut tm) }.is_null() {
+        return "--:--".into();
+    }
+    // SAFETY: localtime_s, the MSVC CRT's localtime_r, with its arguments swapped.
+    #[cfg(windows)]
+    if unsafe { libc::localtime_s(&mut tm, &time) } != 0 {
         return "--:--".into();
     }
     format!("{:02}:{:02}", tm.tm_hour, tm.tm_min)

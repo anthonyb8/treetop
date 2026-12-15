@@ -19,6 +19,7 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};
@@ -166,7 +167,7 @@ pub fn dir() -> Option<PathBuf> {
     std::env::var_os("XDG_CONFIG_HOME")
         .filter(|dir| !dir.is_empty())
         .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| Path::new(&home).join(".config")))
+        .or_else(|| std::env::home_dir().map(|home| Path::new(&home).join(".config")))
         .map(|config| config.join("treetop").join("plugins"))
 }
 
@@ -252,6 +253,24 @@ pub struct Found {
     pub description: Result<Description, Error>,
 }
 
+/// A file the system runs as a program: one with an execute bit, or on
+/// Windows one with a program's extension.
+#[cfg(unix)]
+fn is_executable(_path: &Path, meta: &fs::Metadata) -> bool {
+    meta.permissions().mode() & 0o111 != 0
+}
+
+#[cfg(windows)]
+fn is_executable(path: &Path, _meta: &fs::Metadata) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            ["exe", "cmd", "bat", "com"]
+                .iter()
+                .any(|e| ext.eq_ignore_ascii_case(e))
+        })
+}
+
 /// Every executable file in `dir`, by name.
 fn executables(dir: &Path) -> Vec<PathBuf> {
     let Ok(entries) = fs::read_dir(dir) else {
@@ -261,8 +280,7 @@ fn executables(dir: &Path) -> Vec<PathBuf> {
         .flatten()
         .map(|entry| entry.path())
         .filter(|path| {
-            fs::metadata(path)
-                .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+            fs::metadata(path).is_ok_and(|meta| meta.is_file() && is_executable(path, &meta))
         })
         .collect();
     paths.sort();
@@ -489,7 +507,8 @@ pub fn named(kind: Kind, name: &str) -> Option<Plugin> {
     of_kind(kind).into_iter().find(|p| p.name() == name)
 }
 
-#[cfg(test)]
+// These tests drive fake programs written as sh scripts.
+#[cfg(all(test, unix))]
 mod tests {
     use std::time::Instant;
 

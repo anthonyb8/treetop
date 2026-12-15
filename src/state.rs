@@ -13,7 +13,7 @@ pub fn dir() -> Option<PathBuf> {
     let base = std::env::var_os("XDG_STATE_HOME")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| Path::new(&home).join(".local/state")))?;
+        .or_else(|| std::env::home_dir().map(|home| Path::new(&home).join(".local/state")))?;
     Some(base.join("treetop"))
 }
 

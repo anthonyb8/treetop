@@ -110,7 +110,7 @@ const VIEWER_KEYS: [(Hint, &str); 3] = [
 /// The bar's keys in the comment box.
 const COMPOSE_KEYS: [(Hint, &str); 3] = [
     (Fixed("Enter"), "send"),
-    (Fixed("Alt+Enter"), "new line"),
+    (Fixed(new_line!()), "new line"),
     (Fixed("Esc"), "cancel"),
 ];
 
@@ -171,7 +171,11 @@ const HELP: [(&[Hint], &str); 28] = [
     ),
     (
         &[Bound(Command::Comment)],
-        "comment: Markdown, Alt+Enter for a new line, Enter sends",
+        concat!(
+            "comment: Markdown, ",
+            new_line!(),
+            " for a new line, Enter sends"
+        ),
     ),
     (
         &[Bound(Command::Edit)],
@@ -1919,7 +1923,7 @@ fn draw_compose_box(frame: &mut Frame, area: Rect, compose: &Compose, p: &Palett
         ));
     if has_keys {
         block = block.title_bottom(Line::styled(
-            " Enter sends  Alt+Enter new line  Esc cancels ",
+            concat!(" Enter sends  ", new_line!(), " new line  Esc cancels "),
             fg(p.muted),
         ));
     }

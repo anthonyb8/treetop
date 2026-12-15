@@ -27,6 +27,14 @@ It restarts `treetop serve`'s service where `treetop serve --install` set one up
 An open treetop checks for a newer release every hour and says `treetop v0.1.60 out: U updates` in its summary; `U` installs it as `treetop update` does and starts it in its place, on the same workspace, once no action is under way.
 One whose binary was replaced from outside, by `treetop update` or install.sh, says `treetop updated: U restarts` instead.
 
+### Windows
+
+Releases carry no Windows build, so build it from source with `cargo install --git https://github.com/anthonyb8/treetop`, with the web app built first if you want `treetop serve` to have it.
+`treetop update` says so instead of installing, and no newer release is offered; once you install a new build over the old one, `U` restarts on it.
+Agent chats run in a Windows pseudo console, and the shell tab opens PowerShell.
+Text pasted into the terminal comes in as keys there, so keys that come in together are read as one paste.
+The processes in a tree and the ports they serve come from `/proc`, so on Windows none are listed, and `treetop serve --install`, which writes a systemd service, is for Linux.
+
 ## Release
 
 Bump `version` in `Cargo.toml` in a PR and merge it: the push to main releases that version.
@@ -312,7 +320,7 @@ issues = "work"
 ship = ["no-mistakes", "github"]
 ```
 
-`browser` is the command `o` and `O` open a URL with, in place of `xdg-open` (or `open` on macOS).
+`browser` is the command `o` and `O` open a URL with, in place of `xdg-open` (or `open` on macOS and `explorer`, the default browser, on Windows).
 Each `{url}` in its words becomes the URL, else the URL is added last.
 It runs whether or not there is a desktop session, so on a server reached over SSH it can hand the URL to the browser on the computer you are typing at, as [tether](https://github.com/anthonyb8/tether)'s `tether open` does.
 It runs off the screen's thread, with the status line saying it is opening until it is done.
@@ -617,7 +625,7 @@ treetop is where agents are sent out, and the assistant is who keeps track of th
 `N` opens it for a new agent in a fresh tree from the pool instead, leased with `treehouse get --lease` when the job runs, so two quick dispatches never share one.
 `:` opens it to the assistant, about the tree under the cursor (see below).
 
-Enter sends it, Alt+Enter breaks the line, Esc cancels, Ctrl+U clears the text and Ctrl+W a word; a paste keeps its line breaks.
+Enter sends it, Alt+Enter breaks the line (or Shift+Enter, as on Windows, where Windows Terminal takes Alt+Enter for fullscreen), Esc cancels, Ctrl+U clears the text and Ctrl+W a word; a paste keeps its line breaks.
 The text wraps and the box grows with it.
 
 ### The assistant
@@ -882,7 +890,7 @@ On the panels the comment box sits at the bottom of [1], under the issue it is o
 It fills the screen: the title, the status, priority, labels, assignee and project, and the description in a box below.
 On the panels it takes [1] instead, titled with what it makes or edits, such as `New issue in ANB` or `Edit ANB-123`, its border in Insert's colour and its keys on treetop's bar, with [2] and [3] still beside it.
 Tab and Shift+Tab move between the fields; on a field set from a list, Enter or typing opens its picker.
-The description takes Markdown as it is typed, Enter for a new line, and Ctrl+E writes it in your editor (`$VISUAL`, else `$EDITOR`, else `vi`) instead.
+The description takes Markdown as it is typed, Enter for a new line, and Ctrl+E writes it in your editor (`$VISUAL`, else `$EDITOR`, else `vi`, or Notepad on Windows) instead.
 Ctrl+S saves: a new issue needs a title and starts in the team's first open state, assigned to you; an edit sends only what changed.
 Esc closes the form, and once something is written in it, asks for a second Esc first.
 A new issue appears at the top of the list once Linear has it, and one Linear refuses, new or edited, opens again in the form as it was written.

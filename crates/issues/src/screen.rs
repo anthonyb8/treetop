@@ -3497,10 +3497,14 @@ mod tests {
         let drawn = drawn(&screen).join("\n");
         assert!(drawn.contains(" Comment on END-1 "), "{drawn}");
         assert!(
-            drawn.contains(" Enter sends  Alt+Enter new line  Esc cancels "),
+            drawn.contains(concat!(
+                " Enter sends  ",
+                new_line!(),
+                " new line  Esc cancels "
+            )),
             "{drawn}"
         );
-        assert_eq!(drawn.matches("Alt+Enter").count(), 1, "{drawn}");
+        assert_eq!(drawn.matches(new_line!()).count(), 1, "{drawn}");
     }
 
     #[test]

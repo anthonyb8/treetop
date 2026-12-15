@@ -1,5 +1,7 @@
 //! `treetop plugins` lists what a user dropped into the plugin directory,
 //! from any directory, and says why it cannot use one rather than failing.
+// These tests drive fake programs written as sh scripts.
+#![cfg(unix)]
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;

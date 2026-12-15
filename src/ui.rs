@@ -6,7 +6,7 @@
 
 use std::collections::HashSet;
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{Duration, UNIX_EPOCH};
 
 use ratatui::Frame;
@@ -955,7 +955,7 @@ fn info_run(run: &crate::keel::Run, room: usize) -> Vec<Span<'static>> {
 
 /// `path` with your home as `~`.
 fn home_short(path: &Path) -> String {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let home = std::env::home_dir();
     match home.and_then(|home| path.strip_prefix(home).ok().map(Path::to_path_buf)) {
         Some(rest) => format!("~/{}", rest.display()),
         None => path.display().to_string(),
@@ -3710,13 +3710,13 @@ fn draw_prompt(frame: &mut Frame, screen: Rect, prompt: &Prompt) {
     let mut keys = vec![("Enter", "send"), ("Esc", "cancel")];
     let is_editing_field = prompt.is_editing_branch || prompt.is_editing_base;
     if !matches!(prompt.purpose, Purpose::Rename { .. }) && !is_editing_field {
-        keys.insert(1, ("Alt+Enter", "new line"));
+        keys.insert(1, (issues::NEW_LINE, "new line"));
     }
     // A handoff is read over rather than typed, so the editor comes before
     // a new line, and after the way out.
     if prompt.is_handoff() {
-        keys.retain(|(key, _)| *key != "Alt+Enter");
-        keys.extend([("^E", "editor"), ("Alt+Enter", "new line")]);
+        keys.retain(|(key, _)| *key != issues::NEW_LINE);
+        keys.extend([("^E", "editor"), (issues::NEW_LINE, "new line")]);
     }
     if prompt.is_editing_base {
         keys.insert(0, ("type", "narrow"));
@@ -8856,11 +8856,11 @@ mod panels_tests {
         assert!(
             bar.starts_with(" INSERT ")
                 && bar.contains("Enter send")
-                && bar.contains("Alt+Enter new line")
+                && bar.contains(&format!("{} new line", issues::NEW_LINE))
                 && bar.contains("Esc cancel"),
             "{bar}"
         );
-        assert_eq!(shown.matches("Alt+Enter").count(), 1, "{shown}");
+        assert_eq!(shown.matches(issues::NEW_LINE).count(), 1, "{shown}");
     }
 
     #[test]

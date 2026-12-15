@@ -240,7 +240,12 @@ fn leave_window(app: &mut App) -> Result<()> {
     Ok(())
 }
 
-/// Opens `text` in the user's editor, `$VISUAL`, else `$EDITOR`, else `vi`,
+/// The editor with no `$VISUAL` or `$EDITOR` set: Notepad on Windows,
+/// which every Windows has, else `vi`.
+const DEFAULT_EDITOR: &str = if cfg!(windows) { "notepad" } else { "vi" };
+
+/// Opens `text` in the user's editor, `$VISUAL`, else `$EDITOR`, else
+/// `DEFAULT_EDITOR`,
 /// with treetop's screen given back to the terminal until it exits, and
 /// returns what was saved.
 fn edit_in_editor(term: &mut Term, text: &str) -> Result<String, String> {
@@ -249,9 +254,9 @@ fn edit_in_editor(term: &mut Term, text: &str) -> Result<String, String> {
     let editor = ["VISUAL", "EDITOR"]
         .iter()
         .find_map(|name| std::env::var(name).ok().filter(|v| !v.trim().is_empty()))
-        .unwrap_or_else(|| "vi".into());
+        .unwrap_or_else(|| DEFAULT_EDITOR.into());
     let mut words = editor.split_whitespace();
-    let program = words.next().unwrap_or("vi");
+    let program = words.next().unwrap_or(DEFAULT_EDITOR);
     leave_screen().map_err(|err| format!("{err:#}"))?;
     let status = std::process::Command::new(program)
         .args(words)
@@ -374,6 +379,8 @@ fn run(
     let mut starting_scratch: Option<mpsc::Receiver<Result<scratch::Scratch, String>>> = None;
     // The chat starting is a planning chat, for where its outcome is said.
     let mut is_planning = false;
+    // Events read ahead of a paste on Windows, taken before any new one.
+    let mut queued = std::collections::VecDeque::new();
     let mut removing_scratch: Vec<mpsc::Receiver<Result<String, String>>> = Vec::new();
     // URLs a configured browser is opening, off this thread, each with
     // whether the Issues screen asked, so its outcome is said there.
@@ -883,16 +890,18 @@ fn run(
             is_stale = false;
             drawn_at = Instant::now();
         }
-        if !event::poll(if chat_has_keys(chats, app) {
-            CHAT_TICK
-        } else {
-            TICK
-        })? {
+        if queued.is_empty()
+            && !event::poll(if chat_has_keys(chats, app) {
+                CHAT_TICK
+            } else {
+                TICK
+            })?
+        {
             continue;
         }
         // A key or a resize: either way the screen is drawn again.
         is_stale = true;
-        let event = chat::as_high_f(event::read()?, &app.keymap);
+        let event = chat::as_high_f(chat::read_event(&mut queued)?, &app.keymap);
         // Over the window's chat while the panel has the keys, the wheel
         // scrolls it and a click gives it the keys.
         if let &Event::Mouse(mouse) = &event
@@ -1456,6 +1465,22 @@ fn main() -> Result<()> {
 
 /// Becomes the treetop installed over this one, opened on `workspace`. Only
 /// returns when it could not start.
+#[cfg(windows)]
+fn restart(workspace: &Path) -> Result<()> {
+    // Windows cannot replace a running process: run the new treetop in this
+    // console and leave with its exit code once it closes.
+    let build = update::is_replaced().context("the newer treetop is gone")?;
+    let exe = update::stage(&build)?;
+    let status = std::process::Command::new(&exe)
+        .current_dir(workspace)
+        .status()
+        .with_context(|| format!("starting {}", exe.display()))?;
+    std::process::exit(status.code().unwrap_or(1));
+}
+
+/// Becomes the treetop installed over this one, opened on `workspace`. Only
+/// returns when it could not start.
+#[cfg(unix)]
 fn restart(workspace: &Path) -> Result<()> {
     use std::os::unix::process::CommandExt as _;
     let exe = update::is_replaced().context("the newer treetop is gone")?;

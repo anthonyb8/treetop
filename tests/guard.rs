@@ -5,6 +5,8 @@
 //! Needs `treehouse` on PATH, and says so and passes where it is not, as on
 //! the release runners. Its config and Claude Code's are pointed at scratch
 //! directories, so no hook runs and no real agent is touched.
+// These tests drive fake programs written as sh scripts.
+#![cfg(unix)]
 
 use std::fs;
 use std::io::Write;

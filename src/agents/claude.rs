@@ -105,7 +105,7 @@ struct Session {
 pub fn config_dir() -> Option<PathBuf> {
     std::env::var_os("CLAUDE_CONFIG_DIR")
         .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| Path::new(&home).join(".claude")))
+        .or_else(|| std::env::home_dir().map(|home| Path::new(&home).join(".claude")))
 }
 
 /// Every config dir sessions are found in, the first where new agents
@@ -1459,7 +1459,7 @@ const USAGE_LIMIT: Duration = Duration::from_secs(10);
 fn account_path(name: &str, inside: &str) -> Option<PathBuf> {
     match std::env::var_os("CLAUDE_CONFIG_DIR") {
         Some(dir) => Some(Path::new(&dir).join(name)),
-        None => std::env::var_os("HOME").map(|home| Path::new(&home).join(inside).join(name)),
+        None => std::env::home_dir().map(|home| Path::new(&home).join(inside).join(name)),
     }
 }
 
@@ -1955,8 +1955,10 @@ mod tests {
     /// at `status`, whose transcript is `transcript`. What its row's mark
     /// says, and whether the tree needs you.
     fn tree_four_with_session(status: &str, wrote: &str, transcript: &str) -> (Mark, bool) {
+        // Windows takes no `:` in a file name.
         let home = std::env::temp_dir().join(format!(
-            "treetop-claude-asks-{status}-{wrote}-{}",
+            "treetop-claude-asks-{status}-{}-{}",
+            wrote.replace(':', ""),
             std::process::id()
         ));
         let _ = fs::remove_dir_all(&home);

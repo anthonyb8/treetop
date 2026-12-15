@@ -386,6 +386,7 @@ mod tests {
     /// workspace on show: a fresh one cut from a base only that repository
     /// has, and a free one named on its Tree screen.
     #[test]
+    #[cfg(unix)]
     fn an_agent_started_from_the_phone_leases_from_its_workspaces_pool() {
         let root = crate::jobs::tests::config_root("phone-lease");
         if !crate::jobs::tests::in_process_of_its_own(

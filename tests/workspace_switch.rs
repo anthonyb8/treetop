@@ -3,6 +3,8 @@
 //! runs in a terminal of its own against two pooled repositories, a
 //! stand-in `treehouse` that lists each one's tree, and a stand-in `$SHELL`
 //! that writes down its process id.
+// These tests drive fake programs written as sh scripts.
+#![cfg(unix)]
 
 use std::fs::{self, File};
 use std::io::{Read, Write};
