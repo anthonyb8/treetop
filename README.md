@@ -692,6 +692,8 @@ Claude Code runs a background session only in a folder you have trusted, so befo
 ### New agents
 
 Every tree is leased with `treetop` as the holder, and a tree treetop leases always gets a branch: `<git user.name>/<slug>`.
+A free tree left on a detached HEAD gets its branch from the base branch's tip, fetched first, or from where it stands when that holds commits on no remote branch.
+The lease also sets the branch's `gh-merge-base` to its base branch, unless it has one, so `gh pr create` with no `--base` opens the PR against it.
 The compose box's branch line says it is named from the task when it starts; Down moves to that line to name it yourself, starting from the task's words, and Up comes back; a tree someone already holds keeps its branch.
 
 A branch you did not name, and the agent, are named by a small model that reads the task: `can you scan he project and cmpiel a list` shows as "Scan project for useful tools" on `<user>/scan-project-tools`, not under its first words.
