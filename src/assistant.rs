@@ -42,7 +42,9 @@ These commands are yours, and you may run them without asking:
 - `{treetop} status` prints JSON: every tree with its number, branch, uncommitted \
 and unpushed counts, ports and PR, each agent working in it with its state, and each \
 background agent's latest report (the question it is waiting on, its answer once \
-done, else what it is doing now).
+done, else what it is doing now), and its issue once read. Its `summary` comes first: \
+the PRs by stage (CI, review, conflicts, Mergify's merge queue), `needs_you` with \
+why each tree waits on the user, and `ship_error` when PRs could not be read.
 - `{treetop} tickets [--mine] [words]` prints the repository's open issues.
 - `{treetop} dispatch <new|main|N> <task>` starts an agent on a task in a fresh \
 tree, the main checkout or tree N.

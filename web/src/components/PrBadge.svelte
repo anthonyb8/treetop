@@ -10,6 +10,7 @@
       case "failed":
         return ["var(--red)", "var(--red-bg)"];
       case "changes":
+      case "conflicts":
       case "gate":
         return ["var(--yellow)", "var(--yellow-bg)"];
       case "merged":
@@ -18,6 +19,7 @@
         return ["var(--green)", "var(--green-bg)"];
       case "review":
       case "checks":
+      case "queued":
       case "running":
         return ["var(--blue)", "var(--bg-high)"];
       default:

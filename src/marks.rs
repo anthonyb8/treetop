@@ -172,6 +172,9 @@ fn state(app: &App, tree: &Tree) -> (Mark, Option<String>) {
     if let Some(ship) = ship {
         match ship.stage {
             Stage::Changes => return (Mark::Asks, Some("asks: changes requested".into())),
+            Stage::Conflicts => {
+                return (Mark::Asks, Some("asks: conflicts with its base".into()));
+            }
             Stage::Gate => return (Mark::Asks, Some(format!("asks: gate · {}", ship.label))),
             Stage::CiFailed | Stage::Failed => {
                 return (Mark::Failed, Some(format!("failed: {}", failing(ship))));

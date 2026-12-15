@@ -65,8 +65,9 @@ A branch's entry:
   "detail": ["test (ubuntu) failed", "lint passed"] }
 ```
 
-`stage` is one of `running`, `gate`, `failed`, `draft`, `checks`, `ci_failed`, `changes`, `review`, `approved`, `merged`, `closed` or `idle`; any other reads as `running`.
-`gate`, `failed`, `ci_failed` and `changes` need you; `failed` is a pipeline run that failed on the commit the tree is still on.
+`stage` is one of `running`, `gate`, `failed`, `draft`, `checks`, `ci_failed`, `changes`, `conflicts`, `review`, `approved`, `queued`, `merged`, `closed` or `idle`; any other reads as `running`.
+`gate`, `failed`, `ci_failed`, `changes` and `conflicts` need you; `failed` is a pipeline run that failed on the commit the tree is still on, or a merge queue that took the PR out.
+`queued` is a PR waiting in a merge queue such as Mergify's, and `conflicts` one whose branch conflicts with its base.
 Each tree's own directory is in `trees` because a pipeline such as no-mistakes answers per working copy, while GitHub answers for the whole repository from `dir`.
 `label` is the plugin's own few characters for the column, and `detail` its lines for the detail pane.
 `head` is the commit the PR or run is on, which the merge check below relies on.
@@ -134,6 +135,7 @@ It works the same whether treetop, the agent or a `git push` started the run, be
 
 **`treetop status`.**
 Each held tree gains `ship`: its stage, label and URL, so the coordinator can answer "what is in review" in one read; and the reply gains `ready`, the issues the last merges made ready.
+Each tree also gains `issue`, its ticket as an open treetop last read it, and the reply opens with `summary`: the PRs by stage, `needs_you` with the reason for each tree, and `ship_error`, so a PR that could not be read is not taken for none.
 
 - **Schema:** N/A - treetop has no database. `treetop.json` gains an optional `task`; version stays 1, since fields are only added.
 - **Data:** N/A - no backend; the new interfaces are `gh` and, where configured, `no-mistakes`, both called through plugins.

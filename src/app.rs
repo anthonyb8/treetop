@@ -1223,8 +1223,10 @@ impl App {
                 | Stage::Checks
                 | Stage::CiFailed
                 | Stage::Changes
+                | Stage::Conflicts
                 | Stage::Review
-                | Stage::Approved,
+                | Stage::Approved
+                | Stage::Queued,
             ) => Some(crate::keel::Stage::Shipping),
             Some(Stage::Merged | Stage::Closed) => None,
             _ => self.holding_run(tree).and_then(|run| run.stage),
@@ -1730,15 +1732,17 @@ impl App {
                         | Stage::Checks
                         | Stage::CiFailed
                         | Stage::Changes
+                        | Stage::Conflicts
                         | Stage::Review
                         | Stage::Approved
+                        | Stage::Queued
                         | Stage::Merged
                         | Stage::Closed
                 )
             ),
             Needs::Failure => matches!(
                 stage,
-                Some(Stage::CiFailed | Stage::Failed | Stage::Changes)
+                Some(Stage::CiFailed | Stage::Failed | Stage::Changes | Stage::Conflicts)
             ),
             Needs::Approved => stage == Some(Stage::Approved),
             Needs::Stopped => {
@@ -1879,6 +1883,30 @@ impl App {
             }
         }
         issues
+    }
+
+    /// What `treetop status` says beyond the trees and reports: `ready`, why
+    /// any PR could not be read, and each tree's issue as its source last
+    /// said, or why it could not.
+    pub fn known(&self, ready: Vec<String>) -> crate::cli::Known {
+        let issues = self
+            .trees
+            .iter()
+            .filter_map(|tree| {
+                let key = self.issue_on(tree)?;
+                let said = crate::cli::issue_json(
+                    &key,
+                    self.tree_issues.issue(&key),
+                    self.tree_issues.error(&key),
+                );
+                Some((tree.path.clone(), said))
+            })
+            .collect();
+        crate::cli::Known {
+            ready,
+            ship_error: self.ship_error.clone(),
+            issues,
+        }
     }
 
     /// [3] Issues' lines for `tree`: the issues it works on, then the open
