@@ -11032,7 +11032,7 @@ mod panels_tests {
                     ..ranked(issue("ANB-77", 1), "")
                 },
             ],
-            unranked: None,
+            ..crate::ranking::Read::default()
         }));
         app
     }

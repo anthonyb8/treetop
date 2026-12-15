@@ -10009,7 +10009,7 @@ pub(crate) mod tests {
                 issue,
                 ..Default::default()
             }],
-            unranked: None,
+            ..crate::ranking::Read::default()
         }));
         press(&mut app, KeyCode::Char('3'));
         app

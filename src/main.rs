@@ -665,9 +665,10 @@ fn run(
         if app.shows_panels() && !app.is_issues && !app.is_plan && app.ranking.wanted() {
             let done = issue_reads_done.clone();
             let here = checkout.to_path_buf();
+            let last = app.ranking.answer.clone();
             std::thread::spawn(move || {
-                let read =
-                    tickets::named(None, &here).and_then(|backend| ranking::read(backend.as_ref()));
+                let read = tickets::named(None, &here)
+                    .and_then(|backend| ranking::read(backend.as_ref(), last));
                 let _ = done.send(IssueRead::Ranked(read));
             });
         }
