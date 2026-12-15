@@ -1013,10 +1013,11 @@ fn agent_status(app: &App, agent: &Agent) -> (&'static str, &'static str, Style)
         (_, None) => match crate::marks::waits_on(app, agent) {
             Some(on) => (
                 "◌",
+                // Short enough for [2] Trees' STATUS column.
                 match on {
-                    "CI" => "waiting on CI",
-                    "Mergify" => "waiting on Mergify",
-                    _ => "waiting on a command",
+                    "CI" => "wait CI",
+                    "Mergify" => "wait merge",
+                    _ => "wait cmd",
                 },
                 fg(theme().info),
             ),
@@ -1049,7 +1050,8 @@ fn why_each(app: &App) -> HashMap<PathBuf, Kind> {
 
 /// A tree's cells in [2] Trees of the panels layout: the full table's, with
 /// why it waits, or what its agent is doing, where that has the pool's
-/// status.
+/// status, and the ticket its first session works on for its branch, which
+/// is cut short there and heads [1] whole.
 fn panel_row(
     app: &App,
     tree: &Tree,
@@ -1063,7 +1065,10 @@ fn panel_row(
     if has_pr && let Some(cell) = cells.last_mut() {
         *cell = panel_pr_cell(tree);
     }
-    if let Some(branch) = &tree.branch {
+    let ticket = app.lead_ticket(tree).filter(|_| !tree.is_main);
+    if let Some(ticket) = ticket {
+        cells[BRANCH] = Cell::from(fit(&ticket, room));
+    } else if let Some(branch) = &tree.branch {
         cells[BRANCH] = Cell::from(fit(short_branch(app, branch), room));
     }
     if let Some(state) =
@@ -1115,7 +1120,17 @@ fn state_said(
         return None;
     }
     let stage = tree.ship.as_ref().map(|s| s.stage).filter(|_| says_pr);
-    let kind = why.get(&tree.path);
+    let lead = app.agents_in_order(tree).into_iter().next();
+    // The PR column has the failure, so what its agent does about it, or
+    // waits on, is said here.
+    let is_on_it = !says_pr
+        && lead.is_some_and(|a| {
+            a.status == Some(Status::Busy)
+                || (a.status.is_none() && crate::marks::waits_on(app, a).is_some())
+        });
+    let kind = why
+        .get(&tree.path)
+        .filter(|kind| **kind != Kind::Failed || !is_on_it);
     // A PR that is yours to move on says more than that its agent is done.
     if matches!(kind, Some(Kind::Done | Kind::Merged))
         && let Some(said) = stage.and_then(pr_to_act_on)
@@ -1162,7 +1177,6 @@ fn pr_on_its_way(stage: Stage) -> Option<(String, Style)> {
         Stage::Checks => "◌ checks",
         Stage::Queued => "◌ queued",
         Stage::Review => "○ in review",
-        Stage::Queued => "◌ queued",
         _ => return None,
     };
     Some((said.into(), stage_style(stage)))
@@ -10850,9 +10864,9 @@ mod panels_tests {
             1,
         );
         for (on, want) in [
-            ("CI", "waiting on CI"),
-            ("Mergify", "waiting on Mergify"),
-            ("a command", "waiting on a command"),
+            ("CI", "wait CI"),
+            ("Mergify", "wait merge"),
+            ("a command", "wait cmd"),
         ] {
             report.waits_on = Some(on);
             app.reports = vec![report.clone()];
@@ -11041,7 +11055,7 @@ mod panels_tests {
     fn ranked_lists_the_issues_in_order_with_their_tree_and_why() {
         let mut app = ranked();
         let shown = screen(&app, 160, 46).join("\n");
-        let first = shown.lines().find(|l| l.contains("ANB-41 ")).unwrap();
+        let first = shown.lines().find(|l| l.contains(" 1 ANB-41 ")).unwrap();
         assert!(
             first.contains(" 1 ANB-41") && first.contains("tree 4") && first.contains("unblocks"),
             "{shown}"
@@ -11222,7 +11236,7 @@ mod panels_tests {
             "{trees}"
         );
         // A tree's branch and what waits on it.
-        app.trees[0].branch = Some("me/a-branch-far-too-long-for-the-column-it-is-in".into());
+        app.trees[1].branch = Some("me/a-branch-far-too-long-for-the-column-it-is-in".into());
         let trees = panel_rows(&screen(&app, 120, 45), "[2] Trees").join("\n");
         assert!(trees.contains("me/a") && trees.contains('…'), "{trees}");
     }
@@ -11344,20 +11358,46 @@ mod panels_tests {
     }
 
     #[test]
+    fn a_failed_pr_leaves_status_to_a_session_at_work_or_waiting_on_it() {
+        let mut app = panels();
+        app.ship_plugins = vec![crate::plugin::Plugin::Builtin("github")];
+        let seven = |app: &App| {
+            let rows = panel_rows(&screen(app, 220, 46), "[2] Trees");
+            let row = rows.iter().find(|l| l.contains("me/fix-login"));
+            row.unwrap_or_else(|| panic!("{rows:?}")).clone()
+        };
+        let row = seven(&app);
+        assert!(row.contains("● working") && row.contains("✗ e2e"), "{row}");
+        app.trees[2].agents[0].status = None;
+        app.trees[2].agents[0].job = Some("j7".into());
+        let path = app.trees[2].path.display().to_string();
+        let working = crate::reports::State::Working;
+        let mut report = crate::marks::tests::report("j7", &path, working, "queued", 1);
+        report.waits_on = Some("Mergify");
+        app.reports.push(report);
+        let row = seven(&app);
+        assert!(
+            row.contains("◌ wait merge") && row.contains("✗ e2e"),
+            "{row}"
+        );
+        // Nobody on it: it is yours.
+        app.reports.pop();
+        app.trees[2].agents[0].status = Some(Status::Idle);
+        assert!(seven(&app).contains("ci failed"), "{}", seven(&app));
+    }
+
+    #[test]
     fn branches_are_told_apart_by_what_they_do_not_share() {
         let mut app = panels();
         app.user = "anthonyb8".into();
-        for (at, branch) in ["anthonyb8/anb-101-read", "anthonyb8/anb-102-panels"]
-            .into_iter()
-            .enumerate()
-        {
+        for (at, branch) in [(1, "anthonyb8/read-101"), (2, "anthonyb8/panels-102")] {
             app.trees[at].branch = Some(branch.into());
             app.trees[at].ship = app.trees[2].ship.clone();
         }
         let shown = screen(&app, 150, 45);
         let rows = panel_rows(&shown, "[2] Trees").join("\n");
         assert!(
-            rows.contains("anb-101-read") && rows.contains("anb-102-panels"),
+            rows.contains("read-101") && rows.contains("panels-102"),
             "{rows}"
         );
     }
@@ -11445,7 +11485,9 @@ mod panels_tests {
                 .unwrap_or_else(|| panic!("{branch}: {}", rows.join("\n")))
                 .clone()
         };
-        assert!(row("me/anb-41").contains("● asks you"), "{rows:?}");
+        // The ticket its session works on, not the branch.
+        assert!(row("ANB-41").contains("● asks you"), "{rows:?}");
+        assert!(!rows.join("\n").contains("me/anb-41"), "{rows:?}");
         assert!(row("me/help-columns").contains("✓ done"), "{rows:?}");
         assert!(row("me/fix-login").contains("ci failed"), "{rows:?}");
         assert!(row("me/port-menu").contains("agent died"), "{rows:?}");
@@ -11496,7 +11538,7 @@ mod panels_tests {
                 let row = row(&app, branch);
                 assert!(row.contains(said), "{stage:?}: {row}");
             }
-            assert!(row(&app, "me/anb-41").contains("● asks you"), "{stage:?}");
+            assert!(row(&app, "ANB-41").contains("● asks you"), "{stage:?}");
             app.select_tree("2");
             let bar = screen(&app, 200, 46).pop().unwrap();
             for hint in ["M merge", "F send failure", "S see the run"] {

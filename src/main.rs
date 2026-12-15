@@ -464,6 +464,9 @@ fn run(
     // table ten times a second is most of what treetop costs while idle.
     let mut is_stale = true;
     let mut drawn_at = Instant::now();
+    // The last event was a step of the wheel: a spin sends hundreds, and a
+    // click after it would wait for a draw of each.
+    let mut is_spinning = false;
     let mut keeper = Keeper::default();
     // Whether the mouse is captured for an open issue or the list, apart
     // from a chat's.
@@ -1111,7 +1114,8 @@ fn run(
             }
             is_stale = true;
         }
-        if is_stale || drawn_at.elapsed() >= REDRAW {
+        let is_held_back = is_spinning && event::poll(Duration::ZERO)?;
+        if (is_stale && !is_held_back) || drawn_at.elapsed() >= REDRAW {
             let size = term.size()?;
             app.window_rows = ui::window_chat_area(app, Rect::new(0, 0, size.width, size.height))
                 .map_or(0, |area| area.height);
@@ -1161,8 +1165,16 @@ fn run(
             continue;
         }
         // A key or a resize: either way the screen is drawn again.
+        let was_stale = is_stale;
         is_stale = true;
         let event = chat::as_ctrl_q(chat::read_event(&mut queued)?);
+        is_spinning = matches!(
+            &event,
+            Event::Mouse(mouse) if matches!(
+                mouse.kind,
+                MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
+            )
+        );
         // Over the window's chat while the table has the keys, the wheel
         // scrolls it and a click gives it the keys.
         if let &Event::Mouse(mouse) = &event
@@ -1282,6 +1294,9 @@ fn run(
                     is_list_click = !is_popup && is_click && !is_over;
                     if is_list_click {
                         leave_window(app)?;
+                    } else if !is_over {
+                        // The wheel over the list does nothing.
+                        is_stale = was_stale;
                     } else if let Some(area) = area {
                         open.send_mouse(mouse, area);
                     }
@@ -1326,7 +1341,11 @@ fn run(
             }
             match ui::click(app, screen, mouse) {
                 Some(outcome) => outcome,
-                None => continue,
+                None => {
+                    // The wheel over the list does nothing.
+                    is_stale = was_stale || mouse.kind == MouseEventKind::Down(MouseButton::Left);
+                    continue;
+                }
             }
         } else {
             if let Event::Paste(text) = &event {
