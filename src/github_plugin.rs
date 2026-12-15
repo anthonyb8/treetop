@@ -286,18 +286,21 @@ impl Pr {
         let (stage, label) = match self.state.as_str() {
             "MERGED" => (Stage::Merged, format!("{number} merged")),
             "CLOSED" => (Stage::Closed, format!("{number} closed")),
-            _ if !failed.is_empty() => (Stage::CiFailed, format!("{number} ✗ ci")),
-            _ if self.queue_failed().is_some() => (Stage::Failed, format!("{number} ✗ queue")),
-            _ if self.conflicts() => (Stage::Conflicts, format!("{number} conflicts")),
-            _ if self.review() == "CHANGES_REQUESTED" => {
-                (Stage::Changes, format!("{number} changes"))
-            }
-            _ if self.is_queued() => {
+            // The queue runs checks of its own, so one that failed on the
+            // branch, such as a gate held red until it is queued, says
+            // nothing once Mergify has taken the PR.
+            _ if self.is_queued() && self.queue_failed().is_none() => {
                 let label = match self.place {
                     Some(place) => format!("{number} queue {place}"),
                     None => format!("{number} queued"),
                 };
                 (Stage::Queued, label)
+            }
+            _ if !failed.is_empty() => (Stage::CiFailed, format!("{number} ✗ ci")),
+            _ if self.queue_failed().is_some() => (Stage::Failed, format!("{number} ✗ queue")),
+            _ if self.conflicts() => (Stage::Conflicts, format!("{number} conflicts")),
+            _ if self.review() == "CHANGES_REQUESTED" => {
+                (Stage::Changes, format!("{number} changes"))
             }
             _ if self.is_draft => (Stage::Draft, format!("{number} draft")),
             _ if pending > 0 => (Stage::Checks, format!("{number} ci …")),
@@ -1582,6 +1585,7 @@ mod tests {
         let mut pr: Pr = serde_json::from_value(json!({
             "number": 39, "state": "OPEN", "statusCheckRollup": [
                 {"name": "Mergify Merge Queue", "status": "IN_PROGRESS"},
+                {"name": "CI gate", "status": "COMPLETED", "conclusion": "FAILURE"},
             ],
         }))
         .unwrap();
@@ -1590,6 +1594,11 @@ mod tests {
         let ship = pr.ship();
         assert_eq!((ship.label.as_str(), ship.queue), ("#39 queue 3", Some(3)));
         assert!(ship.detail.contains(&"3rd in the merge queue".to_string()));
+        // Out of the queue, the failure is the PR's again.
+        let checks = pr.status_check_rollup.as_mut().unwrap();
+        checks[0].status = Some("COMPLETED".into());
+        checks[0].conclusion = Some("NEUTRAL".into());
+        assert_eq!(pr.ship().stage, Stage::CiFailed);
     }
 
     #[test]

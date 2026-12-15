@@ -1020,7 +1020,7 @@ fn agent_status(app: &App, tree: &Tree, agent: &Agent) -> (&'static str, String,
                 // Short enough for [2] Trees' STATUS column. A queue runs CI
                 // of its own, so the PR's place in one says more than either.
                 match (on, tree.ship.as_ref().and_then(|ship| ship.queue)) {
-                    ("CI" | "Mergify", Some(place)) => queue_said(place),
+                    (_, Some(place)) => queue_said(place),
                     ("CI", None) => "wait CI".into(),
                     ("Mergify", None) => "wait merge".into(),
                     _ => "wait cmd".into(),

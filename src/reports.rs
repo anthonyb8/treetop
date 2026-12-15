@@ -227,11 +227,20 @@ fn report(job: &str, state_json: &str, timeline: &str, updated: SystemTime) -> O
         steps,
         waits_on: (state == State::Working)
             .then(|| {
-                raw.fan.iter().find_map(|task| match task.kind.as_str() {
-                    "shell" => Some(wait_of(&task.label)),
-                    "monitor" => Some(watch_of(raw.detail.as_deref(), &task.label)),
-                    _ => None,
-                })
+                // The merge, then CI, over any other command: a dev server
+                // left running is not what it waits on.
+                raw.fan
+                    .iter()
+                    .filter_map(|task| match task.kind.as_str() {
+                        "shell" => Some(wait_of(&task.label)),
+                        "monitor" => Some(watch_of(raw.detail.as_deref(), &task.label)),
+                        _ => None,
+                    })
+                    .min_by_key(|on| match *on {
+                        "Mergify" => 0,
+                        "CI" => 1,
+                        _ => 2,
+                    })
             })
             .flatten(),
     })
@@ -430,6 +439,17 @@ mod tests {
         assert_eq!(watching(queued, pr), Some("Mergify"));
         assert_eq!(watching("decided the order", pr), Some("CI"), "its label");
         assert_eq!(watching("tailing", "the dev log"), Some("a command"));
+        // Beside a dev server started before it.
+        let json = serde_json::json!({
+            "state": "working",
+            "detail": "PR in merge queue; red CI gate is expected",
+            "fan": [
+                {"id": "b1", "kind": "shell", "label": "npm run start"},
+                {"id": "b2", "kind": "monitor", "label": pr},
+            ],
+        });
+        let both = report("j1", &json.to_string(), "", SystemTime::UNIX_EPOCH);
+        assert_eq!(both.unwrap().waits_on, Some("Mergify"));
     }
 
     /// The shape of a job's state as Claude Code writes it, trimmed.
