@@ -9468,7 +9468,7 @@ mod panels_tests {
                 ranked("ANB-41", 3, "unblocks the rail", &[]),
                 ranked("ANB-77", 1, "", &["ANB-41"]),
             ],
-            unranked: None,
+            ..crate::ranking::Read::default()
         }));
         app
     }
