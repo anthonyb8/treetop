@@ -136,6 +136,8 @@ pub struct Picker {
     pub selected: usize,
     /// What narrows it, by name, while `/` has the keys.
     pub query: Option<String>,
+    /// It lists repositories to add, not the workspaces.
+    pub is_adding: bool,
 }
 
 impl Picker {
@@ -563,6 +565,10 @@ pub enum Outcome {
     RemoveScratch(Scratch),
     /// Show the pool of the repository checked out here instead.
     Switch(PathBuf),
+    /// Find the repositories that can be added as workspaces, and list them.
+    FindRepos,
+    /// Take the repository checked out here off the workspaces listed.
+    Forget(PathBuf),
     /// Start the newer treetop installed over this one, on this workspace.
     Restart,
     /// Make this change to an issue, or comment on it.
@@ -685,6 +691,21 @@ pub struct IssueView {
 /// How long a question that opened by itself takes no number: one pressed as
 /// it opened was for something else.
 const ASK_SETTLES: Duration = Duration::from_millis(1500);
+
+/// What a workspace had on screen when `w` left it: the screen, panel,
+/// window tab, folds, filter and board, and the tree under the cursor.
+#[derive(Debug, Clone, Default)]
+pub struct View {
+    tree: Option<PathBuf>,
+    board: Option<String>,
+    is_issues: bool,
+    panel: Panel,
+    is_window_focused: bool,
+    tab: WindowTab,
+    folded: BTreeSet<Group>,
+    is_parked_shut: bool,
+    filter: String,
+}
 
 #[derive(Default)]
 pub struct App {
@@ -4475,6 +4496,39 @@ impl App {
         }
     }
 
+    /// What is on screen, for putting back when `w` comes back to this
+    /// workspace.
+    pub fn view(&self) -> View {
+        View {
+            tree: self.current().map(|t| t.path.clone()),
+            board: self.board.clone(),
+            is_issues: self.is_issues,
+            panel: self.panel,
+            is_window_focused: self.is_window_focused,
+            tab: self.tab,
+            folded: self.folded.clone(),
+            is_parked_shut: self.is_parked_shut,
+            filter: self.filter.clone(),
+        }
+    }
+
+    /// Puts back what `view` had on screen, the cursor on the same tree,
+    /// so the next listing keeps it there.
+    pub fn restore(&mut self, view: View) {
+        self.board = view.board;
+        self.is_issues = view.is_issues;
+        self.panel = view.panel;
+        self.is_window_focused = view.is_window_focused;
+        self.tab = view.tab;
+        self.folded = view.folded;
+        self.is_parked_shut = view.is_parked_shut;
+        self.filter = view.filter;
+        if let Some(path) = view.tree {
+            self.reselect(Some(path.clone()));
+            self.is_cursor_placed |= self.current().is_some_and(|t| t.path == path);
+        }
+    }
+
     /// What the assistant is doing, for its badge: None while there is
     /// none to show.
     pub fn assistant_state(&self) -> Option<&'static str> {
@@ -5000,21 +5054,33 @@ impl App {
     }
 
     /// Opens the picker on `choices`, the cursor on the most recent workspace
-    /// other than this one, so `w` then Enter goes back and forth between two.
+    /// other than this one, so `w` then Enter goes back and forth between two. `a` there
+    /// adds a repository, so it opens with only this one too.
     pub fn open_picker(&mut self, choices: Vec<Choice>) {
-        if choices.iter().all(|c| c.checkout == self.checkout) {
-            self.message = Some(
-                "no other workspace yet: run treetop once in another pooled repository".into(),
-            );
-            return;
-        }
         let mut picker = Picker {
             choices,
             selected: 0,
             query: None,
+            is_adding: false,
         };
         picker.select_other(&self.checkout);
         self.picker = Some(picker);
+    }
+
+    /// Lists `repos` to add as workspaces, in place of the workspaces.
+    pub fn open_adder(&mut self, repos: Vec<Choice>) {
+        if repos.is_empty() {
+            self.picker = None;
+            self.message =
+                Some("no other git repository found in your home folder or one level down".into());
+            return;
+        }
+        self.picker = Some(Picker {
+            choices: repos,
+            selected: 0,
+            query: None,
+            is_adding: true,
+        });
     }
 
     fn handle_picker_key(&mut self, key: KeyEvent) -> Outcome {
@@ -5070,6 +5136,24 @@ impl App {
                     return Outcome::Continue;
                 }
                 return Outcome::Switch(chosen);
+            }
+            KeyCode::Char('a') if !picker.is_adding => return Outcome::FindRepos,
+            // Off the list, not off the disk; never the one open here.
+            KeyCode::Char('d') | KeyCode::Delete if !picker.is_adding => {
+                let Some(gone) = picker.shown().get(picker.selected).map(|c| (*c).clone()) else {
+                    return Outcome::Continue;
+                };
+                if gone.checkout == self.checkout {
+                    self.message = Some(format!("{} is open here, so it stays listed", gone.name));
+                    return Outcome::Continue;
+                }
+                picker.choices.retain(|c| c.checkout != gone.checkout);
+                picker.selected = picker.selected.min(last.saturating_sub(1));
+                self.message = Some(format!(
+                    "{} is off the list; its files are untouched",
+                    gone.name
+                ));
+                return Outcome::Forget(gone.checkout);
             }
             KeyCode::Esc | KeyCode::Char('q' | 'h' | 'w') => self.picker = None,
             _ => {}
@@ -8419,6 +8503,29 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_workspace_come_back_to_is_as_it_was_left() {
+        let mut left = app();
+        select(&mut left, "8");
+        left.panel = Panel::Issues;
+        left.is_window_focused = true;
+        left.tab = WindowTab::Issue;
+        left.filter = "end".into();
+        let view = left.view();
+        let mut back = App::new(None);
+        back.set_trees(left.trees.clone());
+        let name = |app: &App| app.current().unwrap().name.clone();
+        assert_ne!(name(&back), "8", "a listing alone lands first");
+        back.restore(view);
+        assert_eq!(name(&back), "8");
+        assert_eq!(back.panel, Panel::Issues);
+        assert!(back.is_window_focused);
+        assert_eq!(back.tab, WindowTab::Issue);
+        assert_eq!(back.filter, "end");
+        back.set_trees(left.trees.clone());
+        assert_eq!(name(&back), "8", "a fresh listing keeps it");
+    }
+
+    #[test]
     fn the_assistant_says_nothing_on_its_row() {
         let mut app = app_with_main();
         let assistant = Report {
@@ -8464,6 +8571,23 @@ pub(crate) mod tests {
 
         app.jobs.clear();
         assert_eq!(press(&mut app, KeyCode::Char('U')), Outcome::Restart);
+    }
+
+    #[test]
+    fn d_in_the_picker_forgets_a_workspace_but_never_the_one_open() {
+        let mut app = app_with_main();
+        app.checkout = PathBuf::from("/repo");
+        app.open_picker(vec![
+            choice("/repo", Some(2)),
+            choice("/home/me/harness", Some(1)),
+        ]);
+        assert_eq!(
+            press(&mut app, KeyCode::Char('d')),
+            Outcome::Forget(PathBuf::from("/home/me/harness"))
+        );
+        assert_eq!(app.picker.as_ref().unwrap().choices.len(), 1);
+        assert_eq!(press(&mut app, KeyCode::Char('d')), Outcome::Continue);
+        assert_eq!(app.picker.as_ref().unwrap().choices.len(), 1, "open here");
     }
 
     #[test]
@@ -9120,16 +9244,26 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_picker_closes_on_esc_stays_put_on_this_workspace_and_says_when_alone() {
+    fn the_picker_closes_on_esc_stays_put_on_this_workspace_and_offers_to_add_one() {
         let mut app = app_with_main();
         app.checkout = PathBuf::from("/repo");
+        // Alone, it still opens, since a repository is added from it.
         app.open_picker(vec![choice("/repo", Some(2))]);
-        assert!(app.picker.is_none());
+        assert_eq!(press(&mut app, KeyCode::Char('a')), Outcome::FindRepos);
+        // The repositories found are listed to add, and Enter switches to one.
+        app.open_adder(vec![choice("/home/me/app", None)]);
+        assert!(app.picker.as_ref().is_some_and(|p| p.is_adding));
+        assert_eq!(
+            press(&mut app, KeyCode::Enter),
+            Outcome::Switch(PathBuf::from("/home/me/app"))
+        );
+        app.open_adder(Vec::new());
+        assert!(app.picker.is_none(), "none found says so");
         assert!(
             app.message
                 .as_deref()
                 .unwrap()
-                .contains("no other workspace")
+                .contains("no other git repository")
         );
         app.open_picker(vec![
             choice("/repo", None),

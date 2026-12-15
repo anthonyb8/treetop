@@ -57,6 +57,7 @@ mod update;
 mod watch;
 mod workspaces;
 
+use std::collections::HashMap;
 use std::io::{self, Stdout};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -320,6 +321,49 @@ fn choices() -> Vec<Choice> {
             checkout: workspace.checkout,
         })
         .collect()
+}
+
+/// The git repositories in the home folder and one level under it that are
+/// not workspaces yet, by name: treehouse needs no setup in one, so adding
+/// it is switching to it, which records it.
+fn repos() -> Vec<Choice> {
+    let Some(home) = std::env::home_dir() else {
+        return Vec::new();
+    };
+    let known: Vec<PathBuf> = workspaces::list().into_iter().map(|w| w.checkout).collect();
+    let dirs = |dir: &Path| -> Vec<PathBuf> {
+        std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.is_dir())
+            .filter(|path| {
+                let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+                name.is_some_and(|n| !n.starts_with('.') && n != "node_modules")
+            })
+            .collect()
+    };
+    let mut found: Vec<Choice> = dirs(&home)
+        .into_iter()
+        .flat_map(|dir| {
+            let mut level = vec![dir.clone()];
+            level.extend(dirs(&dir));
+            level
+        })
+        // A checkout's own `.git` is a directory; a worktree's is a file.
+        .filter(|dir| dir.join(".git").is_dir() && !known.contains(dir))
+        .map(|checkout| Choice {
+            name: checkout
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            checkout,
+            trees: None,
+        })
+        .collect();
+    found.sort_by_key(|c| c.name.to_lowercase());
+    found
 }
 
 /// A read of the trees' issues: all of them, or one's text and comments.
@@ -1094,6 +1138,8 @@ fn run(
             Outcome::Continue => {}
             Outcome::Quit => return Ok(Exit::Quit),
             Outcome::Workspaces => app.open_picker(choices()),
+            Outcome::FindRepos => app.open_adder(repos()),
+            Outcome::Forget(path) => workspaces::forget(&path),
             Outcome::Scratches => app.open_scratch_menu(scratch::list()),
             Outcome::NewPlan => {
                 app.opening = Some(Opening {
@@ -1295,6 +1341,8 @@ fn show(
     // What was still to be sent in the workspace left, for the bar of the next.
     let mut unsent = None;
     let mut chats = Chats::default();
+    // What each workspace showed when it was left, put back on coming back.
+    let mut left_at: HashMap<PathBuf, app::View> = HashMap::new();
     loop {
         std::env::set_current_dir(&checkout)?;
         workspaces::record(&checkout);
@@ -1311,11 +1359,14 @@ fn show(
         app.plan_chats = scratch::planning(&checkout);
         app.message = unsent.take().or_else(|| startup.take());
         app.ship_plugins = ship::plugins(&checkout).0;
-        app.is_issues = std::mem::take(&mut is_issues);
         if let Some(mut cached) = cache::read(&checkout) {
             cached.insert(0, pool::main_tree(&checkout));
             app.set_cached(cached);
         }
+        if let Some(view) = left_at.remove(&checkout) {
+            app.restore(view);
+        }
+        app.is_issues |= std::mem::take(&mut is_issues);
         let exit = run(term, &mut app, &checkout, &mut chats, editor);
         if matches!(exit, Ok(Exit::Switch(..))) {
             let left = workspaces::name(&checkout);
@@ -1334,6 +1385,7 @@ fn show(
             Exit::Quit => return Ok(None),
             Exit::Switch(next) => {
                 chats.switch(&checkout, &next);
+                left_at.insert(checkout, app.view());
                 checkout = next;
             }
             Exit::Restart => return Ok(Some(checkout)),
