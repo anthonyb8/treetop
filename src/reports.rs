@@ -7,7 +7,8 @@
 //!   `detail`, the question in `needs` while blocked, the answer in
 //!   `output.result` once done, and where it works (`worktreePath`, else `cwd`).
 //! - its `fan`: the background tasks it waits on, a shell's `label` being
-//!   its command, which says whether it waits on CI or on Mergify.
+//!   its command, which says whether it waits on CI or on Mergify, and a
+//!   monitor's what it watches, in words.
 //! - `timeline.jsonl`: one `{at, state, detail}` line per step.
 //!
 //! `treetop status` hands each job's latest word to the assistant too.
@@ -155,6 +156,26 @@ pub fn wait_of(command: &str) -> &'static str {
     }
 }
 
+/// What a monitor waits on, from what its job last said, which follows the
+/// PR from its checks to the queue, else from the monitor's own `label`.
+fn watch_of(detail: Option<&str>, label: &str) -> &'static str {
+    let said = |text: &str| {
+        let text = text.to_lowercase();
+        let mut words = text.split(|c: char| !c.is_alphanumeric());
+        if text.contains("mergify") || text.contains("merge queue") {
+            Some("Mergify")
+        } else if words.any(|w| matches!(w, "ci" | "checks")) {
+            Some("CI")
+        } else {
+            None
+        }
+    };
+    detail
+        .and_then(said)
+        .or_else(|| said(label))
+        .unwrap_or("a command")
+}
+
 #[derive(Deserialize)]
 struct RawStep {
     #[serde(default)]
@@ -205,9 +226,14 @@ fn report(job: &str, state_json: &str, timeline: &str, updated: SystemTime) -> O
         updated,
         steps,
         waits_on: (state == State::Working)
-            .then(|| raw.fan.iter().find(|task| task.kind == "shell"))
-            .flatten()
-            .map(|task| wait_of(&task.label)),
+            .then(|| {
+                raw.fan.iter().find_map(|task| match task.kind.as_str() {
+                    "shell" => Some(wait_of(&task.label)),
+                    "monitor" => Some(watch_of(raw.detail.as_deref(), &task.label)),
+                    _ => None,
+                })
+            })
+            .flatten(),
     })
 }
 
@@ -384,6 +410,26 @@ mod tests {
         assert_eq!(waiting(watch, "done"), None, "only while it works");
         let none = report("j1", r#"{"state":"working"}"#, "", SystemTime::UNIX_EPOCH);
         assert_eq!(none.unwrap().waits_on, None);
+    }
+
+    #[test]
+    fn a_job_watching_its_pr_with_a_monitor_says_whether_it_is_ci_or_mergify() {
+        let watching = |detail: &str, label: &str| {
+            let json = serde_json::json!({
+                "state": "working",
+                "detail": detail,
+                "fan": [{"id": "b1", "kind": "monitor", "label": label}],
+            });
+            report("j1", &json.to_string(), "", SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .waits_on
+        };
+        let pr = "PR #12 checks, comments, reviews and merge state";
+        assert_eq!(watching("waiting on CI gate", pr), Some("CI"));
+        let queued = "Mergify queue still merging; no action needed";
+        assert_eq!(watching(queued, pr), Some("Mergify"));
+        assert_eq!(watching("decided the order", pr), Some("CI"), "its label");
+        assert_eq!(watching("tailing", "the dev log"), Some("a command"));
     }
 
     /// The shape of a job's state as Claude Code writes it, trimmed.

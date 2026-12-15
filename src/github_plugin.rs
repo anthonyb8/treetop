@@ -3,13 +3,14 @@
 //! over and treetop never holds a token, and it only ever reads: it never
 //! pushes, opens, merges or reviews a PR.
 //!
-//! `status` is one `gh pr list` for the whole repository, matched to the
-//! branches asked about, so a pool of twenty trees costs one call a minute.
+//! `status` is one `gh pr list` for each branch asked about, a few at once.
+//! One for the whole repository asks GitHub for every check of its last 100
+//! PRs, which times out where each has many, and then no tree has a PR.
 //! `view` reads one PR whole for its popup: `gh pr view`, its review threads
 //! over GraphQL, and the end of each failed check's log.
 //!
 //! The services that report on a PR through its checks are read apart from
-//! its CI, from the same `gh pr list`, so they cost nothing more: Mergify's
+//! its CI, from the same read, so they cost nothing more: Mergify's
 //! merge queue makes a PR `queued`, or `failed` when the queue takes it out,
 //! and CodeRabbit's review in progress never reads as CI still running. A
 //! branch that conflicts with its base is `conflicts`.
@@ -17,6 +18,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::process::Command;
+use std::thread;
 use std::time::Duration;
 
 use serde::Deserialize;
@@ -27,12 +29,15 @@ use crate::coderabbit::{self, Finding};
 use crate::plugin::{Code, Error, PROTOCOL};
 use crate::ship::{self, Asked, BotReview, CheckView, PrView, Reply, Ship, Stage, Thread};
 
-/// How long one `gh` command gets. A repository's last 100 PRs with their
-/// checks take over 10 seconds to list; under that, no PR shows at all.
+/// How long one `gh` command gets.
 const GH_LIMIT: Duration = Duration::from_secs(30);
 
-/// How many of the repository's latest PRs `status` reads.
-const PRS: &str = "100";
+/// How many of a branch's latest PRs `status` reads: more than one, since a
+/// fork's branch may have the same name.
+const PRS: &str = "5";
+
+/// How many branches are read at once.
+const AT_ONCE: usize = 8;
 
 /// The lines of a failure's log an agent gets.
 const LOG_LINES: usize = 200;
@@ -430,6 +435,17 @@ fn matched(prs: Vec<Pr>, trees: &[Asked]) -> Vec<Ship> {
     newest.iter().map(Pr::ship).collect()
 }
 
+/// The PRs opened from `branch`, the newest first.
+fn prs_of(dir: &Path, branch: &str) -> Result<Vec<Pr>, Error> {
+    let listed = gh(
+        dir,
+        &[
+            "pr", "list", "--state", "all", "--head", branch, "--limit", PRS, "--json", FIELDS,
+        ],
+    )?;
+    serde_json::from_str(&listed).map_err(|err| failed(format!("unreadable gh pr list: {err}")))
+}
+
 fn status(args: &Value) -> Result<Value, Error> {
     let dir = args
         .get("dir")
@@ -440,14 +456,26 @@ fn status(args: &Value) -> Result<Value, Error> {
     if trees.is_empty() {
         return Ok(json!({ "branches": [] }));
     }
-    let listed = gh(
-        Path::new(dir),
-        &[
-            "pr", "list", "--state", "all", "--limit", PRS, "--json", FIELDS,
-        ],
-    )?;
-    let prs: Vec<Pr> = serde_json::from_str(&listed)
-        .map_err(|err| failed(format!("unreadable gh pr list: {err}")))?;
+    let dir = Path::new(dir);
+    let branches: BTreeSet<&str> = trees.iter().map(|t| t.branch.as_str()).collect();
+    let branches: Vec<&str> = branches.into_iter().filter(|b| !b.is_empty()).collect();
+    let mut prs = Vec::new();
+    for some in branches.chunks(AT_ONCE) {
+        let read: Result<Vec<Vec<Pr>>, Error> = thread::scope(|scope| {
+            let reads: Vec<_> = some
+                .iter()
+                .map(|branch| scope.spawn(move || prs_of(dir, branch)))
+                .collect();
+            reads
+                .into_iter()
+                .map(|read| {
+                    read.join()
+                        .unwrap_or_else(|_| Err(failed("reading a branch's PRs panicked")))
+                })
+                .collect()
+        });
+        prs.extend(read?.into_iter().flatten());
+    }
     Ok(json!({ "branches": matched(prs, &trees) }))
 }
 
