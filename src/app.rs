@@ -4908,8 +4908,8 @@ impl App {
     }
 
     /// Returns for the trees treetop leased that nobody has worked in for
-    /// IDLE_AFTER: idle (see `jobs::is_idle`), not parked or on the
-    /// backburner, no action of their own under way, and both the lease and
+    /// IDLE_AFTER: idle (see `jobs::is_idle`), its PR not still open, not
+    /// parked or on the backburner, no action of their own under way, and both the lease and
     /// its agents' last turn that long ago, so an answer just given is not
     /// swept away before it is read. Read once agents and reports are known.
     pub fn idle_returns(&mut self) -> Vec<Job> {
@@ -4922,7 +4922,7 @@ impl App {
         let idle: Vec<Tree> = self
             .trees
             .iter()
-            .filter(|t| crate::jobs::is_idle(t))
+            .filter(|t| crate::jobs::is_idle(t) && crate::jobs::unfinished(t).is_none())
             .filter(|t| {
                 t.sidecar
                     .as_ref()
@@ -11350,6 +11350,10 @@ pub(crate) mod tests {
         app.trees[0].sidecar.as_mut().unwrap().parked = true;
         assert!(app.idle_returns().is_empty());
         app.trees[0].sidecar.as_mut().unwrap().parked = false;
+        // So is one whose PR is still open.
+        app.trees[0].ship = Some(Box::new(ship("b", Stage::Review, "#12 review")));
+        assert!(app.idle_returns().is_empty());
+        app.trees[0].ship = Some(Box::new(ship("b", Stage::Merged, "#12 merged")));
         let jobs = app.idle_returns();
         assert_eq!(
             jobs.iter()

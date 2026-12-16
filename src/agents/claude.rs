@@ -725,7 +725,16 @@ fn live_sessions(config: &Path, within: Option<&[PathBuf]>) -> Vec<Seen> {
             // it does, it works where its process runs.
             let transcript = transcript(&projects, &session.session_id);
             let end = transcript.as_deref().and_then(tail);
-            let cwd = end.as_deref().and_then(last_cwd).or(runs_in)?;
+            // Its tail names no directory while one entry fills it, as the
+            // ones over 100 KB Claude Code writes do. Wherever it works, a
+            // session that runs is never left out: its tree would look idle
+            // and be returned under it.
+            let cwd = end
+                .as_deref()
+                .and_then(last_cwd)
+                .or_else(|| last_cwd(&tail_of(transcript.as_deref()?, DEEP_TAIL)?))
+                .or(runs_in)
+                .or_else(|| session.cwd.clone())?;
             let context = transcript
                 .as_deref()
                 .zip(end.as_deref())
@@ -1946,6 +1955,25 @@ mod tests {
         drop(known);
         // Asked for no dirs, as a plugin caller may, it finds them all.
         assert_eq!(live_sessions(&home, None).len(), 2);
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_running_session_is_found_whatever_fills_the_end_of_its_transcript() {
+        let here = Path::new("/p/4/app");
+        let (home, transcripts) = config_with_sessions("filled", &[here]);
+        let moved = json!({"type": "user", "cwd": "/p/4/app/web"}).to_string();
+        for (filler, works_in) in [
+            (TAIL, Path::new("/p/4/app/web")),
+            // Further back than it is ever read: where it started.
+            (DEEP_TAIL, here),
+        ] {
+            let filler = json!({"type": "x", "text": "y".repeat(filler as usize)});
+            fs::write(&transcripts[0], format!("{moved}\n{filler}\n")).unwrap();
+            let seen = live_sessions(&home, Some(&[here.to_path_buf()]));
+            assert_eq!(seen.len(), 1);
+            assert_eq!(seen[0].dir, works_in);
+        }
         let _ = fs::remove_dir_all(&home);
     }
 

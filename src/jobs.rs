@@ -1626,7 +1626,19 @@ pub fn unfinished(tree: &Tree) -> Option<String> {
 /// ended by a return nobody asked for.
 fn still_idle(tree: &Tree, log: &mut String) -> bool {
     let trees = std::slice::from_ref(tree);
-    let processes = crate::live::processes(trees);
+    // With no /proc to read, treehouse says what runs in it; where it cannot,
+    // the tree is kept.
+    let processes = if cfg!(windows) {
+        let read = pool::status(&tree.path).ok();
+        let Some(now) = read.and_then(|(all, _)| all.into_iter().find(|t| t.path == tree.path))
+        else {
+            let _ = writeln!(log, "left alone: treehouse did not say what runs in it");
+            return false;
+        };
+        std::collections::HashMap::from([(now.path, now.processes)])
+    } else {
+        crate::live::processes(trees)
+    };
     let agents = crate::agents::find(trees, &processes, &sidecar::read_all(trees));
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
