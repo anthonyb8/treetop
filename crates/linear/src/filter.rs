@@ -8,9 +8,11 @@ pub const UNASSIGNED: &str = "unassigned";
 /// The state that asks for issues in any state, done and canceled too.
 pub const ANY_STATE: &str = "any";
 
-/// The state that asks for issues no one has started: in triage, the
-/// backlog or to do, before development.
-pub const NOT_STARTED: &str = "not started";
+/// The state that asks for issues not in development yet: in triage, the
+/// backlog, to do or In Progress.
+// shortcut: In Progress is Linear's started type, so it is asked for by name,
+// and a team that develops in it has those listed too.
+pub const BEFORE_DEVELOPMENT: &str = "before development";
 
 /// The creator that asks for issues the key's user created.
 pub const ME: &str = "me";
@@ -47,7 +49,7 @@ pub struct Filter {
     /// 0 none, 1 urgent, 2 high, 3 medium, 4 low.
     pub priority: Option<u8>,
     pub label: Option<String>,
-    /// A state's name, ANY_STATE or NOT_STARTED; without one, only open issues are
+    /// A state's name, ANY_STATE or BEFORE_DEVELOPMENT; without one, only open issues are
     /// listed.
     pub state: Option<String>,
     /// Part of a project's name.
@@ -101,9 +103,12 @@ impl Filter {
         }
         match &self.state {
             Some(state) if state.eq_ignore_ascii_case(ANY_STATE) => None,
-            Some(state) if state.eq_ignore_ascii_case(NOT_STARTED) => out.insert(
+            Some(state) if state.eq_ignore_ascii_case(BEFORE_DEVELOPMENT) => out.insert(
                 "state".into(),
-                json!({ "type": { "in": ["triage", "backlog", "unstarted"] } }),
+                json!({ "or": [
+                    { "type": { "in": ["triage", "backlog", "unstarted"] } },
+                    { "name": { "eqIgnoreCase": "In Progress" } },
+                ] }),
             ),
             Some(state) => out.insert("state".into(), json!({ "name": { "eqIgnoreCase": state } })),
             None => out.insert(
@@ -206,8 +211,11 @@ mod tests {
         assert_eq!(nobodys["assignee"], json!({ "null": true }));
         assert!(nobodys.get("state").is_none(), "done and canceled too");
         assert_eq!(
-            anyone("unassigned", "not started")["state"],
-            json!({ "type": { "in": ["triage", "backlog", "unstarted"] } })
+            anyone("unassigned", "before development")["state"],
+            json!({ "or": [
+                { "type": { "in": ["triage", "backlog", "unstarted"] } },
+                { "name": { "eqIgnoreCase": "In Progress" } },
+            ] })
         );
         assert_eq!(
             anyone("Zoe", "Todo")["assignee"],

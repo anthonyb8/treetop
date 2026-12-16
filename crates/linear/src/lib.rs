@@ -20,7 +20,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 pub use edit::{Change, NewIssue};
-pub use filter::{ANY_STATE, Filter, ME, NOT_STARTED, UNASSIGNED, priority};
+pub use filter::{ANY_STATE, BEFORE_DEVELOPMENT, Filter, ME, UNASSIGNED, priority};
 pub use model::{Comment, Cycle, Detail, Issue, Link, Named, Project, Standing, State, Team};
 
 use model::{ISSUE_FIELDS, PROJECT_FIELDS, RawIssue, RawStanding, RawTeam, STANDING_FIELDS};
