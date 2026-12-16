@@ -1602,6 +1602,24 @@ pub fn is_idle(tree: &Tree) -> bool {
             .is_some_and(|w| w.changed == 0 && w.unpushed == 0)
 }
 
+/// Why the work in `tree` is not finished, so one stray key never ends it:
+/// its PR is still open, or an agent in it is working. None where neither
+/// is known.
+pub fn unfinished(tree: &Tree) -> Option<String> {
+    let open = tree
+        .ship
+        .as_ref()
+        .filter(|s| !matches!(s.stage, ship::Stage::Merged | ship::Stage::Closed))
+        .and_then(|s| s.number());
+    if let Some(number) = open {
+        return Some(format!("PR {number} is still open"));
+    }
+    tree.agents
+        .iter()
+        .find(|a| a.status == Some(Status::Busy))
+        .map(|a| format!("{} is still working", a.name))
+}
+
 /// Whether `tree`, found idle a moment ago, still is, read again now: no
 /// process in it, and every agent stopped with nothing done for IDLE_AFTER,
 /// so a session just started in it, or one the last read missed, is never
@@ -1649,9 +1667,16 @@ fn make_room(log: &mut String) -> bool {
         }
     };
     let spare = spare(&trees);
-    let freed = spare
-        .iter()
-        .find(|tree| still_idle(tree, log) && give_back(tree, log));
+    let freed = spare.iter().find(|tree| {
+        still_idle(tree, log) && {
+            let job = Job {
+                if_idle: true,
+                ..Job::new(Kind::Return, (*tree).clone())
+            };
+            crate::state::note_close(&closing(&job));
+            give_back(tree, log)
+        }
+    });
     if let Some(tree) = freed {
         let _ = writeln!(log, "gave back finished tree {} to make room", tree.name);
     }
@@ -1698,6 +1723,28 @@ fn give_back(tree: &Tree, log: &mut String) -> bool {
     true
 }
 
+/// What `job` is about to close and who asked, for the log of closes: the
+/// treetop command it runs under (none is the screen), or treetop itself.
+fn closing(job: &Job) -> Value {
+    let only = job.replaces.as_ref().map(|r| r.id.as_str());
+    let agents: Vec<Value> = job
+        .tree
+        .agents
+        .iter()
+        .filter(|a| only.is_none_or(|id| a.job.as_deref() == Some(id)))
+        .map(|a| json!({ "job": a.job, "name": a.name }))
+        .collect();
+    json!({
+        "did": job.kind.noun(),
+        "by": if job.if_idle { "treetop, as idle" } else { "you" },
+        "from": std::env::args().nth(1).unwrap_or_else(|| "screen".into()),
+        "tree": job.tree.path,
+        "branch": job.tree.branch,
+        "unfinished": unfinished(&job.tree),
+        "agents": agents,
+    })
+}
+
 /// Runs one job to completion, here or on a worker. Return passes `--force`
 /// because treetop's own confirm, which names every tree's uncommitted and
 /// unpushed work, has already replaced treehouse's prompt. treehouse stops
@@ -1705,6 +1752,14 @@ fn give_back(tree: &Tree, log: &mut String) -> bool {
 /// container, is for whatever started it to stop.
 pub fn run(job: &mut Job) -> (bool, String) {
     let mut log = String::new();
+    let is_closing = match job.kind {
+        Kind::Return => !job.if_idle || still_idle(&job.tree, &mut log),
+        Kind::Delete | Kind::Destroy => true,
+        _ => false,
+    };
+    if is_closing {
+        crate::state::note_close(&closing(job));
+    }
     let is_ok = match job.kind {
         Kind::Start => start(job, &mut log),
         Kind::Rename => {
@@ -1721,9 +1776,7 @@ pub fn run(job: &mut Job) -> (bool, String) {
             },
             None => false,
         },
-        Kind::Return => {
-            (!job.if_idle || still_idle(&job.tree, &mut log)) && give_back(&job.tree, &mut log)
-        }
+        Kind::Return => is_closing && give_back(&job.tree, &mut log),
         Kind::Fix => read_failure(&job.tree, &mut log),
         Kind::Land => land(job, &mut log),
         Kind::Ship => ship_run(job, &mut log),

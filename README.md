@@ -74,7 +74,7 @@ On a screen under 120 columns or 31 rows the table layout shows instead, the tab
 | `:` | ask the assistant about the tree under the cursor, or write `@17 ...` for that tree's agent (see [The assistant](#the-assistant)) |
 | `A` | open the assistant's chat, where it answers, starting it if there is none |
 | `D` | show the side-by-side diff of the tree under the cursor in the window's diff tab, with the keys |
-| `r` | return the marked trees, or the one under the cursor, to the pool; its dialog names each tree's branch, its uncommitted and unpushed counts, the pid of every live process a return would stop and any [keel run](#keel-runs) that holds it, and `D` in it destroys them from disk instead, after reviewing treehouse's preview of each |
+| `r` | return the marked trees, or the one under the cursor, to the pool; its dialog names each tree's branch, its uncommitted and unpushed counts, the pid of every live process a return would stop and any [keel run](#keel-runs) that holds it, and `D` in it destroys them from disk instead, after reviewing treehouse's preview; a tree whose PR is open or whose agent is working takes a capital `Y`, not `y`. Every close is written to `~/.local/state/treetop/closed.jsonl`, with who asked of each |
 | Space | mark or unmark the tree under the cursor |
 | `x` | put the tree under the cursor on the Backburner, or bring it back, with the cursor following it; `X` folds or opens Backburner |
 | `z` | park the tree under the cursor, setting it aside under Parked, or bring it back; `Z` opens or folds Parked |
@@ -88,7 +88,7 @@ On a screen under 120 columns or 31 rows the table layout shows instead, the tab
 | `F` | send what failed on the tree's PR, a check's log or a review's requested changes, to its agent |
 | `M` | in the panels, ask the agent of a tree whose PR is approved to `/merge squash` it |
 | `R` | resume the tree's stopped or failed agent in the tree, with its conversation and the flags it was started with, rather than a fresh dispatch that loses them |
-| `E` | delete the agent under the cursor, running or cold, with its session and conversation, through its plugin's `remove` (Claude Code's `claude rm`); press it twice, since the first press only asks, and any other key between keeps it |
+| `E` | delete the agent under the cursor, running or cold, with its session and conversation, through its plugin's `remove` (Claude Code's `claude rm`); press it twice, since the first press only asks, and any other key between keeps it; while the tree's PR is open or the agent is working, only a capital `Y` after it deletes |
 | `H` | hand the work of the tree's agent to a new agent in the same tree, on a handoff the old one writes and you read over first (see [Handoffs](#handoffs)) |
 | `S` | start a ship run of the tree's branch, such as no-mistakes', after a dialog; on a run under way, show it |
 | `b`, F2 | rename the branch of the tree under the cursor |
@@ -938,6 +938,7 @@ New agent, at the foot of the pool, starts an agent on a task in a fresh tree cu
 On a tree whose agent has stopped or died, Resume starts it again with its conversation, as `R` does.
 Return… gives the tree back to the pool, as `r` does, after a sheet that names its branch and what it holds that is not pushed or committed, and warns of a keel run that holds it; its agents are stopped first.
 Anything else running in the tree, such as a dev server, keeps it from the phone, and the refusal says what, since stopping it is a call to make at treetop with the return dialog's list of what would stop.
+A tree whose PR is open or whose agent is working is refused too, with the reason.
 The pool refreshes every five seconds while the app is open, and when you pull down.
 
 With the server out of reach while it is open, it shows the pool as it last saw it and says so.

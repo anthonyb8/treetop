@@ -152,6 +152,12 @@ pub fn may_give_back(tree: &Tree) -> Result<(), String> {
     if !tree.is_held() {
         return Err(format!("tree {} is already available", tree.name));
     }
+    if let Some(why) = jobs::unfinished(tree) {
+        return Err(format!(
+            "tree {} is not finished: {why}; return it from treetop if you mean to",
+            tree.name
+        ));
+    }
     let agents: Vec<u32> = tree.agents.iter().filter_map(|a| a.pid).collect();
     let others: Vec<String> = tree
         .processes

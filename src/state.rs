@@ -6,6 +6,7 @@
 
 use std::collections::HashMap;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 /// `$XDG_STATE_HOME/treetop`, else `~/.local/state/treetop`.
@@ -59,6 +60,32 @@ pub fn titles() -> HashMap<String, String> {
         .and_then(|raw| serde_json::from_str::<Vec<(String, String)>>(&raw).ok())
         .map(|titles| titles.into_iter().collect())
         .unwrap_or_default()
+}
+
+/// Adds a line to `closed.jsonl`: what treetop is about to close, `what`,
+/// and when, so a session that is gone can be traced to what ended it.
+pub fn note_close(what: &serde_json::Value) {
+    const FULL: u64 = 1 << 20;
+    let Some(dir) = dir() else {
+        return;
+    };
+    let file = dir.join("closed.jsonl");
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
+    let write = || -> std::io::Result<()> {
+        fs::create_dir_all(&dir)?;
+        if fs::metadata(&file).is_ok_and(|m| m.len() > FULL) {
+            fs::rename(&file, dir.join("closed.old.jsonl"))?;
+        }
+        let line = format!("{}\n", serde_json::json!({ "at": at, "closed": what }));
+        let mut log = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&file)?;
+        log.write_all(line.as_bytes())
+    };
+    let _ = write();
 }
 
 /// Records `title` for agent `job`, keeping the newest titles only, so the

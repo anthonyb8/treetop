@@ -5330,6 +5330,12 @@ fn draw_confirm(frame: &mut Frame, pending: &Pending) {
             t.branch.as_deref().unwrap_or("(detached)")
         )));
         lines.push(Line::from(risk(t)));
+        if let Some(why) = crate::jobs::unfinished(t) {
+            lines.push(Line::styled(
+                format!("      not finished: {why}"),
+                fg(theme().danger).add_modifier(Modifier::BOLD),
+            ));
+        }
         if let Some(run) = pending.runs.get(&t.path) {
             lines.push(Line::styled(
                 format!("      keel run {} holds it", run.summary()),
@@ -5368,9 +5374,14 @@ fn draw_confirm(frame: &mut Frame, pending: &Pending) {
             fg(theme().danger),
         ));
     }
-    lines.push(Line::raw(
-        " y returns them to the pool, D destroys them from disk after a preview;",
-    ));
+    let is_unfinished = pending
+        .trees
+        .iter()
+        .any(|t| crate::jobs::unfinished(t).is_some());
+    let yes = if is_unfinished { "Y (capital)" } else { "y" };
+    lines.push(Line::raw(format!(
+        " {yes} returns them to the pool, D destroys them from disk after a preview;",
+    )));
     lines.push(Line::raw(" any other key cancels."));
     let title = format!(" Return {} tree(s)? ", pending.trees.len());
     let height = u16::try_from(lines.len())
@@ -5402,7 +5413,11 @@ fn draw_review(frame: &mut Frame, review: &Review, remaining: usize) {
         0 => String::new(),
         n => format!("   {n} more to review"),
     };
-    let keys = format!(" y destroys   n keeps it   j/k scroll{more} ");
+    let yes = match crate::jobs::unfinished(tree) {
+        Some(why) => format!("{why}: Y (capital)"),
+        None => "y".to_string(),
+    };
+    let keys = format!(" {yes} destroys   n keeps it   j/k scroll{more} ");
     let preview = if review.preview.trim().is_empty() {
         "treehouse printed no preview".to_string()
     } else {

@@ -5023,8 +5023,10 @@ impl App {
     /// `E`: deletes the agent under the cursor, running or cold, with its
     /// plugin's `remove` (Claude Code's is `claude rm`), so its session and
     /// conversation are gone for good. The first press asks; a second on the
-    /// same agent, `confirmed` its job id, deletes it.
-    fn delete_agent(&mut self, confirmed: Option<String>) -> Outcome {
+    /// same agent, `confirmed` its job id, deletes it. One whose work is not
+    /// finished takes `Y` (`is_sure`) instead, so E pressed twice never ends
+    /// work under way.
+    fn delete_agent(&mut self, confirmed: Option<String>, is_sure: bool) -> Outcome {
         let Some(tree) = self.current().or(self.main_under_cursor()).cloned() else {
             return Outcome::Continue;
         };
@@ -5043,11 +5045,21 @@ impl App {
             self.message = Some(format!("tree {} already has an action queued", tree.name));
             return Outcome::Continue;
         }
-        if confirmed.as_deref() != Some(id.as_str()) {
-            self.message = Some(format!(
-                "E again deletes {} and its conversation for good; any other key keeps it",
-                agent.name
-            ));
+        let unfinished = crate::jobs::unfinished(&Tree {
+            agents: vec![agent.clone()],
+            ..tree.clone()
+        });
+        if confirmed.as_deref() != Some(id.as_str()) || (unfinished.is_some() && !is_sure) {
+            self.message = Some(match unfinished {
+                Some(why) => format!(
+                    "not finished: {why}. Y deletes {} for good; any other key keeps it",
+                    agent.name
+                ),
+                None => format!(
+                    "E again deletes {} and its conversation for good; any other key keeps it",
+                    agent.name
+                ),
+            });
             self.deleting = Some(id);
             return Outcome::Continue;
         }
@@ -6563,6 +6575,7 @@ impl App {
         }
         if let Some(review) = self.reviews.front_mut() {
             match key.code {
+                KeyCode::Char('y') if crate::jobs::unfinished(&review.tree).is_some() => {}
                 KeyCode::Char('y') | KeyCode::Char('Y') => {
                     if let Some(review) = self.reviews.pop_front() {
                         return self.queue(Kind::Destroy, vec![review.tree]);
@@ -6601,6 +6614,15 @@ impl App {
         }
         if let Some(pending) = self.pending.take() {
             return match key.code {
+                KeyCode::Char('y')
+                    if pending
+                        .trees
+                        .iter()
+                        .any(|t| crate::jobs::unfinished(t).is_some()) =>
+                {
+                    self.pending = Some(pending);
+                    Outcome::Continue
+                }
                 KeyCode::Char('y') | KeyCode::Char('Y') => {
                     self.marked.clear();
                     let (held, free): (Vec<Tree>, Vec<Tree>) =
@@ -6743,7 +6765,8 @@ impl App {
             KeyCode::Char('F') => return self.read_failure(),
             KeyCode::Char('M') if self.shows_panels() => return self.ask_to_merge(),
             KeyCode::Char('R') => return self.resume(),
-            KeyCode::Char('E') => return self.delete_agent(deleting),
+            KeyCode::Char('E') => return self.delete_agent(deleting, false),
+            KeyCode::Char('Y') if deleting.is_some() => return self.delete_agent(deleting, true),
             KeyCode::Char('H') => return self.hand_off(),
             KeyCode::Char('S') => return self.ship(),
             KeyCode::Char('z') => return self.toggle_shelf(Shelf::Parked),
@@ -11011,6 +11034,50 @@ pub(crate) mod tests {
         assert!(app.trees.iter().all(|t| t.agents.is_empty()));
         assert!(!app.jobs.contains_key(&path));
         assert!(app.removing.is_empty());
+    }
+
+    #[test]
+    fn only_a_capital_y_ends_work_that_is_not_finished() {
+        let mut app = app();
+        let agent = Agent {
+            job: Some("0000aaaa".into()),
+            plugin: Some("claude".into()),
+            status: Some(crate::agents::Status::Idle),
+            ..attachable("fix login")
+        };
+        app.apply_agents(&HashMap::from([(PathBuf::from("/p/4/app"), vec![agent])]));
+        let at = app.trees.iter().position(|t| t.name == "4").unwrap();
+        app.trees[at].ship = Some(Box::new(ship("b", Stage::Review, "#12 review")));
+        select(&mut app, "4");
+        for _ in 0..3 {
+            assert_eq!(press(&mut app, KeyCode::Char('E')), Outcome::Continue);
+            assert!(
+                app.message
+                    .as_deref()
+                    .unwrap()
+                    .contains("PR #12 is still open")
+            );
+        }
+        let job = queued(press(&mut app, KeyCode::Char('Y'))).remove(0);
+        assert_eq!(job.kind, Kind::Delete);
+
+        // The return dialog stays open on y.
+        app.jobs.clear();
+        app.removing.clear();
+        press(&mut app, KeyCode::Char('r'));
+        assert_eq!(press(&mut app, KeyCode::Char('y')), Outcome::Continue);
+        assert!(app.pending.is_some());
+        let jobs = queued(press(&mut app, KeyCode::Char('Y')));
+        assert_eq!(names(&jobs), [(Kind::Return, "4")]);
+
+        // Merged is finished; an agent mid-turn is not, PR or none.
+        app.trees[at].ship = Some(Box::new(ship("b", Stage::Merged, "#12 merged")));
+        assert_eq!(crate::jobs::unfinished(&app.trees[at]), None);
+        app.trees[at].agents[0].status = Some(crate::agents::Status::Busy);
+        assert_eq!(
+            crate::jobs::unfinished(&app.trees[at]).as_deref(),
+            Some("fix login is still working")
+        );
     }
 
     #[test]
