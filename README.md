@@ -69,7 +69,7 @@ It lists the issues assigned to you and those assigned to no one that nobody has
 One that waits on an issue not done is marked `⊘` and says which in place of why.
 The order comes from `claude -p` with Sonnet, with no tools and none of your settings, given each issue's title, status, priority, labels, project, cycle, assignee and what blocks it, but not its description; when it cannot answer, the issues are listed by priority and the panel says why.
 Whatever it answers, yours come before the unassigned ones of their priority, bugs included, the blocked ones go last, each after what blocks it, and one it leaves out goes in by its priority.
-They are read when Ranked is first shown and every 15 minutes while it shows, and ranked again only once one of them has changed in what the model is given, or on `R` (`rank_again`); while [3] shows the tree's issues no model is asked.
+They are read and ranked when Ranked is first shown in a workspace, and again only on `R` (`rank_again`); switching to another workspace and back keeps the ranking, and while [3] shows the tree's issues no model is asked.
 `p` (`pick_up`) picks the issue under its cursor up into a fresh tree, and the rest of [3]'s keys act on it as on a tree's issue.
 `N` (`issue_chat`) on [3], on either list, opens a box titled "New issue from what you found" for a line about what you found or are looking for; `N` on [2] still starts an agent in a fresh tree.
 Ctrl+V there pastes the image on the clipboard, such as a screenshot, as `[image 1]` where the cursor is, listed under the text with its size; with no image on the clipboard the bar says so.
