@@ -510,7 +510,9 @@ fn project_in(data: &Value, id: &str) -> Result<Project, Error> {
 }
 
 /// The filter for exactly the issues `ids`, such as `END-123`, which Linear
-/// keeps as a team's key and a number.
+/// keeps as a team's key and a number. Each team's part is an `and` of its
+/// key and its numbers: inside an `or`, Linear ignores an object that puts
+/// both side by side and answers with its newest issues instead.
 fn by_identifier(ids: &[String]) -> Value {
     let mut teams: Vec<(&str, Vec<u64>)> = Vec::new();
     for id in ids {
@@ -528,7 +530,10 @@ fn by_identifier(ids: &[String]) -> Value {
     let any: Vec<Value> = teams
         .into_iter()
         .map(|(key, numbers)| {
-            json!({ "team": { "key": { "eq": key } }, "number": { "in": numbers } })
+            json!({ "and": [
+                { "team": { "key": { "eq": key } } },
+                { "number": { "in": numbers } },
+            ] })
         })
         .collect();
     json!({ "or": any })
@@ -606,8 +611,8 @@ mod tests {
         assert_eq!(
             by_identifier(&ids),
             json!({ "or": [
-                { "team": { "key": { "eq": "ANB" } }, "number": { "in": [1, 2] } },
-                { "team": { "key": { "eq": "END" } }, "number": { "in": [9] } },
+                { "and": [{ "team": { "key": { "eq": "ANB" } } }, { "number": { "in": [1, 2] } }] },
+                { "and": [{ "team": { "key": { "eq": "END" } } }, { "number": { "in": [9] } }] },
             ] })
         );
     }
