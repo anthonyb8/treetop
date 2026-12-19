@@ -503,8 +503,8 @@ A ship plugin says where each tree's branch stands after its agent:
 | `run` | `dir`, `branch` and `intent` | once the run is under way, which goes on after the call returns |
 | `attach` | `dir` and `branch` | `argv`, the command that shows the run under way in a terminal |
 
-`stage` is one of `running`, `gate`, `failed`, `draft`, `checks`, `ci_failed`, `changes`, `review`, `approved`, `merged`, `closed` or `idle`; any other reads as `running`.
-`gate`, `failed`, `ci_failed` and `changes` need you.
+`stage` is one of `running`, `gate`, `failed`, `draft`, `checks`, `ci_failed`, `changes`, `conflicts`, `review`, `approved`, `queued`, `merged`, `closed` or `idle`; any other reads as `running`.
+`gate`, `failed`, `ci_failed`, `changes` and `conflicts` need you.
 `label` is the few characters [4] Info's PR row shows, such as `#12 ✗ ci`, `detail` the lines the info tab adds, and `head` the commit the PR or run is on.
 `failing` names the checks that failed, which a failed tree's row says as `failed: test (ubuntu)`; without it the row says the label.
 `idle` means it has nothing current to say, such as a pipeline whose run ended, so the next plugin's answer shows.
@@ -656,7 +656,7 @@ Anything they do not cover, such as returning a tree with work left in it, stays
 
 | Command | Does |
 |---|---|
-| `treetop status` | prints JSON: each held tree's branch, uncommitted and unpushed counts and ports, its agents with their state and what each last said, each background agent's latest report (the question it is waiting on while it still asks, else its last message in its own words, never a status line), and its PR's stage as `ship`; idle trees are only counted, and `ready` lists the issues the merged trees' issues leave ready |
+| `treetop status` | prints JSON: each held tree's branch, uncommitted and unpushed counts and ports, its agents with their state and what each last said, each background agent's latest report (the question it is waiting on while it still asks, else its last message in its own words, never a status line), its PR's stage as `ship`, and its issue as `issue`; idle trees are only counted, and `ready` lists the issues the merged trees' issues leave ready; `summary` comes first: the held trees, the PRs by stage, `needs_you`, each tree waiting on you and why, and `ship_error`, why some PRs could not be read |
 | `treetop tickets [--mine] [words]` | prints the repository's open issues |
 | `treetop dispatch <new\|main\|N> <task>` | starts an agent on a task in a fresh tree, the main checkout or tree N |
 | `treetop resume <tree\|job>` | starts a stopped or failed agent again in its tree, with its conversation and the flags it was started with, as `R` does |
@@ -808,7 +808,9 @@ Once an agent is done, its tree's work still has a PR to get through: checks, re
 
 - **GitHub**, built in and the default, reads the PRs of each tree's branch with a `gh pr list` of its own, up to eight at once, the newest PR winning where a branch has several.
   It uses your own `gh` login, so treetop holds no token, and it only reads: it never pushes, opens, merges or reviews a PR.
-  The column shows `#12 draft`, `#12 ci …` while checks run, `#12 ✗ ci`, `#12 changes`, `#12 review`, `#12 approved`, `#12 merged` or `#12 closed`; the info tab adds the link, the checks and the review.
+  The column shows `#12 draft`, `#12 ci …` while checks run, `#12 ✗ ci`, `#12 conflicts`, `#12 changes`, `#12 review`, `#12 approved`, `#12 queued`, `#12 ✗ queue`, `#12 merged` or `#12 closed`; the info tab adds the link, the checks and the review.
+  Services that report through a PR's checks are read apart from its CI, from the same call: Mergify's merge queue shows `#12 queued`, and `#12 ✗ queue` when the queue takes the PR out, which `F` sends to the agent with Mergify's reason; CodeRabbit reviewing never reads as CI still running.
+  The info tab adds a line for each Mergify check, CodeRabbit's review, a branch behind or conflicting with its base, and GitHub's auto-merge.
   With no `gh`, no login or no GitHub remote, the column stays empty and the info tab says why.
 - **no-mistakes**, built in and used only where `ship` names it, reads the branch's pipeline run with `no-mistakes axi status` in its tree, whoever started it: `S`, the agent, or a `git push` through the gate.
   While the run is under way the column shows its step, `nm review …`, or `nm review ⏸` when it waits at a gate; a run that failed on the commit the tree is still on shows `nm ✗ review`.

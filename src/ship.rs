@@ -40,9 +40,13 @@ pub enum Stage {
     CiFailed,
     /// A reviewer asked for changes.
     Changes,
+    /// The branch conflicts with the one it merges into.
+    Conflicts,
     /// Open and waiting on review.
     Review,
     Approved,
+    /// Waiting in a merge queue, such as Mergify's, to be merged.
+    Queued,
     Merged,
     Closed,
     /// Nothing current to say, such as a pipeline whose run ended.
@@ -57,7 +61,7 @@ impl Stage {
     pub fn needs_you(self) -> bool {
         matches!(
             self,
-            Stage::Gate | Stage::Failed | Stage::CiFailed | Stage::Changes
+            Stage::Gate | Stage::Failed | Stage::CiFailed | Stage::Changes | Stage::Conflicts
         )
     }
 }
@@ -365,6 +369,12 @@ pub fn message(ship: &Ship, text: &str) -> String {
     let what = match ship.stage {
         Stage::CiFailed => format!("CI failed on {pr}. Fix it and push."),
         Stage::Changes => format!("Review asked for changes on {pr}. Make them and push."),
+        Stage::Conflicts => format!(
+            "{pr} conflicts with its base branch. Merge it in, resolve the conflicts and push."
+        ),
+        Stage::Failed if ship.number().is_some() => {
+            format!("The merge queue took {pr} out. Fix what it found and push.")
+        }
         Stage::Gate => format!(
             "The {} run on {} stopped at a gate. Here is what it found:",
             ship.plugin, ship.branch
@@ -453,8 +463,10 @@ mod tests {
             Stage::Checks,
             Stage::CiFailed,
             Stage::Changes,
+            Stage::Conflicts,
             Stage::Review,
             Stage::Approved,
+            Stage::Queued,
             Stage::Merged,
             Stage::Closed,
             Stage::Idle,
@@ -465,7 +477,13 @@ mod tests {
         .collect();
         assert_eq!(
             needing,
-            [Stage::Gate, Stage::Failed, Stage::CiFailed, Stage::Changes]
+            [
+                Stage::Gate,
+                Stage::Failed,
+                Stage::CiFailed,
+                Stage::Changes,
+                Stage::Conflicts
+            ]
         );
     }
 

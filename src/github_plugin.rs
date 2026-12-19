@@ -8,6 +8,12 @@
 //! PRs, which times out where each has many, and then no tree has a PR.
 //! `view` reads one PR whole for its popup: `gh pr view`, its review threads
 //! over GraphQL, and the end of each failed check's log.
+//!
+//! The services that report on a PR through its checks are read apart from
+//! its CI, from the same `gh pr list`, so they cost nothing more: Mergify's
+//! merge queue makes a PR `queued`, or `failed` when the queue takes it out,
+//! and CodeRabbit's review in progress never reads as CI still running. A
+//! branch that conflicts with its base is `conflicts`.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -37,7 +43,8 @@ const AT_ONCE: usize = 8;
 const LOG_LINES: usize = 200;
 
 const FIELDS: &str = "number,headRefName,headRefOid,state,isDraft,reviewDecision,\
-                      statusCheckRollup,url,isCrossRepository";
+                      statusCheckRollup,url,isCrossRepository,baseRefName,\
+                      mergeStateStatus,autoMergeRequest";
 
 /// A pull request, as `gh pr list --json` gives it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -63,6 +70,28 @@ struct Pr {
     /// From a fork, whose branch name says nothing about ours.
     #[serde(default)]
     is_cross_repository: bool,
+    /// The branch it merges into.
+    #[serde(default)]
+    base_ref_name: String,
+    /// `DIRTY` when it conflicts with its base, `BEHIND`, `BLOCKED`,
+    /// `CLEAN`, or `UNKNOWN` while GitHub has yet to work it out.
+    #[serde(default)]
+    merge_state_status: Option<String>,
+    /// Set when GitHub's own auto-merge is on for it.
+    #[serde(default)]
+    auto_merge_request: Option<Value>,
+}
+
+/// Who reports a check: the repository's own CI, or a service that says
+/// something else through a check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Service {
+    Ci,
+    /// Mergify: its merge queue (`Queue: ...`) and its rules and merge
+    /// protections.
+    Mergify,
+    /// CodeRabbit's review, as a commit status.
+    CodeRabbit,
 }
 
 /// One check on a PR: a check run (`status`, `conclusion`) or a commit
@@ -126,6 +155,34 @@ impl Check {
         }
     }
 
+    fn url(&self) -> Option<&str> {
+        self.details_url.as_deref().or(self.target_url.as_deref())
+    }
+
+    /// Who reports it, from its name and where its link goes.
+    fn service(&self) -> Service {
+        let name = self.name().to_ascii_lowercase();
+        let url = self.url().unwrap_or_default().to_ascii_lowercase();
+        if name.starts_with("coderabbit") {
+            Service::CodeRabbit
+        } else if name.contains("mergify")
+            || name.starts_with("queue:")
+            || name.starts_with("rule:")
+            || url.contains("mergify.")
+        {
+            Service::Mergify
+        } else {
+            Service::Ci
+        }
+    }
+
+    /// Mergify's check for the PR's place in its merge queue.
+    fn is_queue(&self) -> bool {
+        let name = self.name().to_ascii_lowercase();
+        self.service() == Service::Mergify
+            && (name.starts_with("queue:") || name.contains("merge queue"))
+    }
+
     /// The Actions run behind a check run, from its link:
     /// `https://github.com/o/r/actions/runs/<run>/job/<job>`.
     fn run_id(&self) -> Option<&str> {
@@ -172,11 +229,37 @@ impl Pr {
         self.status_check_rollup.as_deref().unwrap_or_default()
     }
 
+    /// The checks of the repository's own CI, without the services'.
+    fn ci(&self) -> impl Iterator<Item = &Check> {
+        self.checks().iter().filter(|c| c.service() == Service::Ci)
+    }
+
+    /// The CI checks that failed.
     fn failed(&self) -> Vec<&Check> {
-        self.checks()
-            .iter()
+        self.ci()
             .filter(|c| c.outcome() == Outcome::Failed)
             .collect()
+    }
+
+    /// Mergify's merge queue check that failed: the queue took the PR out.
+    fn queue_failed(&self) -> Option<&Check> {
+        self.checks()
+            .iter()
+            .find(|c| c.is_queue() && c.outcome() == Outcome::Failed)
+    }
+
+    fn is_queued(&self) -> bool {
+        self.checks()
+            .iter()
+            .any(|c| c.is_queue() && c.outcome() == Outcome::Pending)
+    }
+
+    fn is_open(&self) -> bool {
+        self.state == "OPEN"
+    }
+
+    fn conflicts(&self) -> bool {
+        self.is_open() && self.merge_state_status.as_deref() == Some("DIRTY")
     }
 
     fn review(&self) -> &str {
@@ -188,18 +271,20 @@ impl Pr {
         let number = format!("#{}", self.number);
         let failed = self.failed();
         let pending = self
-            .checks()
-            .iter()
+            .ci()
             .filter(|c| c.outcome() == Outcome::Pending)
             .count();
-        let passed = self.checks().len() - failed.len() - pending;
+        let passed = self.ci().count() - failed.len() - pending;
         let (stage, label) = match self.state.as_str() {
             "MERGED" => (Stage::Merged, format!("{number} merged")),
             "CLOSED" => (Stage::Closed, format!("{number} closed")),
             _ if !failed.is_empty() => (Stage::CiFailed, format!("{number} ✗ ci")),
+            _ if self.queue_failed().is_some() => (Stage::Failed, format!("{number} ✗ queue")),
+            _ if self.conflicts() => (Stage::Conflicts, format!("{number} conflicts")),
             _ if self.review() == "CHANGES_REQUESTED" => {
                 (Stage::Changes, format!("{number} changes"))
             }
+            _ if self.is_queued() => (Stage::Queued, format!("{number} queued")),
             _ if self.is_draft => (Stage::Draft, format!("{number} draft")),
             _ if pending > 0 => (Stage::Checks, format!("{number} ci …")),
             _ if self.review() == "APPROVED" => (Stage::Approved, format!("{number} approved")),
@@ -207,7 +292,7 @@ impl Pr {
         };
         let failing: Vec<String> = failed.iter().map(|c| c.name().to_string()).collect();
         let mut detail = Vec::new();
-        if !self.checks().is_empty() {
+        if self.ci().next().is_some() {
             let mut counts = vec![format!("{passed} passed")];
             if pending > 0 {
                 counts.push(format!("{pending} running"));
@@ -223,8 +308,11 @@ impl Pr {
             "REVIEW_REQUIRED" => Some("required"),
             _ => None,
         };
-        if let Some(review) = review.filter(|_| self.state == "OPEN") {
+        if let Some(review) = review.filter(|_| self.is_open()) {
             detail.push(format!("review {review}"));
+        }
+        if self.is_open() {
+            detail.extend(self.services());
         }
         Ship {
             branch: self.head_ref_name.clone(),
@@ -236,6 +324,56 @@ impl Pr {
             failing,
             plugin: String::new(),
         }
+    }
+
+    /// The detail lines of what reports on an open PR besides its CI and
+    /// review: Mergify's checks, CodeRabbit's review, how it stands against
+    /// its base, and GitHub's auto-merge.
+    fn services(&self) -> Vec<String> {
+        // Mergify's queue check ends `neutral` while the PR waits for the
+        // queue's conditions, which is not a pass.
+        let word = |check: &Check| match check.outcome() {
+            Outcome::Passed if check.conclusion.as_deref() == Some("NEUTRAL") => "waiting",
+            Outcome::Passed => "passed",
+            Outcome::Failed => "failed",
+            Outcome::Pending => "running",
+        };
+        let mut lines: Vec<String> = self
+            .checks()
+            .iter()
+            .filter(|c| c.service() == Service::Mergify)
+            .map(|c| format!("mergify {}: {}", c.name(), word(c)))
+            .collect();
+        let rabbit = self
+            .checks()
+            .iter()
+            .find(|c| c.service() == Service::CodeRabbit);
+        if let Some(rabbit) = rabbit {
+            let said = match rabbit.outcome() {
+                Outcome::Pending => "reviewing",
+                Outcome::Passed => "reviewed",
+                Outcome::Failed => "failed",
+            };
+            lines.push(format!("coderabbit {said}"));
+        }
+        let base = if self.base_ref_name.is_empty() {
+            "its base"
+        } else {
+            &self.base_ref_name
+        };
+        match self.merge_state_status.as_deref() {
+            Some("DIRTY") => lines.push(format!("conflicts with {base}")),
+            Some("BEHIND") => lines.push(format!("behind {base}")),
+            _ => {}
+        }
+        if self
+            .auto_merge_request
+            .as_ref()
+            .is_some_and(|a| !a.is_null())
+        {
+            lines.push("auto-merge on".into());
+        }
+        lines
     }
 }
 
@@ -397,6 +535,63 @@ fn failure_text(dir: &Path, pr: &Pr) -> String {
     for check in failed.iter().filter(|c| c.run_id().is_none()) {
         if let Some(url) = check.target_url.as_deref().or(check.details_url.as_deref()) {
             text.push_str(&format!("\n\n{} has its details at {url}", check.name()));
+        }
+    }
+    text
+}
+
+/// A check run's output, as the checks API gives it.
+#[derive(Debug, Default, Deserialize)]
+struct CheckRun {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    output: CheckOutput,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct CheckOutput {
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    summary: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct CheckRuns {
+    #[serde(default)]
+    check_runs: Vec<CheckRun>,
+}
+
+/// Why Mergify's merge queue took the PR out: the queue check's name, then
+/// what its output says, which is where Mergify writes the reason.
+fn queue_text(dir: &Path, pr: &Pr, queue: &Check) -> String {
+    let mut text = format!(
+        "Mergify's merge queue took #{} out: {}",
+        pr.number,
+        queue.name()
+    );
+    let said = pr.head_ref_oid.as_deref().and_then(|head| {
+        let path = format!("repos/{{owner}}/{{repo}}/commits/{head}/check-runs?per_page=100");
+        let listed: CheckRuns = serde_json::from_str(&gh(dir, &["api", &path]).ok()?).ok()?;
+        let run = listed
+            .check_runs
+            .into_iter()
+            .find(|run| run.name == queue.name())?;
+        let parts: Vec<String> = [run.output.title, run.output.summary]
+            .into_iter()
+            .flatten()
+            .map(|part| part.trim().to_string())
+            .filter(|part| !part.is_empty())
+            .collect();
+        (!parts.is_empty()).then(|| parts.join("\n\n"))
+    });
+    match said {
+        Some(said) => text.push_str(&format!("\n\n{}", ship::tail(&said, LOG_LINES))),
+        None => {
+            if let Some(url) = queue.url() {
+                text.push_str(&format!("\n\nIts details are at {url}"));
+            }
         }
     }
     text
@@ -867,6 +1062,16 @@ fn logs(args: &Value) -> Result<Value, Error> {
     if !pr.failed().is_empty() {
         parts.push(failure_text(dir, &pr));
     }
+    if let Some(queue) = pr.queue_failed() {
+        parts.push(queue_text(dir, &pr, queue));
+    }
+    if pr.conflicts() {
+        parts.push(format!(
+            "#{} conflicts with {}. Fetch it, merge it into this branch, resolve the conflicts \
+             and push.",
+            pr.number, pr.base_ref_name
+        ));
+    }
     if pr.review() == "CHANGES_REQUESTED" {
         parts.push(review_text(dir, &pr)?);
     }
@@ -982,6 +1187,73 @@ mod tests {
         assert_eq!(
             running.detail,
             ["checks 1 passed, 1 running", "review required"]
+        );
+    }
+
+    /// PRs whose checks come from Mergify and CodeRabbit as well as CI, and
+    /// one that conflicts with its base.
+    const SERVICES: &str = r#"[
+      {"number":40,"headRefName":"s/queued","state":"OPEN","reviewDecision":"APPROVED","baseRefName":"main","mergeStateStatus":"BLOCKED","statusCheckRollup":[
+        {"__typename":"CheckRun","name":"test","status":"COMPLETED","conclusion":"SUCCESS"},
+        {"__typename":"CheckRun","name":"Queue: Embarked in merge queue","status":"IN_PROGRESS","conclusion":"","detailsUrl":"https://dashboard.mergify.com/github/o/repo/r/queues"},
+        {"__typename":"CheckRun","name":"Mergify Merge Protections","status":"COMPLETED","conclusion":"SUCCESS"},
+        {"__typename":"StatusContext","context":"CodeRabbit","state":"SUCCESS"}]},
+      {"number":41,"headRefName":"s/ejected","state":"OPEN","reviewDecision":"APPROVED","statusCheckRollup":[
+        {"__typename":"CheckRun","name":"test","status":"COMPLETED","conclusion":"SUCCESS"},
+        {"__typename":"CheckRun","name":"Queue: Left the queue","status":"COMPLETED","conclusion":"FAILURE"}]},
+      {"number":42,"headRefName":"s/conflicts","state":"OPEN","reviewDecision":"REVIEW_REQUIRED","baseRefName":"main","mergeStateStatus":"DIRTY","autoMergeRequest":{"mergeMethod":"SQUASH"},"statusCheckRollup":[]},
+      {"number":43,"headRefName":"s/reviewing","state":"OPEN","reviewDecision":"","statusCheckRollup":[
+        {"__typename":"CheckRun","name":"test","status":"COMPLETED","conclusion":"SUCCESS"},
+        {"__typename":"CheckRun","name":"Mergify Merge Queue","status":"COMPLETED","conclusion":"NEUTRAL"},
+        {"__typename":"StatusContext","context":"CodeRabbit","state":"PENDING"}]}
+    ]"#;
+
+    #[test]
+    fn services_on_a_pr_are_read_apart_from_its_ci() {
+        let prs: Vec<Pr> = serde_json::from_str(SERVICES).unwrap();
+        let ships = matched(
+            prs,
+            &asked(&["s/queued", "s/ejected", "s/conflicts", "s/reviewing"]),
+        );
+        assert_eq!(
+            stages(&ships),
+            [
+                ("s/conflicts", Stage::Conflicts, "#42 conflicts"),
+                ("s/ejected", Stage::Failed, "#41 ✗ queue"),
+                ("s/queued", Stage::Queued, "#40 queued"),
+                ("s/reviewing", Stage::Review, "#43 review"),
+            ]
+        );
+        let detail = |branch: &str| {
+            ships
+                .iter()
+                .find(|s| s.branch == branch)
+                .unwrap()
+                .detail
+                .clone()
+        };
+        assert_eq!(
+            detail("s/queued"),
+            [
+                "checks 1 passed",
+                "review approved",
+                "mergify Queue: Embarked in merge queue: running",
+                "mergify Mergify Merge Protections: passed",
+                "coderabbit reviewed",
+            ]
+        );
+        assert_eq!(
+            detail("s/conflicts"),
+            ["review required", "conflicts with main", "auto-merge on"]
+        );
+        assert_eq!(
+            detail("s/reviewing"),
+            [
+                "checks 1 passed",
+                "mergify Mergify Merge Queue: waiting",
+                "coderabbit reviewing"
+            ],
+            "CodeRabbit reviewing is not CI still running"
         );
     }
 

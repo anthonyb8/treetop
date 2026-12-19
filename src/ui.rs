@@ -697,10 +697,10 @@ fn stage_style(stage: Stage) -> Style {
     let bold = Modifier::BOLD;
     match stage {
         Stage::CiFailed | Stage::Failed => fg(t.danger).add_modifier(bold),
-        Stage::Changes | Stage::Gate => fg(t.warning).add_modifier(bold),
+        Stage::Changes | Stage::Conflicts | Stage::Gate => fg(t.warning).add_modifier(bold),
         Stage::Merged => fg(t.special).add_modifier(bold),
         Stage::Approved => fg(t.success),
-        Stage::Review | Stage::Checks | Stage::Running => fg(t.info),
+        Stage::Review | Stage::Checks | Stage::Queued | Stage::Running => fg(t.info),
         Stage::Draft | Stage::Closed | Stage::Idle => fg(t.muted),
     }
 }
