@@ -1,7 +1,8 @@
 # Runs the checks the release build runs, on every pull request, so a change
 # is tested before it merges rather than only when a version bump lands. It
 # needs no secrets and only reads the repository, so it is safe on PRs from
-# forks. The job names, web and rust, are the required checks on main.
+# forks. The job names, web and rust, are the required checks on main;
+# windows runs alongside them.
 name: CI
 
 on:
@@ -36,6 +37,15 @@ jobs:
   # tests need no Node.
   rust:
     runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - run: cargo test --workspace --locked
+
+  # treetop builds and runs on Windows too, so a change made on Linux is
+  # tested there before it merges. The tests that drive stand-in programs
+  # written as sh scripts are Unix only and skip here.
+  windows:
+    runs-on: windows-2025
     steps:
       - uses: actions/checkout@v7.0.1
       - run: cargo test --workspace --locked
