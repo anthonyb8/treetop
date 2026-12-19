@@ -155,6 +155,12 @@ pub trait Backend: Send + Sync {
     fn fetch(&self, _url: &str) -> Result<Vec<u8>, String> {
         Err("this source's plugin cannot fetch images".into())
     }
+
+    /// Uploads `bytes`, an image called `name` of type `content_type`, for a
+    /// new issue's description, and returns the URL it is embedded by.
+    fn upload(&self, _name: &str, _content_type: &str, _bytes: &[u8]) -> Result<String, String> {
+        Err("this source's plugin cannot upload images".into())
+    }
 }
 
 /// A Linear source: an API key and the team its issues come from.
@@ -316,6 +322,12 @@ impl Backend for Linear {
 
     fn fetch(&self, url: &str) -> Result<Vec<u8>, String> {
         self.client()?.fetch(url).map_err(|err| err.message)
+    }
+
+    fn upload(&self, name: &str, content_type: &str, bytes: &[u8]) -> Result<String, String> {
+        self.client()?
+            .upload(name, content_type, bytes)
+            .map_err(|err| err.message)
     }
 }
 

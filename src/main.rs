@@ -17,6 +17,7 @@ mod cache;
 mod chat;
 mod child;
 mod cli;
+mod clipboard;
 mod coderabbit;
 mod config;
 mod diff;
@@ -25,6 +26,7 @@ mod github_plugin;
 mod guard;
 mod handoff;
 mod hook;
+mod issue_chat;
 mod jobs;
 mod keel;
 mod keeper;
@@ -158,6 +160,34 @@ fn is_window_chat(chat: &Chat, app: &App) -> bool {
             app::WindowTab::Shell => is_shell,
             _ => false,
         }
+}
+
+/// Starts a planning chat for the workspace at `checkout` off the screen's
+/// thread, an issue chat on `brief` when there is one, showing it on its way;
+/// the chat comes back on the receiver once it runs.
+fn start_planning(
+    app: &mut App,
+    checkout: &Path,
+    brief: Option<scratch::Brief>,
+) -> mpsc::Receiver<Result<scratch::Scratch, String>> {
+    app.opening = Some(Opening {
+        agent: if brief.is_some() {
+            "an issue chat"
+        } else {
+            "a planning chat"
+        }
+        .into(),
+        tree: app::SCRATCH.into(),
+        key: None,
+        failed: None,
+        leases: false,
+    });
+    let (done, result) = mpsc::channel();
+    let here = checkout.to_path_buf();
+    std::thread::spawn(move || {
+        let _ = done.send(scratch::start(Some(&here), brief.as_ref()));
+    });
+    result
 }
 
 /// Opens an agent's chat with the keys: a tree's in the window, its tree
@@ -424,6 +454,9 @@ fn run(
     let mut window_wants: (Option<(PathBuf, app::WindowTab)>, Instant) = (None, Instant::now());
     // A scratch chat starting, and those being deleted, off this thread.
     let mut starting_scratch: Option<mpsc::Receiver<Result<scratch::Scratch, String>>> = None;
+    // The clipboard being read for a paste, off the screen's thread, since
+    // its reader can take seconds.
+    let mut pasting: Option<mpsc::Receiver<Result<Option<clipboard::Image>, String>>> = None;
     // The chat starting is a planning chat, for where its outcome is said.
     let mut is_planning = false;
     // Events read ahead of a paste on Windows, taken before any new one.
@@ -717,6 +750,11 @@ fn run(
         }
         if app.is_quitting && app.active_jobs() == 0 {
             return Ok(Exit::Quit);
+        }
+        if let Some(pasted) = pasting.as_ref().and_then(|r| r.try_recv().ok()) {
+            pasting = None;
+            is_stale = true;
+            app.pasted_image(pasted);
         }
         if let Some(result) = starting_scratch.as_ref().and_then(|r| r.try_recv().ok()) {
             starting_scratch = None;
@@ -1167,20 +1205,25 @@ fn run(
             Outcome::Forget(path) => workspaces::forget(&path),
             Outcome::Scratches => app.open_scratch_menu(scratch::list()),
             Outcome::NewPlan => {
-                app.opening = Some(Opening {
-                    agent: "a planning chat".into(),
-                    tree: app::SCRATCH.into(),
-                    key: None,
-                    failed: None,
-                    leases: false,
-                });
-                let (done, result) = mpsc::channel();
-                let here = checkout.to_path_buf();
-                std::thread::spawn(move || {
-                    let _ = done.send(scratch::start(Some(&here)));
-                });
-                starting_scratch = Some(result);
+                starting_scratch = Some(start_planning(app, checkout, None));
                 is_planning = true;
+            }
+            Outcome::NewIssueChat { line, images } => {
+                let brief = issue_chat::brief(&line, &images, checkout, &assistant::treetop());
+                starting_scratch = Some(start_planning(app, checkout, Some(brief)));
+                is_planning = true;
+            }
+            // One paste at a time, so two never take the same number.
+            Outcome::PasteImage(_) if pasting.is_some() => {
+                app.message = Some("still reading the clipboard".into());
+            }
+            Outcome::PasteImage(number) => {
+                app.message = Some("reading the clipboard...".into());
+                let (done, result) = mpsc::channel();
+                std::thread::spawn(move || {
+                    let _ = done.send(clipboard::save_image(number));
+                });
+                pasting = Some(result);
             }
             Outcome::NewScratch => {
                 app.opening = Some(Opening {
@@ -1192,7 +1235,7 @@ fn run(
                 });
                 let (done, result) = mpsc::channel();
                 std::thread::spawn(move || {
-                    let _ = done.send(scratch::start(None));
+                    let _ = done.send(scratch::start(None, None));
                 });
                 starting_scratch = Some(result);
                 is_planning = false;
@@ -1418,9 +1461,24 @@ fn show(
     }
 }
 
+/// Where treetop is taken to have started: `dir` when `args` open with
+/// `-C <dir>`, as git's does, read from `here` and taken off them, else
+/// `here`. It lets an issue chat, which runs outside the repository, reach
+/// its tickets with one command its permissions can name.
+fn start_dir(args: &mut Vec<String>, here: PathBuf) -> PathBuf {
+    match args.as_slice() {
+        [flag, dir, ..] if flag == "-C" => {
+            let dir = here.join(dir);
+            args.drain(..2);
+            dir
+        }
+        _ => here,
+    }
+}
+
 fn main() -> Result<()> {
-    let start = std::env::current_dir()?;
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let start = start_dir(&mut args, std::env::current_dir()?);
     if let Some(answer) = cli::answer_anywhere(&args) {
         println!("{answer}");
         return Ok(());
@@ -1556,4 +1614,30 @@ fn restart(workspace: &Path) -> Result<()> {
         .current_dir(workspace)
         .exec();
     Err(err).with_context(|| format!("starting {}", exe.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    #[test]
+    fn dash_c_starts_treetop_in_its_dir_and_is_taken_off_the_command() {
+        let here = PathBuf::from("/tmp/scratch");
+        let words = |text: &str| -> Vec<String> { text.split(' ').map(String::from).collect() };
+        let mut args = words("-C /code/app tickets rail");
+        assert_eq!(
+            super::start_dir(&mut args, here.clone()),
+            PathBuf::from("/code/app")
+        );
+        assert_eq!(args, words("tickets rail"));
+        let mut args = words("-C app tickets");
+        assert_eq!(
+            super::start_dir(&mut args, here.clone()),
+            PathBuf::from("/tmp/scratch/app")
+        );
+        // Anywhere else it is a command's own word.
+        let mut args = words("send 4 -C");
+        assert_eq!(super::start_dir(&mut args, here.clone()), here);
+        assert_eq!(args, words("send 4 -C"));
+    }
 }

@@ -1,6 +1,6 @@
 //! treetop's commands that print and exit rather than open the screen:
-//! `status`, `send`, `dispatch`, `resume`, `return`, `guard`, `tickets` and
-//! `pick`.
+//! `status`, `send`, `dispatch`, `resume`, `return`, `guard`, `tickets`,
+//! `tickets new` and `pick`.
 //! They are how the assistant sees and steers the other agents, and work as
 //! well from any shell. Each reads only what it needs, so a call costs the assistant one
 //! small JSON read.
@@ -58,13 +58,17 @@ const USAGE: &str = "usage:
   treetop hook pre-tool-use        Claude Code's PreToolUse hook: holds an agent's
                                    shell commands to the guard
   treetop tickets [--mine] [words] this repository's open tickets, from its ticket source
+  treetop tickets new --title <t> --body <file> [--image <path>]...
+                                   file a ticket in that source, each image uploaded
+                                   and shown in its description
   treetop pick <ID>                pick a ticket up: an agent on it in a fresh tree
   treetop keys                     every action, where it is read, its keys,
                                    with the config's [keys], and what it does
   treetop keys --init              add every action to the config's [keys],
                                    commented out, to uncomment and change
   treetop plugins                  every plugin, built in or found, and what each is
-  treetop plugin <name>            answer one request on stdin as a built-in plugin";
+  treetop plugin <name>            answer one request on stdin as a built-in plugin
+  treetop -C <dir> <command>       run the command as if treetop started in dir";
 
 /// How long `send` waits for every message to go in.
 const SEND_TIMEOUT: Duration = Duration::from_secs(45);
@@ -144,6 +148,9 @@ pub fn run(args: &[String], checkout: &Path, start: &Path) -> Result<()> {
         [command, name] if command == "guard" => check(checkout, name, false, start),
         [command, name, flag] if command == "guard" && flag == "--in-tree" => {
             check(checkout, name, true, start)
+        }
+        [command, new, rest @ ..] if command == "tickets" && new == "new" => {
+            file_ticket(checkout, rest, start)
         }
         [command, rest @ ..] if command == "tickets" => tickets(checkout, rest),
         [command, id] if command == "pick" => pick(checkout, id),
@@ -644,6 +651,113 @@ fn tickets(checkout: &Path, args: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// What `tickets new` is given: the title, the file the description is in,
+/// and the images it shows, `[image 1]` first.
+#[derive(Debug, PartialEq, Eq)]
+struct Filing {
+    title: String,
+    body: PathBuf,
+    images: Vec<PathBuf>,
+}
+
+/// `tickets new`'s arguments, each path taken from `start`, where it was run.
+fn filing(args: &[String], start: &Path) -> Result<Filing> {
+    let (mut title, mut body, mut images) = (None, None, Vec::new());
+    let mut args = args.iter();
+    while let Some(flag) = args.next() {
+        let Some(value) = args.next() else {
+            bail!("{flag} takes a value\n{USAGE}");
+        };
+        match flag.as_str() {
+            "--title" => title = Some(value.trim().to_string()),
+            "--body" => body = Some(start.join(value)),
+            "--image" => images.push(start.join(value)),
+            _ => bail!("tickets new takes --title, --body and --image, not {flag}\n{USAGE}"),
+        }
+    }
+    let (Some(title), Some(body)) = (title.filter(|t| !t.is_empty()), body) else {
+        bail!("tickets new needs a --title and a --body\n{USAGE}");
+    };
+    Ok(Filing {
+        title,
+        body,
+        images,
+    })
+}
+
+/// The type of the image at `path`, by its extension, as Linear is told it.
+fn image_type(path: &Path) -> Result<&'static str> {
+    let extension = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase);
+    Ok(match extension.as_deref() {
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        _ => bail!("{}: not a PNG, JPEG, GIF or WebP image", path.display()),
+    })
+}
+
+/// `body` with each image in `urls` embedded wherever it says `[image N]`,
+/// N counting from 1, or added at its end where it never does.
+fn embed(body: &str, urls: &[String]) -> String {
+    let mut body = body.trim_end().to_string();
+    for (at, url) in urls.iter().enumerate() {
+        let name = format!("image {}", at + 1);
+        let shown = format!("![{name}]({url})");
+        let named = format!("[{name}]");
+        if body.contains(&named) {
+            body = body.replace(&named, &shown);
+        } else {
+            body.push_str(&format!("\n\n{shown}"));
+        }
+    }
+    body
+}
+
+/// Files a ticket in the repository's own source, as `tickets new` is given
+/// it, uploading its images first so a refused one files nothing, and
+/// prints its id and URL.
+fn file_ticket(checkout: &Path, args: &[String], start: &Path) -> Result<()> {
+    let filing = filing(args, start)?;
+    let body = std::fs::read_to_string(&filing.body)
+        .map_err(|err| anyhow::anyhow!("{}: {err}", filing.body.display()))?;
+    let source = crate::tickets::own(checkout).map_err(anyhow::Error::msg)?;
+    let team = match source.team().map_err(anyhow::Error::msg)? {
+        Some(team) => team,
+        None => bail!("{}: {}", source.name(), issues::READ_ONLY),
+    };
+    let mut urls = Vec::new();
+    for path in &filing.images {
+        let content_type = image_type(path)?;
+        let bytes =
+            std::fs::read(path).map_err(|err| anyhow::anyhow!("{}: {err}", path.display()))?;
+        let name = path
+            .file_name()
+            .map_or_else(|| "image".into(), |n| n.to_string_lossy().into_owned());
+        let url = source
+            .upload(&name, content_type, &bytes)
+            .map_err(|err| anyhow::anyhow!("{}: {err}", path.display()))?;
+        urls.push(url);
+    }
+    let description = embed(&body, &urls);
+    let new = linear::NewIssue {
+        team_id: team.id.clone(),
+        title: filing.title,
+        description: (!description.trim().is_empty()).then_some(description),
+        ..linear::NewIssue::default()
+    };
+    let issue = source.create(&new).map_err(anyhow::Error::msg)?;
+    println!(
+        "filed {} {}",
+        issue.id,
+        issue.url.as_deref().unwrap_or_default()
+    );
+    Ok(())
+}
+
 /// Picks ticket `id` up as Enter on it does: an agent on it in a fresh tree,
 /// unless a tree already has it.
 fn pick(checkout: &Path, id: &str) -> Result<()> {
@@ -786,6 +900,59 @@ mod tests {
     use crate::reports::State;
     #[cfg(unix)]
     use crate::sidecar::Sidecar;
+
+    #[test]
+    fn tickets_new_takes_a_title_a_body_and_images_in_order_from_where_it_ran() {
+        let args = [
+            "--title",
+            " Ranked is blank ",
+            "--body",
+            "draft.md",
+            "--image",
+            "/s/1.png",
+            "--image",
+            "2.png",
+        ]
+        .map(String::from);
+        assert_eq!(
+            filing(&args, Path::new("/here")).unwrap(),
+            Filing {
+                title: "Ranked is blank".into(),
+                body: PathBuf::from("/here/draft.md"),
+                images: vec![PathBuf::from("/s/1.png"), PathBuf::from("/here/2.png")],
+            }
+        );
+        for wrong in [
+            &["--title", "x"][..],
+            &["--body", "b.md"],
+            &["--title", " ", "--body", "b.md"],
+            &["--title", "x", "--body"],
+            &["--title", "x", "--body", "b.md", "--label", "bug"],
+        ] {
+            let args: Vec<String> = wrong.iter().map(|a| a.to_string()).collect();
+            assert!(filing(&args, Path::new("/here")).is_err(), "{wrong:?}");
+        }
+        assert!(image_type(Path::new("shot.PNG")).is_ok_and(|t| t == "image/png"));
+        assert!(image_type(Path::new("notes.txt")).is_err());
+    }
+
+    #[test]
+    fn each_image_shows_where_the_body_names_it_else_at_its_end() {
+        let urls = ["https://u/1.png", "https://u/2.png"].map(String::from);
+        assert_eq!(
+            embed("## Evidence\n[image 2] then [image 1]\n", &urls),
+            "## Evidence\n![image 2](https://u/2.png) then ![image 1](https://u/1.png)"
+        );
+        assert_eq!(
+            embed("Blank after a switch.", &urls[..1]),
+            "Blank after a switch.\n\n![image 1](https://u/1.png)"
+        );
+        assert_eq!(
+            embed("[image 1] before, [image 1] after", &urls[..1]),
+            "![image 1](https://u/1.png) before, ![image 1](https://u/1.png) after",
+            "named twice, shown twice"
+        );
+    }
 
     /// `treetop status` and the phone both ask this; each merged ticket is
     /// read in the source it came from.
