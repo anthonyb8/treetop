@@ -5,7 +5,7 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use linear::{Issue, Link};
+use linear::{Detail, Issue, Link};
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -1170,92 +1170,11 @@ impl Screen {
                 fields(issue, p),
                 Line::default(),
             ])],
-            Some(host) => vec![
-                Part::Text(field_rows(issue, host, &self.keys, p)),
-                Part::Rule,
-                Part::Text(vec![Line::default()]),
-            ],
+            Some(host) => head_parts(issue, host, &self.keys, p),
         };
-        let Some(detail) = self.detail() else {
-            parts.push(Part::Text(vec![Line::styled("reading...", fg(p.muted))]));
-            return parts;
-        };
-        let targets = self.targets();
-        let links: Vec<(usize, &Link)> = targets
-            .iter()
-            .enumerate()
-            .filter_map(|(at, t)| match t {
-                Target::Issue(link) => Some((at, link)),
-                Target::Image { .. } => None,
-            })
-            .collect();
-        if !links.is_empty() {
-            parts.push(Part::Text(vec![Line::styled(
-                "Linked issues",
-                fg(p.muted).add_modifier(Modifier::BOLD),
-            )]));
-            for (at, link) in links {
-                parts.push(Part::Row(link_line(link, self.target == Some(at), p), at));
-            }
-            parts.push(Part::Text(vec![Line::default()]));
-        }
-        // An image is found among the targets by its URL, so Tab and a
-        // click reach it.
-        let image_at = |url: &str| {
-            targets
-                .iter()
-                .position(|t| matches!(t, Target::Image { url: u, .. } if u == url))
-        };
-        let markdown_parts = |text: &str, parts: &mut Vec<Part>| {
-            for piece in markdown::pieces(text, p) {
-                match piece {
-                    Piece::Lines(lines) => parts.push(Part::Text(lines)),
-                    Piece::Image { url, alt } => match image_at(&url) {
-                        Some(at) => parts.push(Part::Image {
-                            target: at,
-                            url,
-                            alt,
-                        }),
-                        None => parts.push(Part::Text(vec![markdown::image_line(&alt, p)])),
-                    },
-                }
-                parts.push(Part::Text(vec![Line::default()]));
-            }
-        };
-        match detail
-            .issue
-            .description
-            .as_deref()
-            .filter(|d| !d.trim().is_empty())
-        {
-            Some(text) => markdown_parts(text, &mut parts),
-            None => parts.push(Part::Text(vec![
-                Line::styled("no description", fg(p.muted).add_modifier(Modifier::ITALIC)),
-                Line::default(),
-            ])),
-        }
-        if !detail.comments.is_empty() {
-            parts.push(Part::Text(vec![Line::styled(
-                format!("── {} comment(s) ", detail.comments.len()),
-                fg(p.border),
-            )]));
-        }
-        for comment in &detail.comments {
-            parts.push(Part::Text(vec![
-                Line::default(),
-                Line::from(vec![
-                    Span::styled(
-                        comment.author.clone(),
-                        fg(p.title).add_modifier(Modifier::BOLD),
-                    ),
-                    Span::styled(format!("  {}", age(&comment.created_at)), fg(p.muted)),
-                ]),
-            ]));
-            markdown_parts(&comment.body, &mut parts);
-        }
-        while matches!(parts.last(), Some(Part::Text(lines)) if lines.iter().all(|l| l.width() == 0))
-        {
-            parts.pop();
+        match self.detail() {
+            Some(detail) => parts.extend(body_parts(detail, &self.targets(), self.target, p)),
+            None => parts.push(Part::Text(vec![Line::styled("reading...", fg(p.muted))])),
         }
         parts
     }
@@ -1525,6 +1444,137 @@ impl Part {
 const INLINE_GROWTH: f64 = 2.0;
 
 /// The most rows an image in the text takes, so the text around it shows.
+/// [1]'s head on the panels: a row for each field, then a rule.
+fn head_parts(issue: &Issue, host: &dyn Host, keys: &Keys, p: &Palette) -> Vec<Part> {
+    vec![
+        Part::Text(field_rows(issue, host, keys, p)),
+        Part::Rule,
+        Part::Text(vec![Line::default()]),
+    ]
+}
+
+/// What `detail` says under the head: the issues it leads to, `target` the
+/// one Tab is on, its description with its images, and its comments.
+fn body_parts(
+    detail: &Detail,
+    targets: &[Target],
+    target: Option<usize>,
+    p: &Palette,
+) -> Vec<Part> {
+    let mut parts = Vec::new();
+    let links: Vec<(usize, &Link)> = targets
+        .iter()
+        .enumerate()
+        .filter_map(|(at, t)| match t {
+            Target::Issue(link) => Some((at, link)),
+            Target::Image { .. } => None,
+        })
+        .collect();
+    if !links.is_empty() {
+        parts.push(Part::Text(vec![Line::styled(
+            "Linked issues",
+            fg(p.muted).add_modifier(Modifier::BOLD),
+        )]));
+        for (at, link) in links {
+            parts.push(Part::Row(link_line(link, target == Some(at), p), at));
+        }
+        parts.push(Part::Text(vec![Line::default()]));
+    }
+    // An image is found among the targets by its URL, so Tab and a click
+    // reach it.
+    let image_at = |url: &str| {
+        targets
+            .iter()
+            .position(|t| matches!(t, Target::Image { url: u, .. } if u == url))
+    };
+    let markdown_parts = |text: &str, parts: &mut Vec<Part>| {
+        for piece in markdown::pieces(text, p) {
+            match piece {
+                Piece::Lines(lines) => parts.push(Part::Text(lines)),
+                Piece::Image { url, alt } => match image_at(&url) {
+                    Some(at) => parts.push(Part::Image {
+                        target: at,
+                        url,
+                        alt,
+                    }),
+                    None => parts.push(Part::Text(vec![markdown::image_line(&alt, p)])),
+                },
+            }
+            parts.push(Part::Text(vec![Line::default()]));
+        }
+    };
+    match detail
+        .issue
+        .description
+        .as_deref()
+        .filter(|d| !d.trim().is_empty())
+    {
+        Some(text) => markdown_parts(text, &mut parts),
+        None => parts.push(Part::Text(vec![
+            Line::styled("no description", fg(p.muted).add_modifier(Modifier::ITALIC)),
+            Line::default(),
+        ])),
+    }
+    if !detail.comments.is_empty() {
+        parts.push(Part::Text(vec![Line::styled(
+            format!("── {} comment(s) ", detail.comments.len()),
+            fg(p.border),
+        )]));
+    }
+    for comment in &detail.comments {
+        parts.push(Part::Text(vec![
+            Line::default(),
+            Line::from(vec![
+                Span::styled(
+                    comment.author.clone(),
+                    fg(p.title).add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(format!("  {}", age(&comment.created_at)), fg(p.muted)),
+            ]),
+        ]));
+        markdown_parts(&comment.body, &mut parts);
+    }
+    while matches!(parts.last(), Some(Part::Text(lines)) if lines.iter().all(|l| l.width() == 0)) {
+        parts.pop();
+    }
+    parts
+}
+
+/// `parts` as lines `width` wide, for a program that draws them itself:
+/// the rule across, each image a line naming it.
+fn part_lines(parts: Vec<Part>, width: u16, p: &Palette) -> Vec<Line<'static>> {
+    parts
+        .into_iter()
+        .flat_map(|part| match part {
+            Part::Text(lines) => lines,
+            Part::Row(line, _) => vec![line],
+            Part::Rule => vec![Line::styled("─".repeat(usize::from(width)), fg(p.border))],
+            Part::Image { alt, .. } => vec![markdown::image_line(&alt, p)],
+        })
+        .collect()
+}
+
+/// The head of an issue as [1] on the panels has it, `width` wide, for the
+/// program to show an issue the same elsewhere: a row for each field, with
+/// `keys`' key that picks it up, then a rule.
+pub fn issue_head(
+    issue: &Issue,
+    host: &dyn Host,
+    keys: &Keys,
+    width: u16,
+    p: &Palette,
+) -> Vec<Line<'static>> {
+    part_lines(head_parts(issue, host, keys, p), width, p)
+}
+
+/// What `detail` says under [1]'s head on the panels, `width` wide, for the
+/// program to show an issue the same elsewhere: the issues it leads to,
+/// its description and its comments, each image a line naming it.
+pub fn issue_body(detail: &Detail, width: u16, p: &Palette) -> Vec<Line<'static>> {
+    let targets = crate::targets::targets(detail);
+    part_lines(body_parts(detail, &targets, None, p), width, p)
+}
+
 fn image_rows(inner: Rect) -> u16 {
     inner.height.saturating_sub(4).max(6)
 }
