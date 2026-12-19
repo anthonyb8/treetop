@@ -2723,12 +2723,12 @@ pub fn floats(app: &App, is_popup: bool, screen: Rect) -> bool {
     is_popup || app.is_window_focused && (app.is_issues || window_chat_area(app, screen).is_none())
 }
 
-/// Inside the window: its tab bar, then where its chat or info goes.
 /// The window shows its tabs over every tab but the issue's.
 fn has_tab_row(pane: &Pane) -> bool {
     pane.tab != WindowTab::Issue
 }
 
+/// Inside the window: its tab bar, then where its chat or info goes.
 fn window_areas(area: Rect) -> [Rect; 2] {
     let inner = Block::bordered().inner(area);
     Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(inner)

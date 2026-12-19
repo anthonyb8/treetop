@@ -1443,7 +1443,6 @@ impl Part {
 /// screen. On the whole screen an image grows as large as fits.
 const INLINE_GROWTH: f64 = 2.0;
 
-/// The most rows an image in the text takes, so the text around it shows.
 /// [1]'s head on the panels: a row for each field, then a rule.
 fn head_parts(issue: &Issue, host: &dyn Host, keys: &Keys, p: &Palette) -> Vec<Part> {
     vec![
@@ -1575,6 +1574,7 @@ pub fn issue_body(detail: &Detail, width: u16, p: &Palette) -> Vec<Line<'static>
     part_lines(body_parts(detail, &targets, None, p), width, p)
 }
 
+/// The most rows an image in the text takes, so the text around it shows.
 fn image_rows(inner: Rect) -> u16 {
     inner.height.saturating_sub(4).max(6)
 }
