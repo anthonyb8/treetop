@@ -892,6 +892,10 @@ pub struct App {
     /// [3] Issues' cursor in each tree's list: the issue it is on; on the
     /// first until it moves.
     issue_cursor: HashMap<PathBuf, Key>,
+    /// [3] shows Ranked, what to start next, in place of the tree's issues.
+    pub is_ranked: bool,
+    /// [3] Ranked's issues and cursor.
+    pub ranking: crate::ranking::Ranking,
     /// When a comment refused was last put back in its box by itself.
     comment_reopened: Option<Instant>,
     /// The status list open over the panels, and whose it is.
@@ -1960,6 +1964,10 @@ impl App {
 
     /// Moves [3] Issues' cursor `by` lines, stopping at either end.
     fn move_issue_cursor(&mut self, by: isize) {
+        if self.is_ranked {
+            self.ranking.step(by);
+            return;
+        }
         let Some(tree) = self.window_tree() else {
             return;
         };
@@ -1974,6 +1982,10 @@ impl App {
 
     /// Puts [3] Issues' cursor on its `at`th line, if it has one.
     pub fn put_issue_cursor(&mut self, at: usize) {
+        if self.is_ranked {
+            self.ranking.at = at;
+            return;
+        }
         let Some(tree) = self.window_tree() else {
             return;
         };
@@ -1984,8 +1996,12 @@ impl App {
     }
 
     /// The issue under [3] Issues' cursor, which the issue tab shows and
-    /// its actions are of: the tree's own until the cursor moves.
+    /// its actions are of: the tree's own until the cursor moves. With [3]
+    /// on Ranked and the panel, the one under Ranked's cursor.
     pub fn shown_issue(&self) -> Option<Key> {
+        if self.is_ranked && self.panel == Panel::Issues {
+            return self.ranking.selected().map(|ranked| ranked.key());
+        }
         let rows = self.issue_rows(self.window_tree()?);
         rows.get(self.issue_at(&rows)).map(|row| row.key.clone())
     }
@@ -1999,6 +2015,7 @@ impl App {
             .iter()
             .flat_map(|tree| self.issues_on(tree))
             .chain(self.shown_issue())
+            .chain(self.ranking.issues.iter().map(|ranked| ranked.key()))
             .collect();
         self.tree_issues.wanted(&keys)
     }
@@ -2201,6 +2218,36 @@ impl App {
         Some(Outcome::Continue)
     }
 
+    /// `p` on [3] Ranked: picks the issue under its cursor up into a fresh
+    /// tree, or says what it waits on.
+    fn pick_ranked(&mut self) -> Outcome {
+        let (Some(ranked), Some(source)) = (self.ranking.selected(), self.tree_issues.own.clone())
+        else {
+            self.message = Some("no issue to pick up".into());
+            return Outcome::Continue;
+        };
+        let id = ranked.issue.id.clone();
+        if self.tree_of_ticket(&id).is_none()
+            && let Some(by) = ranked.blocked_by.first()
+        {
+            self.message = Some(format!("{id} waits on {by}; pick that up first"));
+            return Outcome::Continue;
+        }
+        self.pick_and_land(id, source)
+    }
+
+    /// [3]'s own actions: `ranked` swaps the tree's issues for Ranked and
+    /// back, and on Ranked `rank_again` and `pick_up`. None for any other.
+    fn rank_by(&mut self, key: &KeyEvent) -> Option<Outcome> {
+        match self.keymap.action(Context::Linear, key)? {
+            Action::Ranked => self.is_ranked = !self.is_ranked,
+            Action::RankAgain if self.is_ranked => self.ranking.ask(),
+            Action::PickUp if self.is_ranked => return Some(self.pick_ranked()),
+            _ => return None,
+        }
+        Some(Outcome::Continue)
+    }
+
     /// [3] Issues' keys: j and k move its cursor, Enter shows the issue
     /// under it in the window, its own actions are of that issue, and a key
     /// that acts on a tree, or marks one, does nothing. None for a key it
@@ -2215,7 +2262,7 @@ impl App {
             return None;
         }
         // Read before the plain keys, so one moved onto Ctrl or Alt counts.
-        if let Some(outcome) = self.edit_issue_by(&key) {
+        if let Some(outcome) = self.edit_issue_by(&key).or_else(|| self.rank_by(&key)) {
             return Some(outcome);
         }
         match self.keymap.action(Context::Trees, &key) {

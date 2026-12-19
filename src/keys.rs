@@ -166,6 +166,8 @@ actions! {
     IssueStatus "issue_status" [Linear, Issues] ["s"] "Set the issue's status";
     IssueComment "issue_comment" [Linear, Issues] ["c"] "Comment on the issue";
     OpenIssue "open_issue" [Linear] ["O"] "Open the issue in the browser";
+    Ranked "ranked" [Linear] ["r"] "Show what to start next, ranked, or the tree's issues again";
+    RankAgain "rank_again" [Linear] ["R"] "Read and rank the issues again";
 
     Leave "leave" [Window, Diff, Pr] ["q"] "Give the keys back";
 
@@ -191,7 +193,7 @@ actions! {
     IssueMine "issue_mine" [Issues] ["m"] "Mine, or everyone's";
     IssueReload "issue_reload" [Issues] ["r"] "Read the issues again";
     IssueSource "issue_source" [Issues] ["w"] "The next issue source";
-    PickUp "pick_up" [Issues] ["p"] "Pick the issue up: an agent on it in a fresh tree";
+    PickUp "pick_up" [Linear, Issues] ["p"] "Pick the issue up: an agent on it in a fresh tree";
 }
 
 /// Keys no action can take, with what they do and where. Every screen

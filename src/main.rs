@@ -39,6 +39,7 @@ mod plugin;
 mod pool;
 mod popup;
 mod pr_view;
+mod ranking;
 mod refresh;
 mod reports;
 mod scratch;
@@ -330,6 +331,8 @@ fn choices() -> Vec<Choice> {
 /// A read of the trees' issues: all of them, or one's text and comments.
 enum IssueRead {
     All(tree_issues::Read),
+    /// [3] Ranked's issues, read and ranked.
+    Ranked(std::result::Result<ranking::Read, String>),
     One(
         tree_issues::Key,
         std::result::Result<Box<linear::Detail>, String>,
@@ -520,6 +523,7 @@ fn run(
             is_stale = true;
             match read {
                 IssueRead::All(read) => app.tree_issues.apply(read),
+                IssueRead::Ranked(read) => app.ranking.apply(read),
                 IssueRead::One(key, read) => app.tree_issues.apply_detail(key, read),
                 IssueRead::Project(key, read) => app.apply_project_read(key, read),
             }
@@ -547,6 +551,18 @@ fn run(
                 let read = tree_issues::read(wanted, at, |name| tickets::named(name, &here));
                 let _ = done.send(IssueRead::All(read));
             });
+        }
+        // Only while [3] shows them, since a ranking asks a model.
+        if app.is_ranked && !app.is_issues && app.ranking.wanted() {
+            let done = issue_reads_done.clone();
+            let here = checkout.to_path_buf();
+            let last = app.ranking.answer.clone();
+            std::thread::spawn(move || {
+                let read = tickets::named(None, &here)
+                    .and_then(|backend| ranking::read(backend.as_ref(), last));
+                let _ = done.send(IssueRead::Ranked(read));
+            });
+            is_stale = true;
         }
         if let Some(key) = app.wanted_detail() {
             let done = issue_reads_done.clone();
