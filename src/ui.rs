@@ -3398,16 +3398,28 @@ fn draw_picker(frame: &mut Frame, app: &App, picker: &Picker) {
         .saturating_add(2);
     let area = popup::centered(screen, width, height);
     let keys: &[(&str, &str)] = match picker.query {
+        None if picker.is_adding => &[
+            ("↑↓", "move"),
+            ("Enter", "add and switch"),
+            ("/", "narrow"),
+            ("Esc", "close"),
+        ],
         None => &[
             ("j/k", "move"),
             ("Enter l", "switch"),
+            ("a", "add"),
+            ("d", "remove"),
             ("/", "narrow"),
             ("Esc h", "close"),
         ],
         Some(_) => &[("↑↓", "move"), ("Enter", "switch"), ("Esc", "all")],
     };
     let mut title = vec![Span::styled(
-        " Workspaces ",
+        if picker.is_adding {
+            " Add a repository "
+        } else {
+            " Workspaces "
+        },
         fg(t.title).add_modifier(Modifier::BOLD),
     )];
     if let Some(query) = &picker.query {
@@ -3430,6 +3442,7 @@ fn draw_picker(frame: &mut Frame, app: &App, picker: &Picker) {
             let is_here = choice.checkout == app.checkout;
             let held = match choice.trees {
                 Some((held, free)) => format!("{held} held · {free} free"),
+                None if picker.is_adding => "git repository".into(),
                 None => "not listed yet".into(),
             };
             Row::new(vec![

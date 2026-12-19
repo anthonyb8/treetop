@@ -931,13 +931,16 @@ prompt = "Work on {id}: {title}\n\n{description}\n\n{url}"
 
 A workspace is a repository with a treehouse pool, shown by its main checkout.
 `w`, or in the panels a click on the project's name in [2] Trees' title, opens a list of every repository treetop has been opened in, most recent first, with how many trees each holds and has free, and the one on screen marked; `/` narrows it by name; the cursor starts on the last other one, so `w` and Enter go back and forth between two.
-Enter or `l` switches the whole screen to that pool, Esc or `h` closes the list, and the badge at the end of the bottom bar names the workspace on screen.
+Enter or `l` switches the whole screen to that pool, `d` takes a repository other than the one on screen off the list and leaves its files alone, Esc or `h` closes the list, and the badge at the end of the bottom bar names the workspace on screen.
 
-treetop adds a repository to the list the first time it is opened there, so run it once in each pooled repository to make it a workspace.
+treetop adds a repository to the list the first time it is opened there.
+To add one from inside treetop, press `a` in the list: it lists the git repositories in your home folder and one level under it, and Enter switches to the one picked, which adds it.
+treehouse needs no setup in a repository, so nothing is written there.
 The list lives in `$XDG_CACHE_HOME/treetop/workspaces.json` (else `~/.cache/treetop`); a repository that has been deleted drops off it.
 treetop never scans treehouse's own directories for pools, keeping to treehouse's CLI.
 
 A switch waits while an action is running in the pool on screen.
+A workspace you come back to in the same treetop is as you left it: the screen, board, panel, window tab, filter, folds and the tree under the cursor.
 The chats left open in the old pool are ended, which leaves their agents running.
 Each workspace has its own assistant; a stopped one is only ever taken up again in the pool it works in.
 
