@@ -3224,7 +3224,7 @@ pub fn click(
         let inner = Block::bordered().inner(windows.linear);
         if inner.contains(at) {
             app.is_window_focused = false;
-            app.panel = Panel::Issues;
+            app.focus_panel(Panel::Issues);
             let (_, places) = issue_list(app, usize::from(inner.width), true);
             let top = issue_top(app, &places, usize::from(inner.height));
             let line = top + usize::from(at.y - inner.y);
