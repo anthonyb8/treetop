@@ -14,7 +14,12 @@ use anyhow::{Context, Result, anyhow};
 /// Runs the user's shell in the tree. treetop's own cwd stays in the main
 /// checkout, so a later return or destroy of this tree never hits treetop.
 pub fn shell(path: &Path) {
-    let shell = std::env::var_os("SHELL").unwrap_or_else(|| "sh".into());
+    let fallback = if cfg!(windows) {
+        "powershell.exe"
+    } else {
+        "sh"
+    };
+    let shell = std::env::var_os("SHELL").unwrap_or_else(|| fallback.into());
     eprintln!("treetop: shell in {}; exit to come back", path.display());
     match Command::new(shell).current_dir(path).status() {
         Ok(status) if !status.success() => eprintln!("shell exited with {status}"),
@@ -150,11 +155,14 @@ fn has_desktop() -> bool {
             .any(|name| std::env::var_os(name).is_some_and(|v| !v.is_empty()))
 }
 
-/// Opens `url` with the desktop's opener, `open` on macOS and `xdg-open`
-/// elsewhere, detached from the terminal treetop draws on.
+/// Opens `url` with the desktop's opener, `open` on macOS, `explorer` on
+/// Windows (the default browser) and `xdg-open` elsewhere, detached from
+/// the terminal treetop draws on.
 fn open_in_browser(url: &str) -> Result<()> {
     let opener = if cfg!(target_os = "macos") {
         "open"
+    } else if cfg!(windows) {
+        "explorer"
     } else {
         "xdg-open"
     };
@@ -262,7 +270,8 @@ fn base64(bytes: &[u8]) -> String {
     out
 }
 
-#[cfg(test)]
+// These tests drive fake programs written as sh scripts.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

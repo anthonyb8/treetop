@@ -332,7 +332,8 @@ pub fn backends(checkout: &Path) -> Result<(Vec<Arc<dyn Backend>>, Own), String>
     Ok((backends, own))
 }
 
-#[cfg(test)]
+// These tests drive fake programs written as sh scripts.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

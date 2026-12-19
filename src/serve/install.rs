@@ -94,7 +94,7 @@ fn unit_path() -> Result<PathBuf> {
     let config = std::env::var_os("XDG_CONFIG_HOME")
         .filter(|dir| !dir.is_empty())
         .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| Path::new(&home).join(".config")))
+        .or_else(|| std::env::home_dir().map(|home| Path::new(&home).join(".config")))
         .context("neither XDG_CONFIG_HOME nor HOME is set")?;
     Ok(config
         .join("systemd")

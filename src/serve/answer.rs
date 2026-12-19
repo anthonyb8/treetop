@@ -252,6 +252,20 @@ mod tests {
 
     use std::path::Path;
 
+    /// The shell the stand-in sessions run in. On Windows a bare `bash`
+    /// finds WSL's in System32 first, which cannot see these files, so the
+    /// tests use Git for Windows' bash, which treetop's install needs anyway.
+    const BASH: &str = if cfg!(windows) {
+        "C:/Program Files/Git/bin/bash.exe"
+    } else {
+        "bash"
+    };
+
+    /// `path` as the stand-in's shell reads it, for single quotes.
+    fn in_shell(path: &Path) -> String {
+        path.display().to_string().replace('\\', "/")
+    }
+
     /// What Claude Code's plugin says its screen looks like.
     fn hints() -> Screen {
         Screen {
@@ -275,10 +289,10 @@ mod tests {
             "box() {{ printf '\\033[2J\\033[H────\\n❯ \\n────\\n'; }}; \
              stty raw -echo; {first}; \
              key=$(dd bs=1 count=1 2>/dev/null | od -An -tx1 | tr -d ' '); \
-             printf '%s' \"$key\" > {out}; box; sleep 30",
-            out = out.display()
+             printf '%s' \"$key\" > '{out}'; box; sleep 30",
+            out = in_shell(out)
         );
-        vec!["bash".into(), "-c".into(), script]
+        vec![BASH.into(), "-c".into(), script]
     }
 
     fn scratch(name: &str) -> std::path::PathBuf {
@@ -301,8 +315,8 @@ mod tests {
     fn showing(screen: &str) -> Vec<String> {
         let path = scratch(&format!("screen-{}", screen.len()));
         std::fs::write(&path, screen).unwrap();
-        let script = format!("stty raw -echo; cat {}; sleep 30", path.display());
-        vec!["bash".into(), "-c".into(), script]
+        let script = format!("stty raw -echo; cat '{}'; sleep 30", in_shell(&path));
+        vec![BASH.into(), "-c".into(), script]
     }
 
     /// The top of the screen: the conversation, with a numbered list of its

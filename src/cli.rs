@@ -624,13 +624,16 @@ fn give_back(checkout: &Path, name: &str, start: &Path) -> Result<()> {
 mod tests {
     use super::*;
     use crate::agents::{Agent, Source, Status};
+    #[cfg(unix)]
     use crate::jobs::tests::{in_process_of_its_own, tracker_fixture};
     use crate::reports::State;
+    #[cfg(unix)]
     use crate::sidecar::Sidecar;
 
     /// `treetop status` and the phone both ask this; each merged ticket is
     /// read in the source it came from.
     #[test]
+    #[cfg(unix)]
     fn a_merge_readies_tickets_in_the_source_of_the_ticket_that_merged() {
         let root = tracker_fixture("status-ready");
         if !in_process_of_its_own(

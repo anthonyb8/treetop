@@ -16,7 +16,7 @@ mod holder;
 mod procs;
 
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use serde::Deserialize;
 use serde_json::json;
@@ -118,7 +118,7 @@ pub struct Agent {
 type Sighting = (PathBuf, Agent);
 
 fn is_alive(pid: u32) -> bool {
-    Path::new(&format!("/proc/{pid}")).exists()
+    crate::live::stat(pid).is_some()
 }
 
 /// An agent plugin's sighting as an agent, where it works.
@@ -276,6 +276,7 @@ fn place(
 mod tests {
     use super::*;
     use crate::pool::parse;
+    use std::path::Path;
 
     fn agent(name: &str, pid: u32, source: Source) -> Agent {
         Agent {

@@ -5,6 +5,7 @@
 //! it started is left behind.
 
 use std::io::{self, Read, Write};
+#[cfg(unix)]
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver};
@@ -53,6 +54,27 @@ fn drain(mut pipe: impl Read + Send + 'static) -> Receiver<Vec<u8>> {
     rx
 }
 
+/// Windows has no process groups to signal: `taskkill /T` ends the child
+/// and every process it started.
+// shortcut: it finds them through the child, so one left behind by a child
+// that has already exited lives on; use a job object if that bites.
+#[cfg(windows)]
+fn kill_group(child: &mut Child) {
+    let _ = Command::new("taskkill")
+        .args(["/T", "/F", "/PID", &child.id().to_string()])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[cfg(windows)]
+fn spawn(command: &mut Command, _deadline: Instant) -> io::Result<Child> {
+    command.spawn()
+}
+
+#[cfg(unix)]
 fn kill_group(child: &mut Child) {
     // The child leads its own group, so this reaches whatever it started.
     if let Ok(pid) = i32::try_from(child.id()) {
@@ -65,6 +87,7 @@ fn kill_group(child: &mut Child) {
 /// for writing, because it is being installed or because another thread
 /// forked while writing it, is busy for a moment, so that is retried until
 /// `deadline`.
+#[cfg(unix)]
 fn spawn(command: &mut Command, deadline: Instant) -> io::Result<Child> {
     loop {
         match command.process_group(0).spawn() {
@@ -159,7 +182,9 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("treetop-child-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let marker = dir.join("survived");
-        let script = format!("(sleep 1; touch {}) & sleep 30", marker.display());
+        // As sh reads a path, on Windows too.
+        let path = marker.display().to_string().replace('\\', "/");
+        let script = format!("(sleep 1; touch '{path}') & sleep 30");
         let started = Instant::now();
         let ran = run(&mut sh(&script), None, Duration::from_millis(200)).unwrap();
         assert_eq!(ran.end, End::TimedOut);
@@ -173,7 +198,8 @@ mod tests {
         let ran = run(
             &mut sh("sleep 30 & echo hi"),
             None,
-            Duration::from_millis(300),
+            // Long enough for a shell to start on a busy Windows machine.
+            Duration::from_secs(1),
         )
         .unwrap();
         assert!(matches!(ran.end, End::HeldOpen(status) if status.success()));

@@ -2740,6 +2740,19 @@ impl App {
                 }
                 Some((agent.attach.clone()?, agent.name.clone(), tree.name.clone()))
             }
+            #[cfg(windows)]
+            WindowTab::Shell => {
+                // A single-quoted PowerShell string takes a quote doubled.
+                let dir = tree.path.display().to_string().replace('\'', "''");
+                let go = format!("Set-Location -LiteralPath '{dir}'");
+                let command = ["powershell.exe", "-NoLogo", "-NoExit", "-Command", &go];
+                Some((
+                    command.map(String::from).to_vec(),
+                    SHELL.into(),
+                    tree.name.clone(),
+                ))
+            }
+            #[cfg(unix)]
             WindowTab::Shell => {
                 let dir = tree.path.display().to_string().replace('\'', "'\\''");
                 let command = format!("cd '{dir}' && exec \"${{SHELL:-sh}}\"");
@@ -3966,7 +3979,9 @@ impl App {
 
     /// Takes the latest release's tag, kept only when it is newer.
     pub fn apply_release(&mut self, tag: String) {
-        self.newer = crate::update::is_newer(&tag).then_some(tag);
+        // Releases carry no Windows build, so none is offered there.
+        let is_offered = !cfg!(windows) && crate::update::is_newer(&tag);
+        self.newer = is_offered.then_some(tag);
     }
 
     /// Agents and reports have both been read, so the pool is known in full.
@@ -7485,7 +7500,7 @@ pub(crate) mod tests {
                 crate::sidecar::write(&tree, &record).unwrap();
                 format!(
                     r#"{{"name":"{name}","status":"leased","branch":"b{name}","lease_holder":"me","path":"{}","leased_at":null,"processes":[]}}"#,
-                    tree.display()
+                    tree.display().to_string().replace('\\', "/")
                 )
             })
             .collect();
@@ -8511,6 +8526,9 @@ pub(crate) mod tests {
         app.apply_release("v0.0.1".into());
         assert_eq!(app.newer, None, "an older release is no update");
         app.apply_release("v999.0.0".into());
+        // Releases carry no Windows build, so none is offered there.
+        assert_eq!(app.newer.is_some(), !cfg!(windows));
+        app.newer = Some("v999.0.0".into());
         assert_eq!(press(&mut app, KeyCode::Char('U')), Outcome::Update);
         app.is_updating = true;
         assert_eq!(
@@ -9698,7 +9716,11 @@ pub(crate) mod tests {
             app.message
         );
         assert_eq!(to[0].agent, "fix login");
-        assert!(text.contains("/p/4/app/.treetop-handoff-"), "{text}");
+        assert!(
+            text.replace('\\', "/")
+                .contains("/p/4/app/.treetop-handoff-"),
+            "{text}"
+        );
         assert!(app.is_handing_off(&PathBuf::from("/p/4/app")));
         app.apply_agents(&HashMap::from([(
             PathBuf::from("/p/4/app"),
@@ -10424,31 +10446,41 @@ pub(crate) mod tests {
         }
     }
 
+    /// The shell tab's PowerShell command, then where it went.
+    fn shell_last(command: &[String]) -> String {
+        format!("{}; (Get-Location).ProviderPath", command.last().unwrap())
+    }
+
     #[test]
     fn the_shell_tab_opens_a_shell_in_the_tree() {
         // A quote in the tree's path must not break out of the command.
         let dir = std::env::temp_dir().join(format!("treetop-shell-{}/it's", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        // As pwd names it, where the temp dir is behind a symlink.
-        let dir = dir.canonicalize().unwrap();
         let mut app = app();
         select(&mut app, "8");
         app.trees.iter_mut().find(|t| t.name == "8").unwrap().path = dir.clone();
         app.tab = WindowTab::Shell;
         let (command, agent, tree) = app.window_chat().unwrap();
         assert_eq!((agent.as_str(), tree.as_str()), (SHELL, "8"));
-        // The user's $SHELL is run in the tree: pwd stands in for it.
-        let ran = std::process::Command::new(&command[0])
-            .args(&command[1..])
-            .env("SHELL", "pwd")
-            .output()
-            .unwrap();
-        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+        // The user's $SHELL is run in the tree: pwd stands in for it, and on
+        // Windows is typed into the PowerShell that stays open.
+        let mut shell = std::process::Command::new(&command[0]);
+        shell.args(&command[1..]).env("SHELL", "pwd");
+        if cfg!(windows) {
+            let last = shell_last(&command);
+            shell = std::process::Command::new(&command[0]);
+            shell.args(["-NoProfile", "-Command", &last]);
+        }
+        let ran = shell.output().unwrap();
+        // Resolved, as either may name the temp dir by a symlink or a Windows
+        // short name.
+        let went = PathBuf::from(String::from_utf8_lossy(&ran.stdout).trim());
         assert_eq!(
-            String::from_utf8_lossy(&ran.stdout).trim(),
-            dir.display().to_string(),
+            went.canonicalize().ok(),
+            dir.canonicalize().ok(),
             "{command:?}"
         );
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 
     #[test]

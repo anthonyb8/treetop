@@ -1948,6 +1948,7 @@ pub(crate) mod tests {
     /// starts `new00001`, or fails to where `fail-start` exists, and records
     /// each id it is asked to stop. In the process `in_own_process` runs
     /// the test in, the one this process made.
+    #[cfg(unix)]
     fn handoff_fixture(test: &str) -> (PathBuf, Tree) {
         if let Some(root) = std::env::var_os("TREETOP_HANDOFF_CHILD") {
             let root = PathBuf::from(root);
@@ -2051,6 +2052,7 @@ esac
         root
     }
 
+    #[cfg(unix)]
     fn handoff_job(tree: Tree) -> Job {
         Job {
             launch: Some(Launch {
@@ -2067,6 +2069,7 @@ esac
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_handoff_starts_the_new_agent_in_the_tree_names_it_there_then_stops_the_old() {
         let (root, tree) = handoff_fixture("hands-off");
         if !in_own_process(
@@ -2103,6 +2106,7 @@ esac
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_handoff_whose_new_agent_fails_to_start_leaves_the_old_one_working() {
         let (root, tree) = handoff_fixture("fails");
         if !in_own_process(
@@ -2129,6 +2133,7 @@ esac
     /// A ticket plugin for the tracker fixture: `name`, recording each change
     /// it is asked for in `<root>/ops`, with `tickets` the `case` arms that
     /// answer `get` by the ticket's `$id`.
+    #[cfg(unix)]
     fn tracker_plugin(root: &Path, file: &str, name: &str, tickets: &str) {
         let plugin = root.join("config/treetop/plugins").join(file);
         std::fs::write(
@@ -2164,6 +2169,7 @@ esac
     /// another is broken, on a plugin nobody has. A
     /// tree at `<root>/4/app` is working on END-1. In the process
     /// `in_own_process` runs the test in, the one this process made.
+    #[cfg(unix)]
     pub(crate) fn tracker_fixture(test: &str) -> PathBuf {
         if let Some(root) = std::env::var_os("TREETOP_HANDOFF_CHILD") {
             return PathBuf::from(root);
@@ -2224,6 +2230,7 @@ PER-2) ticket '{"id":"PER-1","kind":"blocked by"}' ;;
     /// which says whose pool it leased from, in `<root>/leased-in`, and has
     /// agents started by a program that records its prompt in
     /// `<root>/started`.
+    #[cfg(unix)]
     pub(crate) fn fake_pool_and_agent(root: &Path) -> PathBuf {
         let (bin, tree) = (root.join("bin"), root.join("5/app"));
         std::fs::create_dir_all(&bin).unwrap();
@@ -2269,6 +2276,7 @@ PER-2) ticket '{"id":"PER-1","kind":"blocked by"}' ;;
     /// gives it, the tree leased while it answers; a model that cannot
     /// answer leaves the task's own words, as before.
     #[test]
+    #[cfg(unix)]
     fn a_new_agent_is_named_by_the_model_else_by_its_task() {
         let root = config_root("named");
         if !in_own_process("a_new_agent_is_named_by_the_model_else_by_its_task", &root) {
@@ -2399,6 +2407,7 @@ echo '{answer}'
     /// Issues screen does: the job reads and starts the ticket in that source
     /// and records it on the tree, and all that follows reads that record.
     #[test]
+    #[cfg(unix)]
     fn a_ticket_picked_from_another_source_is_worked_in_that_source() {
         let root = tracker_fixture("other");
         if !in_own_process(
@@ -2447,6 +2456,7 @@ echo '{answer}'
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_picked_ticket_gives_its_agent_its_work_and_is_marked_started() {
         let root = tracker_fixture("picked");
         if !in_own_process(
@@ -2479,6 +2489,7 @@ echo '{answer}'
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_merged_ticket_is_finished_and_says_what_it_leaves_ready() {
         let root = tracker_fixture("merged");
         if !in_own_process(

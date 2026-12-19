@@ -140,6 +140,8 @@ pub struct Stat {
 /// Parses `/proc/<pid>/stat`. The command name in field 2 may hold spaces and
 /// parentheses, so fields are counted from the last `)`: ppid is field 4 and
 /// the start time field 22.
+// Read on Linux only; Windows asks the system for the same.
+#[cfg_attr(windows, allow(dead_code))]
 fn parse_stat(text: &str) -> Option<Stat> {
     let fields: Vec<&str> = text
         .get(text.rfind(')')? + 1..)?
@@ -151,7 +153,63 @@ fn parse_stat(text: &str) -> Option<Stat> {
     })
 }
 
+/// The process's parent and creation time, a FILETIME in 100 ns steps since
+/// 1601 as Claude Code records it in `procStart`; None once it has exited.
+#[cfg(windows)]
+pub fn stat(pid: u32) -> Option<Stat> {
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, FILETIME, INVALID_HANDLE_VALUE, STILL_ACTIVE,
+    };
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+        TH32CS_SNAPPROCESS,
+    };
+    use windows_sys::Win32::System::Threading::{
+        GetExitCodeProcess, GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    // SAFETY: plain Win32 calls on a handle this function opens and closes,
+    // writing only into locals it owns.
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if process.is_null() {
+            return None;
+        }
+        let zero = FILETIME {
+            dwLowDateTime: 0,
+            dwHighDateTime: 0,
+        };
+        let (mut created, mut exited, mut kernel, mut user) = (zero, zero, zero, zero);
+        let mut code = 0u32;
+        let is_running = GetExitCodeProcess(process, &mut code) != 0 && code == STILL_ACTIVE as u32;
+        let has_times =
+            GetProcessTimes(process, &mut created, &mut exited, &mut kernel, &mut user) != 0;
+        CloseHandle(process);
+        if !is_running || !has_times {
+            return None;
+        }
+        let start = (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime);
+        // The parent, from a snapshot of every process.
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        let mut ppid = 0;
+        if snapshot != INVALID_HANDLE_VALUE {
+            let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+            entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+            let mut more = Process32FirstW(snapshot, &mut entry) != 0;
+            while more {
+                if entry.th32ProcessID == pid {
+                    ppid = entry.th32ParentProcessID;
+                    break;
+                }
+                more = Process32NextW(snapshot, &mut entry) != 0;
+            }
+            CloseHandle(snapshot);
+        }
+        Some(Stat { ppid, start })
+    }
+}
+
 /// The process's parent and start time; None once it has exited.
+#[cfg(unix)]
 pub fn stat(pid: u32) -> Option<Stat> {
     parse_stat(&fs::read_to_string(format!("/proc/{pid}/stat")).ok()?)
 }
