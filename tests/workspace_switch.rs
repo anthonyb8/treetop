@@ -317,7 +317,10 @@ fn two_workspaces_with(name: &str, config: &str, prepare: impl FnOnce(&Path)) ->
             .env("XDG_STATE_HOME", root.join("state"))
             .env("XDG_CONFIG_HOME", root.join("config"))
             .env("TERM", "xterm-256color")
-            .env("SHELL", &shell),
+            .env("SHELL", &shell)
+            // A display, so a paste reads the clipboard through `wl-paste`,
+            // which a test stands in for in `bin`.
+            .env("WAYLAND_DISPLAY", "wayland-test"),
     );
     Workspaces {
         root,
@@ -1128,6 +1131,68 @@ fn a_message_on_the_bar_gives_way_to_the_keys_at_the_next_one() {
         let bar = text.lines().last().unwrap_or("");
         bar.starts_with(" PANEL 4 ") && bar.contains("^P menu") && !bar.contains("failed")
     });
+    drop(screen);
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// ANB-200: N on [3] opens the issue box; a screenshot copied to the
+/// clipboard pastes into it with Ctrl+V, and Enter starts an issue chat,
+/// "issue 1" among the planning chats, on a brief that carries the line and
+/// the image and reaches the tickets through `treetop -C`.
+#[test]
+fn n_on_3_starts_an_issue_chat_on_the_line_and_the_pasted_image() {
+    let Workspaces {
+        root, mut screen, ..
+    } = two_workspaces("issue-chat", "");
+    // A 64 by 32 PNG on the clipboard, as `wl-paste` gives it.
+    let png = root.join("shot.png");
+    let mut bytes = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+    bytes.extend(64u32.to_be_bytes());
+    bytes.extend(32u32.to_be_bytes());
+    bytes.extend([8, 6, 0, 0, 0]);
+    fs::write(&png, bytes).unwrap();
+    write_script(
+        &root.join("bin/wl-paste"),
+        &format!("cat {}\n", png.display()),
+    );
+    let asked = root.join("claude-asked");
+    write_script(
+        &root.join("bin/claude"),
+        &format!(
+            "case \"$1\" in\n--bg) echo \"$@\" >> {}; echo 'claude attach new1' ;;\n\
+             agents) echo '[{{\"id\":\"new1\"}}]' ;;\n\
+             attach) echo \"chat $2 is open\"; exec sleep 600 ;;\n*) exit 1 ;;\nesac\n",
+            asked.display()
+        ),
+    );
+    screen.wait_for("the panels", |text| text.contains("[2] Trees"));
+    screen.press("3");
+    screen.press("N");
+    screen.wait_for("the issue box", |text| {
+        text.contains("New issue from what you found") && text.contains("Ctrl+V  paste image")
+    });
+    screen.press("blank after a switch");
+    screen.press("\x16");
+    screen.wait_for("the image in the box", |text| {
+        text.contains("blank after a switch [image 1]")
+            && text.contains("▣ image 1 · 64×32 png, from the clipboard")
+    });
+    screen.press("\r");
+    screen.wait_for("its chat, listed as issue 1", |text| {
+        text.contains("chat new1 is open") && text.contains("issue 1")
+    });
+    let said = fs::read_to_string(&asked).unwrap();
+    let here = root.join("here").canonicalize().unwrap();
+    for part in [
+        "--bg --name issue 1".to_string(),
+        format!("--add-dir {}", here.display()),
+        "blank after a switch [image 1]".to_string(),
+        "- [image 1] -> ".to_string(),
+        format!("-C {} tickets", here.display()),
+        "Only after I reply yes".to_string(),
+    ] {
+        assert!(said.contains(&part), "{part}:\n{said}");
+    }
     drop(screen);
     let _ = fs::remove_dir_all(&root);
 }

@@ -107,23 +107,30 @@ fn planning_in(root: &Path, checkout: &Path) -> Vec<Scratch> {
         .collect()
 }
 
+/// What an issue chat starts on, rather than idle: its first message, and
+/// the commands it may run without asking.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Brief {
+    pub prompt: String,
+    /// Claude Code permission rules, such as `Bash(treetop tickets:*)`.
+    pub allowed: Vec<String>,
+}
+
 /// Starts a new scratch chat, idle, and waits until Claude Code lists it,
 /// or with `checkout` a planning chat for that workspace, which can read it.
-/// Slow: it runs off the screen's thread.
-pub fn start(checkout: Option<&Path>) -> Result<Scratch, String> {
+/// With `brief` too it is an issue chat, a planning chat named for what it
+/// does that starts on the brief rather than idle. Slow: it runs off the
+/// screen's thread.
+pub fn start(checkout: Option<&Path>, brief: Option<&Brief>) -> Result<Scratch, String> {
     let root = root().ok_or("no home directory for scratch chats")?;
     fs::create_dir_all(&root).map_err(|err| format!("{}: {err}", root.display()))?;
     let number = next_number(&root);
-    let name = match checkout {
-        Some(_) => format!("plan {number}"),
-        None => format!("scratch {number}"),
+    let name = match (checkout, brief) {
+        (Some(_), Some(_)) => format!("issue {}", next_issue(&root)),
+        (Some(_), None) => format!("plan {number}"),
+        (None, _) => format!("scratch {number}"),
     };
-    let mut command = Command::new("claude");
-    command.args(["--bg", "--name", &name]);
-    if let Some(checkout) = checkout {
-        command.arg("--add-dir").arg(checkout);
-    }
-    let out = command
+    let out = command(&name, checkout, brief)
         .current_dir(&root)
         .output()
         .map_err(|err| format!("claude: {err}"))?;
@@ -161,6 +168,37 @@ pub fn start(checkout: Option<&Path>) -> Result<Scratch, String> {
     };
     save(&chat)?;
     Ok(chat)
+}
+
+/// The command that starts chat `name`: in the background, reading
+/// `checkout` when it plans for one, and with `brief` allowed its commands
+/// and given its first message after `--`, so one that starts with `-` is
+/// never read as a flag.
+fn command(name: &str, checkout: Option<&Path>, brief: Option<&Brief>) -> Command {
+    let mut command = Command::new("claude");
+    command.args(["--bg", "--name", name]);
+    if let Some(checkout) = checkout {
+        command.arg("--add-dir").arg(checkout);
+    }
+    if let Some(brief) = brief {
+        // Both lists are variadic, so each flag ends the one before it.
+        if !brief.allowed.is_empty() {
+            command.arg("--allowedTools").args(&brief.allowed);
+        }
+        command.args(["--", &brief.prompt]);
+    }
+    command
+}
+
+/// The number of the next issue chat under `root`: one past the highest
+/// `issue N` a record names, so they count apart from the plans.
+fn next_issue(root: &Path) -> u32 {
+    list_in(root)
+        .iter()
+        .filter_map(|chat| chat.name.strip_prefix("issue ")?.parse::<u32>().ok())
+        .max()
+        .unwrap_or(0)
+        + 1
 }
 
 /// Writes a new chat's record.
@@ -217,6 +255,64 @@ mod tests {
             jobs,
             ["j3", "j1"],
             "here's, and the old one that names none"
+        );
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    fn args(command: &Command) -> Vec<String> {
+        command
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    #[test]
+    fn an_issue_chat_starts_on_its_brief_with_its_commands_allowed() {
+        let checkout = Path::new("/code/here");
+        assert_eq!(
+            args(&command("plan 3", Some(checkout), None)),
+            ["--bg", "--name", "plan 3", "--add-dir", "/code/here"],
+            "a planning chat starts idle, as it always has"
+        );
+        let brief = Brief {
+            prompt: "-x found a bug".into(),
+            allowed: vec![
+                "Bash(treetop tickets:*)".into(),
+                "Bash(keel template:*)".into(),
+            ],
+        };
+        assert_eq!(
+            args(&command("issue 1", Some(checkout), Some(&brief))),
+            [
+                "--bg",
+                "--name",
+                "issue 1",
+                "--add-dir",
+                "/code/here",
+                "--allowedTools",
+                "Bash(treetop tickets:*)",
+                "Bash(keel template:*)",
+                "--",
+                "-x found a bug",
+            ]
+        );
+    }
+
+    #[test]
+    fn issue_chats_count_apart_from_the_plans() {
+        let root = std::env::temp_dir().join(format!("treetop-issues-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        assert_eq!(next_issue(&root), 1);
+        for (n, name) in [("1", "plan 1"), ("2", "issue 1"), ("3", "plan 3")] {
+            let text = format!(r#"{{"job":"j{n}","name":"{name}","created":{n}}}"#);
+            fs::write(root.join(format!("{n}.json")), text).unwrap();
+        }
+        assert_eq!(next_issue(&root), 2);
+        assert_eq!(
+            next_number(&root),
+            4,
+            "its record still takes the next file"
         );
         fs::remove_dir_all(&root).unwrap();
     }

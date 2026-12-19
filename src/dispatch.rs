@@ -1,11 +1,14 @@
 //! The compose box where you write to agents: a word with the assistant
 //! (`:`), a task for a new agent in the tree under the cursor (`n`) or in
 //! a fresh tree (`N`), a line for agents already working (`m`), a
-//! branch's new name (`b`), or the handoff an agent wrote for the one that
-//! takes over from it (`h`). Kept free of terminal I/O, like `app`.
+//! branch's new name (`b`), the handoff an agent wrote for the one that
+//! takes over from it (`h`), or what you found, for an issue chat (`N` on
+//! [3]), with the images pasted into it. Kept free of terminal I/O, like
+//! `app`.
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
+use crate::clipboard::Image;
 use crate::pool::Tree;
 use crate::tree_issues::Key;
 
@@ -82,6 +85,9 @@ pub enum Purpose {
     Handoff { tree: Box<Tree>, from: Recipient },
     /// The text is a comment on this issue.
     Comment { key: Key, issue: Box<linear::Issue> },
+    /// The text is what you found or are looking for, the start of an
+    /// issue chat's brief.
+    FindIssue,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -119,6 +125,9 @@ pub struct Prompt {
     /// in, since it is read from the top; otherwise its end stays in view,
     /// where it is typed.
     pub is_from_top: bool,
+    /// The images pasted in, `[image 1]` first, each named in the text where
+    /// it was pasted.
+    pub images: Vec<Image>,
 }
 
 /// What a key did to the box.
@@ -130,6 +139,8 @@ pub enum Edit {
     /// Open the text in the editor, for a handoff too long to read over in
     /// the box.
     Editor,
+    /// Paste the image on the clipboard, in a box that takes images.
+    PasteImage,
 }
 
 impl Prompt {
@@ -147,6 +158,7 @@ impl Prompt {
             bases: Vec::new(),
             user: String::new(),
             is_from_top: false,
+            images: Vec::new(),
         }
     }
 
@@ -205,6 +217,29 @@ impl Prompt {
         }
     }
 
+    /// What you found or are looking for, for an issue chat.
+    pub fn find_issue() -> Self {
+        Prompt::new(Purpose::FindIssue)
+    }
+
+    /// Ctrl+V pastes an image off the clipboard, as only the issue chat's
+    /// box does.
+    pub fn takes_images(&self) -> bool {
+        matches!(self.purpose, Purpose::FindIssue)
+    }
+
+    /// Adds `image` as the next one, named `[image N]` where the cursor is,
+    /// at the end of the text.
+    pub fn add_image(&mut self, image: Image) {
+        self.images.push(image);
+        if !self.text.is_empty() && !self.text.ends_with(char::is_whitespace) {
+            self.text.push(' ');
+        }
+        self.text
+            .push_str(&format!("[image {}]", self.images.len()));
+        self.is_from_top = false;
+    }
+
     pub fn target(&self) -> Option<Target> {
         match &self.purpose {
             Purpose::Dispatch { target } => Some(*target),
@@ -212,7 +247,8 @@ impl Prompt {
             | Purpose::Rename { .. }
             | Purpose::Start { .. }
             | Purpose::Handoff { .. }
-            | Purpose::Comment { .. } => None,
+            | Purpose::Comment { .. }
+            | Purpose::FindIssue => None,
         }
     }
 
@@ -414,6 +450,7 @@ impl Prompt {
             KeyCode::Esc => return Edit::Cancel,
             KeyCode::Char('c') if ctrl => return Edit::Cancel,
             KeyCode::Char('e') if ctrl && self.is_handoff() => return Edit::Editor,
+            KeyCode::Char('v') if ctrl && self.takes_images() => return Edit::PasteImage,
             // A terminal reports Shift+Enter as Enter unless it is asked for
             // extended keys, so Alt+Enter is the break that always arrives.
             KeyCode::Enter
@@ -714,6 +751,27 @@ mod tests {
             prompt.text, "END-123 Fix login!",
             "the task still types at its end"
         );
+    }
+
+    #[test]
+    fn a_pasted_image_is_named_where_the_cursor_is_and_only_the_issue_box_takes_one() {
+        let image = |n: u32| Image {
+            path: std::path::PathBuf::from(format!("/images/{n}.png")),
+            width: n,
+            height: n,
+        };
+        let mut prompt = Prompt::find_issue();
+        let ctrl_v = KeyEvent::new(KeyCode::Char('v'), KeyModifiers::CONTROL);
+        assert_eq!(prompt.edit(ctrl_v), Edit::PasteImage);
+        prompt.add_image(image(1));
+        assert_eq!(prompt.text, "[image 1]");
+        type_in(&mut prompt, " blank after a switch");
+        prompt.add_image(image(2));
+        assert_eq!(prompt.text, "[image 1] blank after a switch [image 2]");
+        assert_eq!(prompt.images, [image(1), image(2)]);
+        let mut message = Prompt::message(Vec::new());
+        assert_eq!(message.edit(ctrl_v), Edit::Continue);
+        assert_eq!(message.text, "", "nothing typed either");
     }
 
     #[test]

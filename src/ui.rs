@@ -92,6 +92,7 @@ const HELP: [(&str, &[HelpRow]); 8] = [
                 &[Bound(Action::Ranked), Bound(Action::RankAgain)],
                 "ranked, again, in [3]",
             ),
+            (&[Bound(Action::IssueChat)], "new issue chat, in [3]"),
         ],
     ),
     (
@@ -3734,6 +3735,30 @@ fn wrap_chars(text: &str, width: usize) -> Vec<String> {
 /// Rows the compose box gives its text, growing with it.
 const COMPOSE_ROWS: (u16, u16) = (7, 16);
 
+/// A row of the issue box's text with each `[image N]` in it marked, as the
+/// images listed under it are. One a wrap splits stays plain.
+fn image_names_marked(row: &str) -> Line<'static> {
+    const OPEN: &str = "[image ";
+    let mark = fg(theme().special).add_modifier(Modifier::BOLD);
+    let mut spans = Vec::new();
+    let mut rest = row;
+    while let Some(at) = rest.find(OPEN) {
+        let after = &rest[at + OPEN.len()..];
+        let digits = after.chars().take_while(char::is_ascii_digit).count();
+        let end = at + OPEN.len() + digits;
+        if digits > 0 && rest[end..].starts_with(']') {
+            spans.push(Span::raw(rest[..at].to_string()));
+            spans.push(Span::styled(rest[at..=end].to_string(), mark));
+            rest = &rest[end + 1..];
+        } else {
+            spans.push(Span::raw(rest[..end].to_string()));
+            rest = &rest[end..];
+        }
+    }
+    spans.push(Span::raw(rest.to_string()));
+    Line::from(spans)
+}
+
 /// The compose box in the middle of the screen: who the text goes to, the
 /// text, wrapped and growing as it is typed, and the keys.
 fn draw_prompt(frame: &mut Frame, screen: Rect, prompt: &Prompt) {
@@ -3755,7 +3780,12 @@ fn draw_prompt(frame: &mut Frame, screen: Rect, prompt: &Prompt) {
     // when the box names a branch.
     let fields = u16::from(prompt.names_branch()) + u16::from(prompt.names_base());
     let chrome = 2 + fields + u16::from(fields > 0);
-    let area = popup::centered(screen, width, text_height + chrome);
+    // The images pasted are listed under the text, after a blank line.
+    let listed = match prompt.images.len() {
+        0 => 0,
+        images => u16::try_from(images + 1).unwrap_or(u16::MAX),
+    };
+    let area = popup::centered(screen, width, text_height + chrome + listed);
     let (title, placeholder) = match (prompt.target(), &prompt.purpose) {
         (Some(Target::Ask), _) => (
             " Ask the assistant ".to_string(),
@@ -3789,6 +3819,10 @@ fn draw_prompt(frame: &mut Frame, screen: Rect, prompt: &Prompt) {
             format!(" Comment on {} ", key.id),
             "what to say, in Markdown",
         ),
+        (None, Purpose::FindIssue) => (
+            " New issue from what you found ".to_string(),
+            "what you found or are looking for",
+        ),
         (None, Purpose::Handoff { tree, from }) => {
             // An agent's name can be long, so the title is cut short of the
             // box's corner rather than running into it.
@@ -3817,6 +3851,10 @@ fn draw_prompt(frame: &mut Frame, screen: Rect, prompt: &Prompt) {
     if prompt.is_handoff() {
         keys.retain(|(key, _)| *key != issues::NEW_LINE);
         keys.extend([("^E", "editor"), (issues::NEW_LINE, "new line")]);
+    }
+    if prompt.takes_images() {
+        keys[0].1 = "start";
+        keys.insert(1, ("Ctrl+V", "paste image"));
     }
     if prompt.is_editing_base {
         keys.insert(0, ("type", "narrow"));
@@ -3877,6 +3915,33 @@ fn draw_prompt(frame: &mut Frame, screen: Rect, prompt: &Prompt) {
             inner.height.saturating_sub(fields + 1),
         );
     }
+    // The list follows the text down, as far as it can go and stay in.
+    if !prompt.images.is_empty() {
+        let listed = listed.min(text_area.height);
+        let room = text_area.height - listed;
+        let typed = u16::try_from(rows.len().max(1)).unwrap_or(u16::MAX);
+        let list_area = Rect::new(
+            text_area.x,
+            text_area.y + typed.min(room),
+            text_area.width,
+            listed,
+        );
+        text_area.height = room;
+        let images = prompt.images.iter().enumerate().map(|(at, image)| {
+            Line::from(vec![
+                Span::styled(format!("▣ image {}", at + 1), fg(t.special)),
+                Span::styled(
+                    format!(
+                        " · {}×{} png, from the clipboard",
+                        image.width, image.height
+                    ),
+                    fg(t.muted),
+                ),
+            ])
+        });
+        let lines: Vec<Line> = std::iter::once(Line::raw("")).chain(images).collect();
+        frame.render_widget(Paragraph::new(lines), list_area);
+    }
     if prompt.text.is_empty() {
         frame.render_widget(
             Paragraph::new(placeholder)
@@ -3900,7 +3965,13 @@ fn draw_prompt(frame: &mut Frame, screen: Rect, prompt: &Prompt) {
     let lines: Vec<Line> = rows[first..]
         .iter()
         .take(shown)
-        .map(|r| Line::raw(r.clone()))
+        .map(|r| {
+            if prompt.takes_images() {
+                image_names_marked(r)
+            } else {
+                Line::raw(r.clone())
+            }
+        })
         .collect();
     frame.render_widget(Paragraph::new(lines), text_area);
     // A rename is one line with a cursor that moves along it.
@@ -8147,6 +8218,45 @@ mod window_tests {
             "the keys say the arrows move it:\n{}",
             shown.join("\n")
         );
+    }
+
+    #[test]
+    fn the_issue_box_lists_each_pasted_image_under_its_text_and_marks_its_name() {
+        let mut app = on("4");
+        let mut prompt = Prompt::find_issue();
+        prompt.text = "Ranked goes blank after a switch".into();
+        prompt.add_image(crate::clipboard::Image {
+            path: std::path::PathBuf::from("/s/images/1-1.png"),
+            width: 1280,
+            height: 720,
+        });
+        app.prompt = Some(prompt);
+        let buffer = drawn(&app, 160, 46);
+        let shown = lines(&buffer);
+        let row = |text: &str| {
+            shown
+                .iter()
+                .position(|l| l.contains(text))
+                .unwrap_or_else(|| panic!("no {text}:\n{}", shown.join("\n")))
+        };
+        assert!(shown[row("New issue from what you found")].contains('┌'));
+        let typed = row("blank after a switch [image 1]");
+        let image = row("▣ image 1 · 1280×720 png, from the clipboard");
+        assert_eq!(image, typed + 2, "after a blank line");
+        let keys = &shown[row("paste image")];
+        for key in [
+            "Enter  start",
+            "Ctrl+V  paste image",
+            "new line",
+            "Esc  cancel",
+        ] {
+            assert!(keys.contains(key), "{key}: {keys}");
+        }
+        let name = shown[typed].find("[image 1]").unwrap();
+        let x = u16::try_from(shown[typed][..name].chars().count()).unwrap();
+        let y = u16::try_from(typed).unwrap();
+        assert_eq!(buffer[(x, y)].fg, theme().special, "the name is marked");
+        assert_eq!(buffer[(x - 2, y)].fg, theme().text, "the text is not");
     }
 
     #[test]

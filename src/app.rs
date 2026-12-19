@@ -601,6 +601,15 @@ pub enum Outcome {
     Records(Vec<(PathBuf, Sidecar)>),
     /// Start a planning chat for the open workspace.
     NewPlan,
+    /// Start an issue chat for the open workspace on `line`, what you found
+    /// or are looking for, with the images pasted into it.
+    NewIssueChat {
+        line: String,
+        images: Vec<crate::clipboard::Image>,
+    },
+    /// Save the image on the clipboard as the issue box's image `number`,
+    /// and give it to `pasted_image`.
+    PasteImage(usize),
     /// Press this key in the window's chat, its dialog's choice.
     Answer(char),
     /// Open `command`, agent `agent`'s chat in tree `tree`, in a popup over
@@ -2318,10 +2327,12 @@ impl App {
     }
 
     /// [3]'s own actions: `ranked` swaps the tree's issues for Ranked and
-    /// back, and on Ranked `rank_again` and `pick_up`. None for any other.
+    /// back, `issue_chat` opens the box for an issue chat, and on Ranked
+    /// `rank_again` and `pick_up`. None for any other.
     fn rank_by(&mut self, key: &KeyEvent) -> Option<Outcome> {
         match self.keymap.action(Context::Linear, key)? {
             Action::Ranked => self.is_ranked = !self.is_ranked,
+            Action::IssueChat => self.prompt = Some(Prompt::find_issue()),
             Action::RankAgain if self.is_ranked => self.ranking.ask(),
             Action::PickUp if self.is_ranked => return Some(self.pick_ranked()),
             _ => return None,
@@ -5076,6 +5087,20 @@ impl App {
                 None => Outcome::Continue,
             },
             Edit::Editor => Outcome::Editor,
+            Edit::PasteImage => Outcome::PasteImage(prompt.images.len() + 1),
+        }
+    }
+
+    /// What Ctrl+V in the issue box came to: the image, named in its text,
+    /// or why there is none, on the bar.
+    pub fn pasted_image(&mut self, pasted: Result<Option<crate::clipboard::Image>, String>) {
+        let Some(prompt) = self.prompt.as_mut().filter(|p| p.takes_images()) else {
+            return;
+        };
+        match pasted {
+            Ok(Some(image)) => prompt.add_image(image),
+            Ok(None) => self.message = Some("no image on the clipboard".into()),
+            Err(why) => self.message = Some(why),
         }
     }
 
@@ -5130,6 +5155,16 @@ impl App {
                     what: crate::tree_issues::Edit::Comment(text),
                 })
             }
+            // Nothing typed keeps the box, and any image pasted into it.
+            Purpose::FindIssue if text.is_empty() => {
+                self.message = Some("write what you found or are looking for".into());
+                self.prompt = Some(prompt);
+                Outcome::Continue
+            }
+            Purpose::FindIssue => Outcome::NewIssueChat {
+                line: text,
+                images: prompt.images,
+            },
             Purpose::Dispatch { target } => match target {
                 Target::Ask => self.ask(text),
                 Target::NewTree => self.dispatch(text, branch, base),
@@ -8972,6 +9007,53 @@ pub(crate) mod tests {
     fn state_of_41(app: &App) -> String {
         let key = crate::tree_issues::tests::key("ANB-41");
         app.tree_issues.issue(&key).unwrap().state.clone()
+    }
+
+    #[test]
+    fn n_on_linear_starts_an_issue_chat_on_the_line_and_its_images() {
+        let mut app = on_linear();
+        press(&mut app, KeyCode::Char('N'));
+        assert!(
+            app.prompt.as_ref().is_some_and(Prompt::takes_images),
+            "the issue box, not a new tree's"
+        );
+        assert_eq!(press(&mut app, KeyCode::Enter), Outcome::Continue);
+        assert!(app.prompt.is_some(), "nothing typed starts nothing");
+        for c in "blank after a switch".chars() {
+            press(&mut app, KeyCode::Char(c));
+        }
+        let ctrl_v = KeyEvent::new(KeyCode::Char('v'), KeyModifiers::CONTROL);
+        assert_eq!(app.handle_key(ctrl_v), Outcome::PasteImage(1));
+        app.pasted_image(Ok(None));
+        assert_eq!(app.message.as_deref(), Some("no image on the clipboard"));
+        let image = crate::clipboard::Image {
+            path: PathBuf::from("/state/scratch/images/1-1.png"),
+            width: 1280,
+            height: 720,
+        };
+        app.pasted_image(Ok(Some(image.clone())));
+        assert_eq!(
+            press(&mut app, KeyCode::Enter),
+            Outcome::NewIssueChat {
+                line: "blank after a switch [image 1]".into(),
+                images: vec![image.clone()],
+            }
+        );
+        assert!(app.prompt.is_none());
+        // Esc starts nothing, and on [2] N is still a new tree's.
+        press(&mut app, KeyCode::Char('N'));
+        assert_eq!(press(&mut app, KeyCode::Esc), Outcome::Continue);
+        assert!(app.prompt.is_none());
+        press(&mut app, KeyCode::Char('2'));
+        press(&mut app, KeyCode::Char('N'));
+        assert_eq!(
+            app.prompt.as_ref().and_then(Prompt::target),
+            Some(Target::NewTree)
+        );
+        // The clipboard is read off the screen's thread, so a paste can land
+        // after its box is gone: it goes into no other.
+        app.pasted_image(Ok(Some(image)));
+        assert_eq!(app.prompt.as_ref().map(|p| p.text.as_str()), Some(""));
     }
 
     #[test]

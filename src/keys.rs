@@ -168,6 +168,7 @@ actions! {
     OpenIssue "open_issue" [Linear] ["O"] "Open the issue in the browser";
     Ranked "ranked" [Linear] ["r"] "Show what to start next, ranked, or the tree's issues again";
     RankAgain "rank_again" [Linear] ["R"] "Read and rank the issues again";
+    IssueChat "issue_chat" [Linear] ["N"] "New issue from what you found: a chat finds one open or files it";
 
     Leave "leave" [Window, Diff, Pr] ["q"] "Give the keys back";
 

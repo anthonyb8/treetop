@@ -71,6 +71,12 @@ The order comes from `claude -p` with Sonnet, with no tools and none of your set
 Whatever it answers, yours come before the unassigned ones of their priority, bugs included, the blocked ones go last, each after what blocks it, and one it leaves out goes in by its priority.
 They are read when Ranked is first shown and every 15 minutes while it shows, and ranked again only once one of them has changed in what the model is given, or on `R` (`rank_again`); while [3] shows the tree's issues no model is asked.
 `p` (`pick_up`) picks the issue under its cursor up into a fresh tree, and the rest of [3]'s keys act on it as on a tree's issue.
+`N` (`issue_chat`) on [3], on either list, opens a box titled "New issue from what you found" for a line about what you found or are looking for; `N` on [2] still starts an agent in a fresh tree.
+Ctrl+V there pastes the image on the clipboard, such as a screenshot, as `[image 1]` where the cursor is, listed under the text with its size; with no image on the clipboard the bar says so.
+It reads the clipboard through `wl-paste` or `xclip` on Linux, `osascript` on macOS and PowerShell on Windows, so it needs treetop on your own machine: over SSH there is no clipboard to read.
+Enter starts an issue chat, a planning chat named `issue 1`, `issue 2` and on, listed with the workspace's planning chats and opened as a new one opens.
+Its first message is a brief with your line and the images' paths: it searches the repository's open issues with `treetop tickets` and its code for evidence, then names the open issue that matches and files nothing, or shows a draft from keel's bug or feature template and files it with `treetop tickets new` only after you reply yes.
+It may run `treetop tickets` and `keel template` without asking; the new issue shows in [3] on its next read, or at once after `R`.
 Enter gives [1] the keys on it, whichever tree [2]'s cursor is on.
 [4] Info shows the tree under the cursor, the main checkout on its row, and follows it as it moves, a row each: `tree`, its number and where it is; `branch`; `PR`, its label and what its plugin says of it, or `none yet`; `ports`, each port it serves with `shared to phone` or `on the internet` on one shared; `git`, `clean`, or how many files are changed and commits unpushed, `nothing` for none, with how far the main checkout is behind; `agent`, its name, whether it is working, idle or asks you, and how full its context is; and `run`, the keel run's playbook with `paused`, `2 flagged` (decisions flagged for your attention) or `stale` where there is something, or `none`.
 Enter shows the tree's info tab in the window, and the steps of its run are in the run tab.
@@ -386,6 +392,9 @@ Plan usage is read from the default dir's login.
 With no `[claude]` table it is `$CLAUDE_CONFIG_DIR`, else `~/.claude`, as Claude Code picks.
 
 `treetop tickets` lists the repository's open tickets from its source, `--mine` those assigned to you, and any other words search their titles; it is the quickest check that a key and team are right.
+`treetop tickets new --title <title> --body <file> [--image <path>]...` files a ticket in that source, with the file's text as its description, and prints its id and URL.
+Each image is uploaded to Linear first and shown where the text says `[image N]`, counting the images in the order given, or at its end where it is never named; a source on a plugin cannot upload, so a ticket with images fails there before anything is filed.
+`treetop -C <dir> tickets ...`, as in git, runs it as if started in `dir`, which is how an issue chat, outside the repository, reaches its tickets.
 treetop calls `https://api.linear.app/graphql` over HTTPS itself, so the key never appears in a process list.
 
 ### Keys

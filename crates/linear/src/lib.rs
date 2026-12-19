@@ -1,6 +1,7 @@
 //! A client for Linear's GraphQL API, as treetop uses it: listing a team's
 //! issues with filters, reading one with its comments, reading what a team's
-//! issues can be set to, and changing, creating and commenting on issues.
+//! issues can be set to, changing, creating and commenting on issues, and
+//! uploading the images a new issue's description shows.
 //! Requests go over HTTPS from the process itself, with a personal API key,
 //! so nothing waits on a process start and the key never shows in a process
 //! list.
@@ -333,6 +334,38 @@ impl Client {
         raw_issue(data.pointer("/issueCreate/issue"), &new.title).map(Issue::from)
     }
 
+    /// Uploads `bytes`, a file called `name` of type `content_type`, such as
+    /// an image for a new issue's description, and returns the URL the
+    /// description embeds it by. Linear hands out a signed URL to put the
+    /// file at, with the headers that go with it, so the key never goes
+    /// with the file.
+    pub fn upload(&self, name: &str, content_type: &str, bytes: &[u8]) -> Result<String, Error> {
+        let query = "mutation($contentType: String!, $filename: String!, $size: Int!) { \
+                     fileUpload(contentType: $contentType, filename: $filename, size: $size) { \
+                     success uploadFile { uploadUrl assetUrl headers { key value } } } }";
+        let variables =
+            json!({ "contentType": content_type, "filename": name, "size": bytes.len() });
+        let data = self.query(query, variables)?;
+        succeeded(&data, "/fileUpload/success", name)?;
+        let target = upload_target(&data)?;
+        let mut request = self
+            .agent
+            .put(&target.url)
+            .header("Content-Type", content_type)
+            .header("Cache-Control", "public, max-age=31536000");
+        for (key, value) in &target.headers {
+            request = request.header(key, value);
+        }
+        let response = request.send(bytes).map_err(|err| {
+            Error::new(ErrorKind::Unavailable, format!("uploading {name}: {err}"))
+        })?;
+        let status = response.status();
+        if !status.is_success() {
+            return Err(Error::failed(format!("uploading {name}: {status}")));
+        }
+        Ok(target.asset)
+    }
+
     /// Posts `body`, Markdown, as a comment on the issue with uuid `uuid`.
     pub fn comment(&self, uuid: &str, body: &str) -> Result<Comment, Error> {
         let query = "mutation($input: CommentCreateInput!) { commentCreate(input: $input) { \
@@ -458,6 +491,47 @@ fn succeeded(data: &Value, pointer: &str, what: &str) -> Result<(), Error> {
     }
 }
 
+/// Where `fileUpload` says to put a file, and where it is then served.
+#[derive(Debug, PartialEq, Eq)]
+struct UploadTarget {
+    /// The signed URL the file is put at.
+    url: String,
+    /// The headers the put must carry, as Linear signed them.
+    headers: Vec<(String, String)>,
+    /// The URL a description embeds the file by.
+    asset: String,
+}
+
+/// The upload target a `fileUpload` reply gives.
+fn upload_target(data: &Value) -> Result<UploadTarget, Error> {
+    let file = data
+        .pointer("/fileUpload/uploadFile")
+        .filter(|f| !f.is_null())
+        .ok_or_else(|| Error::failed("Linear gave nowhere to upload the file"))?;
+    let text = |key: &str| {
+        file.get(key)
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .ok_or_else(|| Error::failed(format!("Linear gave no {key} for the file")))
+    };
+    let headers = file
+        .get("headers")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|h| {
+            let key = h.get("key")?.as_str()?;
+            let value = h.get("value")?.as_str()?;
+            Some((key.to_string(), value.to_string()))
+        })
+        .collect();
+    Ok(UploadTarget {
+        url: text("uploadUrl")?,
+        headers,
+        asset: text("assetUrl")?,
+    })
+}
+
 /// The `data` of a GraphQL reply, or its first error.
 fn reply(body: &[u8]) -> Result<Value, Error> {
     let mut reply: Value = serde_json::from_slice(body).map_err(|err| {
@@ -567,6 +641,24 @@ mod tests {
         let client = Client::new("none");
         let ids = ["notes".to_string(), "a-b".to_string()];
         assert_eq!(client.issues_by_id(&ids), Ok(Vec::new()));
+    }
+
+    #[test]
+    fn an_upload_goes_where_linear_signed_it_with_its_headers() {
+        let data = json!({ "fileUpload": { "success": true, "uploadFile": {
+            "uploadUrl": "https://storage.example/put?sig=1",
+            "assetUrl": "https://uploads.linear.app/a/b/image-1.png",
+            "headers": [{ "key": "x-goog-meta-a", "value": "1" }, { "key": "odd" }] } } });
+        assert_eq!(
+            upload_target(&data),
+            Ok(UploadTarget {
+                url: "https://storage.example/put?sig=1".into(),
+                headers: vec![("x-goog-meta-a".into(), "1".into())],
+                asset: "https://uploads.linear.app/a/b/image-1.png".into(),
+            })
+        );
+        let none = json!({ "fileUpload": { "success": true, "uploadFile": null } });
+        assert_eq!(upload_target(&none).unwrap_err().kind, ErrorKind::Failed);
     }
 
     #[test]
