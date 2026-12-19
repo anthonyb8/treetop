@@ -1540,6 +1540,14 @@ fn land(job: &mut Job, log: &mut String) -> bool {
 fn give_back(tree: &Tree, log: &mut String) -> bool {
     let path = &tree.path;
     let record = sidecar::read(path);
+    // The lease this return was asked for, as the tree stood then. One leased
+    // again since is someone else's now, so its agents are not ended either.
+    let asked = tree.sidecar.as_ref().and_then(|s| s.lease_id.clone());
+    let current = record.as_ref().and_then(|r| r.lease_id.clone());
+    if asked.is_some() && asked != current {
+        let _ = writeln!(log, "left alone: tree {} was leased again since", tree.name);
+        return false;
+    }
     end_agents(tree, log);
     run_hook("on_return", &hooks(log).on_return, path, log);
     run_hook("on_return", &repo_on_return(path), path, log);
@@ -1753,6 +1761,25 @@ pub(crate) mod tests {
         commit_in(&repo, &[], "unpushed");
         assert!(start_point(&repo, None, &mut log).is_empty());
         assert!(log.contains("commits on no remote branch"), "{log}");
+    }
+
+    #[test]
+    fn a_tree_leased_again_since_its_return_was_asked_is_left_alone() {
+        let repo = repository("re-leased");
+        let lease = |id: &str| Sidecar {
+            lease_id: Some(id.into()),
+            ..Sidecar::leased_now()
+        };
+        sidecar::write(&repo, &lease("new")).unwrap();
+        let mut tree = pool::stand_in(repo.clone());
+        tree.name = "7".into();
+        tree.sidecar = Some(Box::new(lease("old")));
+        let mut log = String::new();
+        assert!(!give_back(&tree, &mut log));
+        assert!(log.contains("tree 7 was leased again since"), "{log}");
+        let kept = sidecar::read(&repo).and_then(|s| s.lease_id);
+        assert_eq!(kept.as_deref(), Some("new"), "its record kept");
+        std::fs::remove_dir_all(repo).unwrap();
     }
 
     fn has_branch_in(repo: &Path, branch: &str) -> bool {

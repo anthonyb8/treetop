@@ -305,7 +305,7 @@ fn ask(lines: &str) -> Result<String, String> {
 /// or a code fence; any it left out go before the first of a lower priority.
 /// None when the answer names none of them.
 fn order(mut issues: Vec<Issue>, answer: &str) -> Option<Vec<Ranked>> {
-    let json = &answer[answer.find('[')?..=answer.rfind(']')?];
+    let json = answer.get(answer.find('[')?..=answer.rfind(']')?)?;
     let places: Vec<Place> = serde_json::from_str(json).ok()?;
     let mut ranked = Vec::new();
     for place in places {
@@ -389,6 +389,22 @@ mod tests {
         assert_eq!(ranked[0].why, "by its priority");
         assert_eq!(ranked[2].why, "unblocks billing");
         assert_eq!(order(vec![issue("END-1", 1, "1")], "no idea"), None);
+    }
+
+    /// An answer whose last `]` comes before its first `[` falls back to
+    /// priority, rather than ending the read with no result.
+    #[test]
+    fn brackets_the_wrong_way_round_rank_by_priority() {
+        let issues = vec![issue("END-1", 2, "1"), issue("END-2", 1, "1")];
+        let blockers = HashMap::new();
+        let last = Answer {
+            shown: shown(&issues, &blockers),
+            text: "] then [".into(),
+        };
+        let read = rank(issues, &blockers, Some(last));
+        let ids: Vec<&str> = read.issues.iter().map(|r| r.issue.id.as_str()).collect();
+        assert_eq!(ids, ["END-2", "END-1"]);
+        assert!(read.unranked.is_some());
     }
 
     #[test]
