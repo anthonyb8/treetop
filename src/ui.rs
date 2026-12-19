@@ -1044,20 +1044,6 @@ fn priority_span(issue: &linear::Issue) -> Option<Span<'static>> {
     Some(Span::styled(issue.priority_label(), fg(color)))
 }
 
-/// Who an issue is assigned to: you, as `me`.
-fn assignee_of(app: &App, on: &Key, issue: &linear::Issue) -> String {
-    let me = app
-        .tree_issues
-        .team(&on.source)
-        .flatten()
-        .and_then(|team| team.me.as_ref());
-    match (&issue.assignee, &issue.assignee_id) {
-        (Some(_), Some(id)) if me.is_some_and(|me| me.id == *id) => "me".into(),
-        (Some(name), _) => name.clone(),
-        (None, _) => "unassigned".into(),
-    }
-}
-
 /// A field of [4] Info: its name, in a column of its own, then
 /// what it is.
 fn field(name: &str, value: Vec<Span<'static>>) -> Line<'static> {
@@ -1303,13 +1289,12 @@ fn draw_issue_list(frame: &mut Frame, app: &App, area: Rect, has_keys: bool) {
 }
 
 /// The issue tab: the issue's fields, text and comments, or its project's
-/// text and issues, wrapped to the window and scrolled.
-fn draw_issue_tab(frame: &mut Frame, app: &App, tree: &Tree, area: Rect) {
+/// text and issues, wrapped to the window and scrolled. Longer than the
+/// window, it says how far down it is, for the window's bottom border.
+fn draw_issue_tab(frame: &mut Frame, app: &App, tree: &Tree, area: Rect) -> Option<Line<'static>> {
     let t = theme();
     // The one under [3]'s cursor, which may be another of the project's.
-    let Some(key) = app.shown_issue() else {
-        return;
-    };
+    let key = app.shown_issue()?;
     let view = app.issue_view(&key);
     let issue = app.tree_issues.issue(&key);
     let [bar, _, body] = Layout::vertical([
@@ -1351,7 +1336,7 @@ fn draw_issue_tab(frame: &mut Frame, app: &App, tree: &Tree, area: Rect) {
             let here = app.issue_on(tree).map(|key| key.id);
             project_lines(app, issue, here.as_deref())
         }
-        Some(issue) => issue_lines(app, &key, issue),
+        Some(issue) => issue_lines(app, &key, issue, body.width),
     }
     .into_iter()
     .flat_map(|line| wrap_line(line, width))
@@ -1359,8 +1344,15 @@ fn draw_issue_tab(frame: &mut Frame, app: &App, tree: &Tree, area: Rect) {
     let rows = u16::try_from(lines.len()).unwrap_or(u16::MAX);
     let most = rows.saturating_sub(body.height);
     app.issue_rows.set(most);
-    let shown = Paragraph::new(lines).scroll((view.scroll.min(most), 0));
+    let scroll = view.scroll.min(most);
+    let shown = Paragraph::new(lines).scroll((scroll, 0));
     frame.render_widget(shown, body);
+    (most > 0).then(|| {
+        Line::styled(
+            format!(" {}% ", u32::from(scroll) * 100 / u32::from(most)),
+            fg(t.muted),
+        )
+    })
 }
 
 /// `line` wrapped to `width`, each piece in the style it is drawn in whole,
@@ -1391,79 +1383,27 @@ fn wrap_line(line: Line<'static>, width: usize) -> Vec<Line<'static>> {
     wrap_spans(spans, width, hang)
 }
 
-/// An issue as the issue tab has it, before it is wrapped.
-fn issue_lines(app: &App, key: &Key, issue: &linear::Issue) -> Vec<Line<'static>> {
+/// An issue as the issue tab has it, `width` wide, before it is wrapped:
+/// as [1] on the Issues screen reads it, its id and title in the window's
+/// border.
+fn issue_lines(app: &App, key: &Key, issue: &linear::Issue, width: u16) -> Vec<Line<'static>> {
     let t = theme();
-    let bold = Style::new().add_modifier(Modifier::BOLD);
-    let label = |text: &'static str| Span::styled(text, fg(t.muted));
-    let stage = app.tree_issues.stage(&key.source, issue);
-    let mut fields = vec![
-        label("status "),
-        Span::styled(
-            issue.state.clone(),
-            fg(stage_color(stage)).add_modifier(Modifier::BOLD),
-        ),
-    ];
-    if let Some(priority) = priority_span(issue) {
-        fields.extend([label("   priority "), priority]);
-    }
-    fields.extend([label("   "), Span::raw(assignee_of(app, key, issue))]);
-    if !issue.labels.is_empty() {
-        fields.extend([
-            label("   "),
-            Span::styled(issue.labels.join(", "), fg(t.special)),
-        ]);
-    }
-    let mut lines = vec![
-        Line::from(vec![
-            Span::styled(
-                format!("{}  ", issue.id),
-                fg(t.special).add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(issue.title.clone(), bold),
-        ]),
-        Line::from(fields),
-    ];
+    let p = palette();
+    // Its key is named only where it picks the issue up: on Ranked.
+    let keys = if app.is_ranked {
+        app.keymap.issues()
+    } else {
+        issues::Keys::new(|_| None, |_| String::new())
+    };
+    let mut lines = issues::issue_head(issue, app, &keys, width, &p);
     if let Some(why) = app.tree_issues.error(key) {
         lines.push(Line::styled(format!("as last read: {why}"), fg(t.danger)));
+        lines.push(Line::raw(""));
     }
-    let detail = match app.tree_issues.detail(key) {
-        None => {
-            lines.extend([Line::raw(""), Line::styled("reading…", fg(t.muted))]);
-            return lines;
-        }
-        Some(Err(why)) => {
-            lines.extend([Line::raw(""), Line::styled(why.clone(), fg(t.danger))]);
-            return lines;
-        }
-        Some(Ok(detail)) => detail,
-    };
-    for link in &detail.links {
-        lines.push(Line::from(vec![
-            Span::styled(format!("{} ", link.kind), fg(t.muted)),
-            Span::raw(format!("{} {} ", link.id, link.title)),
-            Span::styled(link.state.clone(), fg(t.muted)),
-        ]));
-    }
-    lines.push(Line::raw(""));
-    match detail.issue.description.as_deref() {
-        Some(text) if !text.trim().is_empty() => lines.extend(issues::render(text, &palette())),
-        _ => lines.push(Line::styled("no description", fg(t.muted))),
-    }
-    if !detail.comments.is_empty() {
-        let head = Style::new().add_modifier(Modifier::BOLD).fg(t.title);
-        lines.extend([Line::raw(""), Line::styled("Comments", head)]);
-    }
-    for comment in &detail.comments {
-        let day = comment.created_at.get(..10).unwrap_or_default();
-        lines.extend([
-            Line::raw(""),
-            Line::from(vec![
-                Span::styled(comment.author.clone(), bold),
-                Span::styled(format!("  {day}"), fg(t.muted)),
-            ]),
-        ]);
-        lines.extend(issues::render(&comment.body, &palette()));
+    match app.tree_issues.detail(key) {
+        None => lines.push(Line::styled("reading…", fg(t.muted))),
+        Some(Err(why)) => lines.push(Line::styled(why.clone(), fg(t.danger))),
+        Some(Ok(detail)) => lines.extend(issues::issue_body(detail, width, &p)),
     }
     lines
 }
@@ -2783,6 +2723,11 @@ pub fn floats(app: &App, is_popup: bool, screen: Rect) -> bool {
     is_popup || app.is_window_focused && (app.is_issues || window_chat_area(app, screen).is_none())
 }
 
+/// The window shows its tabs over every tab but the issue's.
+fn has_tab_row(pane: &Pane) -> bool {
+    pane.tab != WindowTab::Issue
+}
+
 /// Inside the window: its tab bar, then where its chat or info goes.
 fn window_areas(area: Rect) -> [Rect; 2] {
     let inner = Block::bordered().inner(area);
@@ -3061,7 +3006,24 @@ fn draw_window(frame: &mut Frame, app: &App, area: Rect, pane: &Pane, chat: Opti
         Some(chat) => format!(" [1] {} ", chat.name),
         None => " [1] ".to_string(),
     });
-    let title = fit(&title, usize::from(area.width).saturating_sub(2));
+    // On the issue tab it names the issue, as [1] on the Issues screen does.
+    let issue = tree
+        .filter(|_| pane.tab == WindowTab::Issue)
+        .and_then(|_| app.shown_issue());
+    let title = match issue {
+        Some(key) => {
+            let mut spans = vec![
+                Span::raw(" [1] "),
+                Span::styled(key.id.clone(), fg(t.accent).add_modifier(Modifier::BOLD)),
+            ];
+            if let Some(issue) = app.tree_issues.issue(&key) {
+                spans.push(Span::raw(format!(" {}", issue.title)));
+            }
+            spans.push(Span::raw(" "));
+            Line::from(cut_title(spans, usize::from(area.width).saturating_sub(3)))
+        }
+        None => Line::raw(fit(&title, usize::from(area.width).saturating_sub(2))),
+    };
     let mut block = window_block(pane.has_keys.then_some(mode)).title(title);
     // A question its chat asks, its choices on the number keys.
     if let Some(choices) = &app.dialog {
@@ -3103,15 +3065,22 @@ fn draw_window(frame: &mut Frame, app: &App, area: Rect, pane: &Pane, chat: Opti
         return;
     };
     let agent = App::chat_agent(tree);
-    let tabs: Vec<Span> = tab_spans(app, pane)
-        .into_iter()
-        .map(|(_, span)| span)
-        .collect();
-    frame.render_widget(Paragraph::new(Line::from(tabs)).style(t.bar), bar);
-    let note = Line::from(context_note(agent)).right_aligned();
-    if note.width() + 14 <= usize::from(bar.width) {
-        frame.render_widget(Paragraph::new(note), bar);
-    }
+    // The issue reads as [1] on the Issues screen does, under no tabs; its
+    // keys still move to the others.
+    let body = if has_tab_row(pane) {
+        let tabs: Vec<Span> = tab_spans(app, pane)
+            .into_iter()
+            .map(|(_, span)| span)
+            .collect();
+        frame.render_widget(Paragraph::new(Line::from(tabs)).style(t.bar), bar);
+        let note = Line::from(context_note(agent)).right_aligned();
+        if note.width() + 14 <= usize::from(bar.width) {
+            frame.render_widget(Paragraph::new(note), bar);
+        }
+        body
+    } else {
+        bar.union(body)
+    };
     let shown_tab = pane.tab;
     if shown_tab == WindowTab::Shell {
         match chat.filter(|c| c.tree == tree.name && c.agent == crate::app::SHELL) {
@@ -3154,7 +3123,18 @@ fn draw_window(frame: &mut Frame, app: &App, area: Rect, pane: &Pane, chat: Opti
     // body, as its own screen is drawn.
     let body = Block::new().padding(Padding::horizontal(1)).inner(body);
     if shown_tab == WindowTab::Issue {
-        draw_issue_tab(frame, app, tree, body);
+        let scrolled = draw_issue_tab(frame, app, tree, body);
+        // How far down it is, on the bottom border, as on the Issues
+        // screen, unless a question's choices are there.
+        if let Some(line) = scrolled.filter(|_| app.dialog.is_none()) {
+            let bottom = Rect::new(
+                area.x + 1,
+                area.bottom().saturating_sub(1),
+                area.width.saturating_sub(2),
+                1,
+            );
+            frame.render_widget(Paragraph::new(line), bottom);
+        }
         return;
     }
     let lines = if shown_tab == WindowTab::Run {
@@ -3241,7 +3221,7 @@ pub fn click(
     // A tab in the window's bar shows that tab.
     if let Some(window) = windows.window {
         let [bar, _] = window_areas(window);
-        if bar.contains(at) {
+        if has_tab_row(&window_pane(app)) && bar.contains(at) {
             let mut x = bar.x;
             for (tab, span) in tab_spans(app, &window_pane(app)) {
                 let width = u16::try_from(span.width()).unwrap_or(u16::MAX);
@@ -9664,7 +9644,7 @@ mod panels_tests {
         app.tree_issues.apply_detail(key, Ok(Box::new(detail)));
         let all = screen(&app, 200, 50).join("\n");
         assert!(
-            all.contains("ANB-156  ANB-156 title")
+            all.contains("[1] ANB-156 ANB-156 title")
                 && all.contains("Each run lists the issues it works on."),
             "{all}"
         );
@@ -9822,15 +9802,23 @@ mod panels_tests {
         };
         app.tree_issues.apply_detail(key, Ok(Box::new(detail)));
         let all = shown(&app);
+        // No tabs over it: the issue is named in [1]'s border, as on the
+        // Issues screen.
+        assert!(!all.contains("chat  shell"), "{all}");
         for text in [
-            " issue ",
+            "[1] ANB-41 ANB-41 title",
             "Issue   Project · Inbox   h/l",
-            "ANB-41  ANB-41 title",
-            "status In Progress",
+            // The fields a row each, under a rule, as the Issues screen's
+            // [1] has them.
+            "status    In Progress  ·  no priority  ·  unassigned",
+            "labels    none",
+            "project   Inbox  ·  no cycle",
+            "work      tree 4, agent idle",
+            "────",
             "Draw it as a rail.",
             "▣ shot",
-            "Comments",
-            "Mia  2026-11-20",
+            "── 1 comment(s)",
+            "Mia  ",
             "Under 30 columns",
         ] {
             assert!(all.contains(text), "{text}:\n{all}");

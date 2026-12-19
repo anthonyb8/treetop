@@ -544,7 +544,7 @@ esac
     screen.press("r");
     screen.press("\r");
     screen.wait_for("it in the window, with the keys", |text| {
-        text.contains("ANB-90  Show the rail")
+        text.contains("[1] ANB-90 Show the rail")
             && text.contains("Draw it as a rail.")
             && bar_is(" NORMAL ")(text)
     });
@@ -597,7 +597,7 @@ esac
         screen.press(key);
     }
     screen.wait_for("ANB-91 in the issue tab", |text| {
-        text.contains("ANB-91  Keep the rail")
+        text.contains("[1] ANB-91 Keep the rail")
             && text.contains("Keep it where it was.")
             && bar_is(" NORMAL ")(text)
     });

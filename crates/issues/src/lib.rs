@@ -41,7 +41,7 @@ use ratatui::style::{Color, Modifier, Style};
 use serde::{Deserialize, Serialize};
 
 pub use backend::{Backend, Linear, READ_ONLY};
-pub use draw::{Bar, draw_picker, work_span};
+pub use draw::{Bar, draw_picker, issue_body, issue_head, work_span};
 pub use host::{Host, NoTrees, Work};
 pub use keys::{Command, Keys};
 pub use markdown::{Piece, pieces, render};
