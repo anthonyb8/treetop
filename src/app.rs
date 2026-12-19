@@ -4419,8 +4419,29 @@ impl App {
     /// with its plugin's `remove`, so its session and conversation are gone
     /// for good, and keeps the tree. The first press asks; a second on the
     /// same agent deletes it.
+    /// `E` on a planning or issue chat in [2]: the first press asks, the
+    /// second deletes it, its session and its record, and takes it off the
+    /// board at once.
+    fn delete_plan_chat(&mut self, chat: Scratch, confirmed: Option<String>) -> Outcome {
+        if confirmed.as_ref() != Some(&chat.job) {
+            let key = self.keymap.label(Action::DeleteAgent);
+            self.message = Some(format!(
+                "{key} again deletes {} and its conversation for good; any other key keeps it",
+                chat.name
+            ));
+            self.deleting = Some(chat.job);
+            return Outcome::Continue;
+        }
+        self.plan_chats.retain(|c| c.job != chat.job);
+        self.message = Some(format!("deleting {}...", chat.name));
+        Outcome::RemoveScratch(chat)
+    }
+
     fn delete_agent(&mut self) -> Outcome {
         let confirmed = self.deleting.take();
+        if let Some(chat) = self.current_chat().cloned() {
+            return self.delete_plan_chat(chat, confirmed);
+        }
         let Some(tree) = self.current().cloned() else {
             return Outcome::Continue;
         };
@@ -6309,6 +6330,31 @@ pub(crate) mod tests {
             App::typing_to(chat),
             "ready to type to"
         );
+    }
+
+    #[test]
+    fn e_twice_on_a_planning_chats_row_deletes_it_and_takes_it_off_the_board() {
+        let mut app = with_planning_chat();
+        select_chat(&mut app, "j1");
+        let chat = app.plan_chats[0].clone();
+        assert_eq!(press(&mut app, KeyCode::Char('E')), Outcome::Continue);
+        assert!(
+            app.message
+                .as_deref()
+                .unwrap()
+                .contains("E again deletes plan 1"),
+            "{:?}",
+            app.message
+        );
+        // Any other key keeps it, and asks again.
+        press(&mut app, KeyCode::Char('j'));
+        select_chat(&mut app, "j1");
+        assert_eq!(press(&mut app, KeyCode::Char('E')), Outcome::Continue);
+        assert_eq!(
+            press(&mut app, KeyCode::Char('E')),
+            Outcome::RemoveScratch(chat)
+        );
+        assert!(app.plan_chats.is_empty(), "off the board at once");
     }
 
     /// ANB-166: planning chats are in no tree, so they list on the pool's
