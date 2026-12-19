@@ -4,8 +4,9 @@
 //! clipboard is read through the program each desktop has for it rather
 //! than a library, so treetop links no display libraries and asks the
 //! clipboard for PNG, needing no encoder: `wl-paste` on Wayland, `xclip` on
-//! X11, `osascript` on macOS and PowerShell on Windows. There is no
-//! clipboard to read where treetop runs with no display, as over SSH.
+//! X11, `osascript` on macOS and PowerShell on Windows. With no display,
+//! as over SSH, a `wl-paste` or `xclip` on PATH stands in, such as
+//! tether's, which reads the connected laptop's clipboard.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -83,9 +84,7 @@ fn read_png(path: &Path) -> Result<Option<Vec<u8>>, String> {
     let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|d| !d.is_empty());
     let x11 = std::env::var_os("DISPLAY").is_some_and(|d| !d.is_empty());
     if wayland {
-        let mut command = Command::new("wl-paste");
-        command.args(["--no-newline", "--type", "image/png"]);
-        match run(&mut command, "wl-paste") {
+        match run(&mut wl_paste(), "wl-paste") {
             Ok(read) => return Ok(read),
             // XWayland's clipboard is the same one, so xclip stands in.
             Err(_) if x11 => {}
@@ -97,13 +96,61 @@ fn read_png(path: &Path) -> Result<Option<Vec<u8>>, String> {
         }
     }
     if x11 {
-        let mut command = Command::new("xclip");
-        command.args(["-selection", "clipboard", "-target", "image/png", "-out"]);
-        return run(&mut command, "xclip").map_err(|_| {
+        return run(&mut xclip(), "xclip").map_err(|_| {
             "reading an image off the clipboard needs wl-paste (wl-clipboard) or xclip".into()
         });
     }
-    Err("no clipboard here: treetop runs with no display, as over SSH".into())
+    // With no display, as over SSH, a `wl-paste` or `xclip` on PATH can
+    // still reach a clipboard, such as tether's, which reads the connected
+    // laptop's. What the first that ran said is why there is no image.
+    let mut said = None;
+    for mut command in [wl_paste(), xclip()] {
+        match run_saying(&mut command) {
+            Ok(Some(png)) => return Ok(Some(png)),
+            Ok(None) => {}
+            Err(why) => {
+                said.get_or_insert(why);
+            }
+        }
+    }
+    Err(said.unwrap_or_else(|| {
+        "no clipboard here: treetop runs with no display, as over SSH, \
+         and no wl-paste or xclip, such as tether's, stands in"
+            .into()
+    }))
+}
+
+fn wl_paste() -> Command {
+    let mut command = Command::new("wl-paste");
+    command.args(["--no-newline", "--type", "image/png"]);
+    command
+}
+
+fn xclip() -> Command {
+    let mut command = Command::new("xclip");
+    command.args(["-selection", "clipboard", "-target", "image/png", "-out"]);
+    command
+}
+
+/// For a clipboard program run with no display: None when it is not
+/// installed; what it printed when it gave an image; an error in its own
+/// words when it ran and gave none, as there is no telling no image from
+/// no clipboard it could reach.
+fn run_saying(command: &mut Command) -> Result<Option<Vec<u8>>, String> {
+    let ran = match child::run(command, None, LIMIT) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        ran => ran,
+    };
+    let program = command.get_program().to_string_lossy().into_owned();
+    let ran = ran.map_err(|err| format!("{program}: {err}"))?;
+    match ran.end {
+        End::Exited(status) if status.success() => Ok(Some(ran.stdout)),
+        _ => Err(String::from_utf8_lossy(&ran.stderr)
+            .lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty())
+            .map_or_else(|| format!("{program} read no image"), str::to_string)),
+    }
 }
 
 /// What `command` printed, None when it ran but had no image to give; an
@@ -140,5 +187,75 @@ mod tests {
         assert_eq!(png_size(&png[..20]), None, "cut short");
         assert_eq!(png_size(b"\xff\xd8\xff\xe0 a JPEG"), None);
         assert_eq!(png_size(b"some text copied"), None);
+    }
+
+    /// With no display, as over SSH, Ctrl+V reads the clipboard through a
+    /// `wl-paste` on PATH, such as tether's, and says in its words why it
+    /// gave nothing, trying `xclip` when `wl-paste` fails; with neither on
+    /// PATH there is no clipboard here. In a process of its own, for PATH's
+    /// sake, with stand-ins.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn with_no_display_a_wl_paste_on_path_stands_in_for_the_clipboard() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let root = crate::jobs::tests::config_root("clipboard");
+        if !crate::jobs::tests::in_process_of_its_own(
+            "clipboard::tests::with_no_display_a_wl_paste_on_path_stands_in_for_the_clipboard",
+            &root,
+        ) {
+            return;
+        }
+        let bin = root.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+        png.extend(1238u32.to_be_bytes());
+        png.extend(491u32.to_be_bytes());
+        let copied = root.join("copied.png");
+        std::fs::write(&copied, &png).unwrap();
+        let wl_paste = bin.join("wl-paste");
+        std::fs::write(
+            &wl_paste,
+            format!(
+                "#!/bin/sh\n[ -f {0} ] && exec /bin/cat {0}\n\
+                 echo 'wl-paste: the clipboard holds no image/png' >&2; exit 1\n",
+                copied.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&wl_paste, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // SAFETY: this process runs only this test, on this thread.
+        unsafe {
+            std::env::remove_var("DISPLAY");
+            std::env::remove_var("WAYLAND_DISPLAY");
+            std::env::set_var("XDG_STATE_HOME", root.join("state"));
+            std::env::set_var("PATH", &bin);
+        }
+
+        let image = save_image(1).unwrap().expect("the copied image");
+        assert_eq!((image.width, image.height), (1238, 491));
+        assert_eq!(std::fs::read(&image.path).unwrap(), png);
+
+        std::fs::remove_file(&copied).unwrap();
+        assert_eq!(
+            save_image(2),
+            Err("wl-paste: the clipboard holds no image/png".into())
+        );
+
+        // A wl-paste that reaches no clipboard, as the real one with no
+        // display, leaves it to an xclip that can.
+        std::fs::write(&copied, &png).unwrap();
+        std::fs::rename(&wl_paste, bin.join("xclip")).unwrap();
+        std::fs::write(
+            &wl_paste,
+            "#!/bin/sh\necho 'Failed to connect to a Wayland server' >&2; exit 1\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&wl_paste, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let image = save_image(3).unwrap().expect("the image through xclip");
+        assert_eq!((image.width, image.height), (1238, 491));
+
+        std::fs::remove_file(&wl_paste).unwrap();
+        std::fs::remove_file(bin.join("xclip")).unwrap();
+        assert!(save_image(4).unwrap_err().starts_with("no clipboard here"));
     }
 }
