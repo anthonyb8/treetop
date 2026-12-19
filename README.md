@@ -715,7 +715,7 @@ Each command prints only what it is asked for, so a question costs the assistant
 The first line starts a new one, idle, and opens its chat as soon as it runs; Enter or `l` on a chat opens it again, starting it if it stopped, and `x` twice deletes it with `claude rm`; Esc or `h` closes the list.
 Each line shows how old the chat is and what it last said.
 They all run in one folder, `$XDG_STATE_HOME/treetop/scratch` (else `~/.local/state/treetop/scratch`), outside every repository, so they never land on a tree, never open as asks, are left out of the summary, and are the same list in every workspace.
-Claude Code runs a background session only in a folder you have trusted, so before the first one, run `claude` in that folder once and accept its trust prompt; until then the list says so.
+Claude Code runs a background session only in a folder you have trusted, so the first chat you start, scratch, planning or issue, shows Claude Code's trust prompt for that folder and starts once you accept.
 
 ### New agents
 

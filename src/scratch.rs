@@ -9,6 +9,7 @@
 //! { "job": "0908e7f3", "name": "scratch 3", "created": 1792227120 }
 //! ```
 
+use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -116,12 +117,46 @@ pub struct Brief {
     pub allowed: Vec<String>,
 }
 
+/// Why a chat did not start.
+#[derive(Debug)]
+pub enum StartError {
+    /// Claude Code runs a background session only in a folder whose trust
+    /// prompt was accepted, which only you can do: `trust` asks you.
+    Untrusted(PathBuf),
+    Failed(String),
+}
+
+impl fmt::Display for StartError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Untrusted(root) => write!(
+                f,
+                "Claude Code does not trust {}: run `claude` there once and accept, then try again",
+                root.display()
+            ),
+            Self::Failed(why) => f.write_str(why),
+        }
+    }
+}
+
+impl From<String> for StartError {
+    fn from(why: String) -> Self {
+        Self::Failed(why)
+    }
+}
+
+impl From<&str> for StartError {
+    fn from(why: &str) -> Self {
+        Self::Failed(why.into())
+    }
+}
+
 /// Starts a new scratch chat, idle, and waits until Claude Code lists it,
 /// or with `checkout` a planning chat for that workspace, which can read it.
 /// With `brief` too it is an issue chat, a planning chat named for what it
 /// does that starts on the brief rather than idle. Slow: it runs off the
 /// screen's thread.
-pub fn start(checkout: Option<&Path>, brief: Option<&Brief>) -> Result<Scratch, String> {
+pub fn start(checkout: Option<&Path>, brief: Option<&Brief>) -> Result<Scratch, StartError> {
     let root = root().ok_or("no home directory for scratch chats")?;
     fs::create_dir_all(&root).map_err(|err| format!("{}: {err}", root.display()))?;
     let number = next_number(&root);
@@ -141,15 +176,10 @@ pub fn start(checkout: Option<&Path>, brief: Option<&Brief>) -> Result<Scratch, 
         } else {
             said
         };
-        // Claude Code runs a background session only in a folder whose
-        // trust prompt was accepted, which only you can do.
         if said.contains("not trusted") {
-            return Err(format!(
-                "Claude Code does not trust {} yet: run `claude` there once and accept, then C again",
-                root.display()
-            ));
+            return Err(StartError::Untrusted(root));
         }
-        return Err(format!("claude: {said}"));
+        return Err(format!("claude: {said}").into());
     }
     let out = String::from_utf8_lossy(&out.stdout);
     let job = claude::attach_id(&out)
@@ -168,6 +198,20 @@ pub fn start(checkout: Option<&Path>, brief: Option<&Brief>) -> Result<Scratch, 
     };
     save(&chat)?;
     Ok(chat)
+}
+
+/// Asks you, in Claude Code's own prompt on this terminal, to trust the
+/// folder the chats run in, which `start` needs. `/exit` ends Claude Code
+/// once you answer, so it hands the terminal straight back. Whether you
+/// said yes.
+pub fn trust() -> Result<bool, String> {
+    let root = root().ok_or("no home directory for scratch chats")?;
+    Command::new("claude")
+        .arg("/exit")
+        .current_dir(&root)
+        .status()
+        .map(|status| status.success())
+        .map_err(|err| format!("claude: {err}"))
 }
 
 /// The command that starts chat `name`: in the background, reading
