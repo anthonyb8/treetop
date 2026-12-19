@@ -890,6 +890,8 @@ fn run(
         });
         removing_scratch.retain(|result| match result.try_recv() {
             Ok(Ok(name)) => {
+                // A planning chat's leaves the board too.
+                app.plan_chats = scratch::planning(checkout);
                 app.message = Some(format!("deleted {name}"));
                 is_stale = true;
                 false
