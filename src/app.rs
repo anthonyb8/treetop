@@ -889,6 +889,9 @@ pub struct App {
     deleting: Option<String>,
     /// The tab the window shows.
     pub tab: WindowTab,
+    /// The tab the window showed before [3] took the keys, for when they
+    /// leave it.
+    tab_off_issues: Option<WindowTab>,
     /// The window has the keys, in Normal: treetop's keys
     /// step its tabs and scroll it, and Ctrl+Q gives them back to the panel.
     pub is_window_focused: bool,
@@ -2457,17 +2460,22 @@ impl App {
     }
 
     /// Gives `panel` the keys, and [3] the view that goes with it: the
-    /// issues of the tree under [2]'s cursor while [2] has the keys, and
-    /// while [3] has them straight from [2], so they can be acted on;
+    /// issues of the tree under [2]'s cursor while [2] has the keys,
     /// Ranked, what to start next, otherwise. `ranked` swaps it by hand
-    /// until the keys move again.
+    /// until the keys move again. While [3] has them, [1] shows the issue
+    /// under its cursor, as it shows [2]'s tree, and goes back to the tab it
+    /// had once they leave.
     pub fn focus_panel(&mut self, panel: Panel) {
         if panel != self.panel {
-            self.is_ranked = match panel {
-                Panel::Trees => false,
-                Panel::Issues if self.panel == Panel::Trees => self.is_ranked,
-                Panel::Issues | Panel::Info => true,
-            };
+            self.is_ranked = panel != Panel::Trees;
+            if panel == Panel::Issues {
+                self.tab_off_issues = Some(self.tab);
+                self.tab = WindowTab::Issue;
+            } else if self.panel == Panel::Issues
+                && let Some(tab) = self.tab_off_issues.take()
+            {
+                self.tab = tab;
+            }
         }
         self.panel = panel;
     }
@@ -8944,7 +8952,9 @@ pub(crate) mod tests {
         app.trees[1].sidecar = None;
         app.trees[1].branch = Some("me/no-issue".into());
         app.reselect(Some(app.trees[0].path.clone()));
+        // 3 opens Ranked; r swaps to the tree's issues.
         press(&mut app, KeyCode::Char('3'));
+        press(&mut app, KeyCode::Char('r'));
         app
     }
 
@@ -9216,18 +9226,48 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn three_shows_the_trees_issues_from_two_and_ranked_from_anywhere_else() {
-        // on_linear comes to [3] from [2], so the tree's issues stay.
+    fn three_opens_ranked_and_two_shows_the_trees_issues() {
         let mut app = on_linear();
-        assert!(!app.is_ranked, "straight from [2], to act on them");
-        press(&mut app, KeyCode::Char('4'));
-        assert!(app.is_ranked, "away from [2] and [3], what to start next");
-        press(&mut app, KeyCode::Char('3'));
-        assert!(app.is_ranked, "into [3] from elsewhere, Ranked");
-        press(&mut app, KeyCode::Char('r'));
-        assert!(!app.is_ranked, "r still swaps by hand");
         press(&mut app, KeyCode::Char('2'));
         assert!(!app.is_ranked, "[2] shows its tree's");
+        press(&mut app, KeyCode::Char('3'));
+        assert!(app.is_ranked, "3 opens Ranked, from [2] too");
+        press(&mut app, KeyCode::Char('r'));
+        assert!(!app.is_ranked, "r still swaps by hand");
+        press(&mut app, KeyCode::Char('4'));
+        press(&mut app, KeyCode::Char('3'));
+        assert!(app.is_ranked);
+        press(&mut app, KeyCode::Char('2'));
+        assert!(!app.is_ranked);
+    }
+
+    /// While [3] has the keys, [1] shows the issue under its cursor and
+    /// follows it, as it follows [2]'s trees; back on [2] it shows the tab
+    /// it had.
+    #[test]
+    fn one_follows_threes_cursor_while_three_has_the_keys() {
+        let mut app = on_linear();
+        app.reselect(Some(app.trees[1].path.clone()));
+        press(&mut app, KeyCode::Char('2'));
+        let before = app.shown_tab();
+        app.ranking.issues = ["ANB-900", "ANB-901"]
+            .map(|id| crate::ranking::Ranked {
+                issue: linear::Issue {
+                    id: id.into(),
+                    ..linear::Issue::default()
+                },
+                why: String::new(),
+                blocked_by: Vec::new(),
+            })
+            .to_vec();
+        press(&mut app, KeyCode::Char('3'));
+        assert_eq!(app.shown_tab(), WindowTab::Issue);
+        assert!(!app.is_window_focused, "[3] keeps the keys");
+        assert_eq!(app.shown_issue().unwrap().id, "ANB-900");
+        press(&mut app, KeyCode::Char('j'));
+        assert_eq!(app.shown_issue().unwrap().id, "ANB-901");
+        press(&mut app, KeyCode::Char('2'));
+        assert_eq!(app.shown_tab(), before);
     }
 
     /// A ranked issue is no tree's, so [1] shows it whatever tree [2]'s
