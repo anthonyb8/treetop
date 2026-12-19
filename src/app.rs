@@ -4415,10 +4415,6 @@ impl App {
         Outcome::Continue
     }
 
-    /// `E`: deletes the agent of the tree under the cursor, running or cold,
-    /// with its plugin's `remove`, so its session and conversation are gone
-    /// for good, and keeps the tree. The first press asks; a second on the
-    /// same agent deletes it.
     /// `E` on a planning or issue chat in [2]: the first press asks, the
     /// second deletes it, its session and its record, and takes it off the
     /// board at once.
@@ -4437,6 +4433,10 @@ impl App {
         Outcome::RemoveScratch(chat)
     }
 
+    /// `E`: deletes the agent of the tree under the cursor, running or cold,
+    /// with its plugin's `remove`, so its session and conversation are gone
+    /// for good, and keeps the tree. The first press asks; a second on the
+    /// same agent deletes it.
     fn delete_agent(&mut self) -> Outcome {
         let confirmed = self.deleting.take();
         if let Some(chat) = self.current_chat().cloned() {
