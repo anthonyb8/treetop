@@ -162,14 +162,37 @@ fn is_window_chat(chat: &Chat, app: &App) -> bool {
         }
 }
 
+/// A chat starting off the screen's thread, with what it was started on,
+/// so it can start again once Claude Code trusts its folder.
+struct Starting {
+    result: mpsc::Receiver<Result<scratch::Scratch, scratch::StartError>>,
+    /// A planning chat's workspace; None for a scratch chat.
+    checkout: Option<PathBuf>,
+    brief: Option<scratch::Brief>,
+    /// You were asked to trust the folder already, so not again.
+    has_asked: bool,
+}
+
+impl Starting {
+    fn spawn(checkout: Option<PathBuf>, brief: Option<scratch::Brief>, has_asked: bool) -> Self {
+        let (done, result) = mpsc::channel();
+        let (here, on) = (checkout.clone(), brief.clone());
+        std::thread::spawn(move || {
+            let _ = done.send(scratch::start(here.as_deref(), on.as_ref()));
+        });
+        Self {
+            result,
+            checkout,
+            brief,
+            has_asked,
+        }
+    }
+}
+
 /// Starts a planning chat for the workspace at `checkout` off the screen's
 /// thread, an issue chat on `brief` when there is one, showing it on its way;
 /// the chat comes back on the receiver once it runs.
-fn start_planning(
-    app: &mut App,
-    checkout: &Path,
-    brief: Option<scratch::Brief>,
-) -> mpsc::Receiver<Result<scratch::Scratch, String>> {
+fn start_planning(app: &mut App, checkout: &Path, brief: Option<scratch::Brief>) -> Starting {
     app.opening = Some(Opening {
         agent: if brief.is_some() {
             "an issue chat"
@@ -182,12 +205,22 @@ fn start_planning(
         failed: None,
         leases: false,
     });
-    let (done, result) = mpsc::channel();
-    let here = checkout.to_path_buf();
-    std::thread::spawn(move || {
-        let _ = done.send(scratch::start(Some(&here), brief.as_ref()));
-    });
-    result
+    Starting::spawn(Some(checkout.to_path_buf()), brief, false)
+}
+
+/// Says whole `why` a chat could not start: a planning chat's in its popup,
+/// until Esc; a scratch chat's in the list it was asked from, since the bar
+/// would cut it short.
+fn start_failed(app: &mut App, is_planning: bool, why: impl std::fmt::Display) {
+    if !is_planning {
+        app.opening = None;
+        app.open_scratch_menu(scratch::list());
+        if let Some(menu) = app.scratch_menu.as_mut() {
+            menu.error = Some(format!("could not start a scratch chat: {why}"));
+        }
+    } else if let Some(opening) = app.opening.as_mut() {
+        opening.failed = Some(format!("could not start {}: {why}", opening.agent));
+    }
 }
 
 /// Opens an agent's chat with the keys: a tree's in the window, its tree
@@ -453,12 +486,10 @@ fn run(
     // WINDOW_REST.
     let mut window_wants: (Option<(PathBuf, app::WindowTab)>, Instant) = (None, Instant::now());
     // A scratch chat starting, and those being deleted, off this thread.
-    let mut starting_scratch: Option<mpsc::Receiver<Result<scratch::Scratch, String>>> = None;
+    let mut starting_scratch: Option<Starting> = None;
     // The clipboard being read for a paste, off the screen's thread, since
     // its reader can take seconds.
     let mut pasting: Option<mpsc::Receiver<Result<Option<clipboard::Image>, String>>> = None;
-    // The chat starting is a planning chat, for where its outcome is said.
-    let mut is_planning = false;
     // Events read ahead of a paste on Windows, taken before any new one.
     let mut queued = std::collections::VecDeque::new();
     let mut removing_scratch: Vec<mpsc::Receiver<Result<String, String>>> = Vec::new();
@@ -756,8 +787,14 @@ fn run(
             is_stale = true;
             app.pasted_image(pasted);
         }
-        if let Some(result) = starting_scratch.as_ref().and_then(|r| r.try_recv().ok()) {
-            starting_scratch = None;
+        if let Some(result) = starting_scratch
+            .as_ref()
+            .and_then(|s| s.result.try_recv().ok())
+        {
+            let started = starting_scratch.take().expect("a result came from it");
+            // A planning chat, as against a scratch one, for where its
+            // outcome is said.
+            let is_planning = started.checkout.is_some();
             is_stale = true;
             match result {
                 // Esc while it started leaves it for C to open.
@@ -783,20 +820,32 @@ fn run(
                         app::SCRATCH.into(),
                     )?;
                 }
-                // Said in the list it was asked from, whole, since the bar
-                // would cut it short.
-                // A planning chat's on the bar, wherever you are by now.
-                Err(err) if is_planning => {
-                    app.opening = None;
-                    app.message = Some(format!("could not start a planning chat: {err}"));
-                }
-                Err(err) => {
-                    app.opening = None;
-                    app.open_scratch_menu(scratch::list());
-                    if let Some(menu) = app.scratch_menu.as_mut() {
-                        menu.error = Some(format!("could not start a scratch chat: {err}"));
+                // Claude Code asks on the terminal itself, with treetop's
+                // screen given back to it, and the chat starts once you say
+                // yes. Never once you have left it with Esc, or twice.
+                Err(err @ scratch::StartError::Untrusted(_))
+                    if app.opening.is_some() && !started.has_asked =>
+                {
+                    refresher.set_paused(true);
+                    leave_screen()?;
+                    let trusted = scratch::trust();
+                    *term = enter_screen()?;
+                    refresher.set_paused(false);
+                    match trusted {
+                        Ok(true) => {
+                            starting_scratch =
+                                Some(Starting::spawn(started.checkout, started.brief, true));
+                        }
+                        Ok(false) => start_failed(app, is_planning, err),
+                        Err(err) => start_failed(app, is_planning, err),
                     }
                 }
+                // A planning chat's on the bar once you have left it,
+                // wherever you are by now.
+                Err(err) if is_planning && app.opening.is_none() => {
+                    app.message = Some(format!("could not start a planning chat: {err}"));
+                }
+                Err(err) => start_failed(app, is_planning, err),
             }
         }
         opening_urls.retain(|(pending, from_issues)| {
@@ -1206,12 +1255,10 @@ fn run(
             Outcome::Scratches => app.open_scratch_menu(scratch::list()),
             Outcome::NewPlan => {
                 starting_scratch = Some(start_planning(app, checkout, None));
-                is_planning = true;
             }
             Outcome::NewIssueChat { line, images } => {
                 let brief = issue_chat::brief(&line, &images, checkout, &assistant::treetop());
                 starting_scratch = Some(start_planning(app, checkout, Some(brief)));
-                is_planning = true;
             }
             // One paste at a time, so two never take the same number.
             Outcome::PasteImage(_) if pasting.is_some() => {
@@ -1233,12 +1280,7 @@ fn run(
                     failed: None,
                     leases: false,
                 });
-                let (done, result) = mpsc::channel();
-                std::thread::spawn(move || {
-                    let _ = done.send(scratch::start(None, None));
-                });
-                starting_scratch = Some(result);
-                is_planning = false;
+                starting_scratch = Some(Starting::spawn(None, None, false));
             }
             Outcome::RemoveScratch(chat) => {
                 let (done, result) = mpsc::channel();

@@ -5854,6 +5854,29 @@ fn draw_chat(frame: &mut Frame, app: &App, chat: &Chat) {
 fn draw_opening(frame: &mut Frame, app: &App, opening: &Opening) {
     let agent = agent_of(app, None, &opening.agent, &opening.tree);
     let body = chat_frame(frame, app, &opening.agent, &opening.tree, agent);
+    // A popup start that failed says why, whole, until Esc closes it.
+    if opening.key.is_none()
+        && let Some(why) = &opening.failed
+    {
+        let t = theme();
+        let lines = vec![
+            Line::styled(why.clone(), fg(t.danger)),
+            Line::default(),
+            Line::styled("Esc closes this", fg(t.muted)),
+        ];
+        let height = u16::try_from(wrapped_height(&lines, body.width)).unwrap_or(body.height);
+        let [_, middle, _] = Layout::vertical([
+            Constraint::Fill(1),
+            Constraint::Length(height),
+            Constraint::Fill(1),
+        ])
+        .areas(body);
+        frame.render_widget(
+            Paragraph::new(lines).wrap(Wrap { trim: true }).centered(),
+            middle,
+        );
+        return;
+    }
     let note = if opening.tree == "new" {
         "leasing a tree for the agent...".to_string()
     } else {

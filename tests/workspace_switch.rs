@@ -817,10 +817,8 @@ fn the_palette_starts_a_planning_chat_that_can_read_the_repository() {
     screen.press("\x10");
     screen.wait_for("the menu", |text| text.contains("┌ Menu"));
     screen.press("new planning\r");
-    screen.wait_for("the start's failure on the bar", |text| {
-        text.lines()
-            .last()
-            .is_some_and(|bar| bar.contains("could not start a planning chat"))
+    screen.wait_for("the start's failure in its popup", |text| {
+        text.contains("could not start a planning chat: claude: no session")
     });
     let said = fs::read_to_string(&asked).unwrap();
     let here = root.join("here").canonicalize().unwrap();
@@ -1193,6 +1191,85 @@ fn n_on_3_starts_an_issue_chat_on_the_line_and_the_pasted_image() {
     ] {
         assert!(said.contains(&part), "{part}:\n{said}");
     }
+    drop(screen);
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// An issue chat whose folder Claude Code does not trust yet asks right
+/// there, in Claude Code's own prompt, and starts once you say yes.
+#[test]
+fn n_on_3_in_an_untrusted_folder_asks_to_trust_it_then_starts_the_chat() {
+    let Workspaces {
+        root, mut screen, ..
+    } = two_workspaces("issue-trust", "");
+    let trusted = root.join("trusted");
+    write_script(
+        &root.join("bin/claude"),
+        &format!(
+            "case \"$1\" in\n\
+             --bg) [ -e {trusted} ] || {{ echo 'Workspace not trusted. Run `claude` in '\"$PWD\"' once' >&2; exit 1; }}\n\
+             echo 'claude attach new1' ;;\n\
+             /exit) echo 'Trust this folder?'; read answer; [ \"$answer\" = y ] || exit 1; pwd > {trusted} ;;\n\
+             agents) echo '[{{\"id\":\"new1\"}}]' ;;\n\
+             attach) echo \"chat $2 is open\"; exec sleep 600 ;;\n*) exit 1 ;;\nesac\n",
+            trusted = trusted.display()
+        ),
+    );
+    screen.wait_for("the panels", |text| text.contains("[2] Trees"));
+    screen.press("3");
+    screen.press("N");
+    screen.wait_for("the issue box", |text| {
+        text.contains("New issue from what you found")
+    });
+    screen.press("blank after a switch\r");
+    screen.wait_for("Claude Code's trust prompt", |text| {
+        text.contains("Trust this folder?")
+    });
+    screen.press("y\r");
+    screen.wait_for("its chat, listed as issue 1", |text| {
+        text.contains("chat new1 is open") && text.contains("issue 1")
+    });
+    assert_eq!(
+        fs::read_to_string(&trusted).unwrap().trim(),
+        root.join("state/treetop/scratch").display().to_string(),
+        "trusted where the chats run"
+    );
+    drop(screen);
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// A chat that cannot start says why in its popup, whole, until Esc,
+/// rather than on the bar where the next key clears it.
+#[test]
+fn an_issue_chat_that_cannot_start_says_why_until_esc() {
+    let Workspaces {
+        root, mut screen, ..
+    } = two_workspaces("issue-refused", "");
+    write_script(
+        &root.join("bin/claude"),
+        "case \"$1\" in\n\
+         --bg) echo 'Workspace not trusted.' >&2; exit 1 ;;\n\
+         /exit) echo 'Trust this folder?'; read answer; exit 1 ;;\n*) exit 1 ;;\nesac\n",
+    );
+    screen.wait_for("the panels", |text| text.contains("[2] Trees"));
+    screen.press("3");
+    screen.press("N");
+    screen.wait_for("the issue box", |text| {
+        text.contains("New issue from what you found")
+    });
+    screen.press("blank after a switch\r");
+    screen.wait_for("Claude Code's trust prompt", |text| {
+        text.contains("Trust this folder?")
+    });
+    screen.press("n\r");
+    let why = "could not start an issue chat: Claude Code does not trust";
+    screen.wait_for("why, in the popup", |text| text.contains(why));
+    // A key that is not Esc leaves it up.
+    screen.press("j");
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(screen.text().contains(why), "{}", screen.text());
+    screen.press("\x1b");
+    screen.wait_for("it gone", |text| !text.contains(why));
     drop(screen);
     let _ = fs::remove_dir_all(&root);
 }

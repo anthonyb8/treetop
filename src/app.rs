@@ -5781,10 +5781,13 @@ impl App {
             let is_back = key.code == KeyCode::Esc
                 || self.keymap.action(Context::Global, &key) == Some(Action::ToWindow);
             if is_back {
-                self.message = Some(format!(
-                    "{} keeps starting; Enter on its tree opens its chat once it is up",
-                    opening.agent
-                ));
+                // One that failed has nothing left starting to say so of.
+                self.message = opening.failed.is_none().then(|| {
+                    format!(
+                        "{} keeps starting; Enter on its tree opens its chat once it is up",
+                        opening.agent
+                    )
+                });
                 self.opening = None;
                 self.awaiting_chat = None;
                 self.started_chat = None;
