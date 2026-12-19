@@ -2064,7 +2064,15 @@ impl App {
             .iter()
             .flat_map(|tree| self.issues_on(tree))
             .chain(self.shown_issue())
-            .chain(self.ranking.issues.iter().map(|ranked| ranked.key()))
+            // Ranked's issues only while it shows: one look at it must not
+            // weigh on every read after.
+            .chain(
+                self.ranking
+                    .issues
+                    .iter()
+                    .filter(|_| self.is_ranked)
+                    .map(|ranked| ranked.key()),
+            )
             .collect();
         self.tree_issues.wanted(&keys)
     }
@@ -5289,7 +5297,8 @@ impl App {
             }
             KeyCode::Char('a') if !picker.is_adding => return Outcome::FindRepos,
             // Off the list, not off the disk; never the one open here.
-            KeyCode::Char('d') | KeyCode::Delete if !picker.is_adding => {
+            // Not while `/` narrows the list: Delete falls through to here.
+            KeyCode::Char('d') | KeyCode::Delete if !picker.is_adding && picker.query.is_none() => {
                 let Some(gone) = picker.shown().get(picker.selected).map(|c| (*c).clone()) else {
                     return Outcome::Continue;
                 };
@@ -8748,6 +8757,20 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn delete_while_narrowing_the_picker_forgets_nothing() {
+        let mut app = app_with_main();
+        app.checkout = PathBuf::from("/repo");
+        app.open_picker(vec![
+            choice("/repo", Some(2)),
+            choice("/home/me/harness", Some(1)),
+        ]);
+        press(&mut app, KeyCode::Char('/'));
+        press(&mut app, KeyCode::Char('h'));
+        assert_eq!(press(&mut app, KeyCode::Delete), Outcome::Continue);
+        assert_eq!(app.picker.as_ref().unwrap().choices.len(), 2);
+    }
+
+    #[test]
     fn w_opens_the_picker_on_the_last_other_workspace_and_enter_switches() {
         let mut app = app_with_main();
         app.checkout = PathBuf::from("/repo");
@@ -9157,6 +9180,26 @@ pub(crate) mod tests {
         wanted.sort();
         assert_eq!(source, None);
         assert_eq!(wanted, ["ANB-155", "ANB-156", "ANB-157", "ANB-41"]);
+    }
+
+    #[test]
+    fn ranked_issues_are_read_only_while_ranked_shows() {
+        let wanted = |is_ranked: bool| {
+            let mut app = on_linear();
+            app.ranking.issues = vec![crate::ranking::Ranked {
+                issue: linear::Issue {
+                    id: "ANB-900".into(),
+                    ..linear::Issue::default()
+                },
+                why: String::new(),
+                blocked_by: Vec::new(),
+            }];
+            app.is_ranked = is_ranked;
+            app.wanted_issues().unwrap().remove(0).1
+        };
+        assert!(wanted(true).contains(&"ANB-900".to_string()));
+        // Back on the trees' issues, a ranking seen once is not read on.
+        assert!(!wanted(false).contains(&"ANB-900".to_string()));
     }
 
     #[test]
