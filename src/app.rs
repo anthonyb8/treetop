@@ -701,6 +701,7 @@ pub struct View {
     board: Option<String>,
     is_issues: bool,
     panel: Panel,
+    is_ranked: bool,
     is_window_focused: bool,
     tab: WindowTab,
     folded: BTreeSet<Group>,
@@ -1561,10 +1562,22 @@ impl App {
 
     /// The tabs the window has for its tree.
     pub fn window_tabs(&self) -> Vec<WindowTab> {
-        match self.window_tree() {
-            Some(tree) => self.tabs_of(tree),
-            None => vec![WindowTab::Info],
+        let Some(tree) = self.window_tree() else {
+            return vec![WindowTab::Info];
+        };
+        let mut tabs = self.tabs_of(tree);
+        // Ranked's issue is usually no tree's, and the window shows it
+        // whichever tree [2]'s cursor is on.
+        let is_ranked_issue =
+            self.is_ranked && self.panel == Panel::Issues && self.ranking.selected().is_some();
+        if is_ranked_issue && !tabs.contains(&WindowTab::Issue) {
+            let at = tabs
+                .iter()
+                .position(|tab| matches!(tab, WindowTab::Run | WindowTab::Info))
+                .unwrap_or(tabs.len());
+            tabs.insert(at, WindowTab::Issue);
         }
+        tabs
     }
 
     /// The tabs a window on `tree` has: the chat where an agent offers one,
@@ -1851,7 +1864,7 @@ impl App {
                             if let Some(path) = path {
                                 self.reveal(path);
                             }
-                            self.panel = Panel::Trees;
+                            self.focus_panel(Panel::Trees);
                             self.handle_key(KeyEvent::from(KeyCode::Enter))
                         }
                     };
@@ -2443,6 +2456,22 @@ impl App {
         self.message = None;
     }
 
+    /// Gives `panel` the keys, and [3] the view that goes with it: the
+    /// issues of the tree under [2]'s cursor while [2] has the keys, and
+    /// while [3] has them straight from [2], so they can be acted on;
+    /// Ranked, what to start next, otherwise. `ranked` swaps it by hand
+    /// until the keys move again.
+    pub fn focus_panel(&mut self, panel: Panel) {
+        if panel != self.panel {
+            self.is_ranked = match panel {
+                Panel::Trees => false,
+                Panel::Issues if self.panel == Panel::Trees => self.is_ranked,
+                Panel::Issues | Panel::Info => true,
+            };
+        }
+        self.panel = panel;
+    }
+
     /// The palette's `action` on the tree at `path`, as it is on [2]:
     /// the cursor goes there, unfolded and unfiltered if need be, with the
     /// marks set aside so `return` takes this tree alone.
@@ -2778,7 +2807,7 @@ impl App {
             Some(panel) => {
                 self.is_window_focused = false;
                 self.is_inserting = false;
-                self.panel = panel;
+                self.focus_panel(panel);
             }
             None if !self.is_window_focused => self.focus_window(),
             None => {}
@@ -4662,6 +4691,7 @@ impl App {
             board: self.board.clone(),
             is_issues: self.is_issues,
             panel: self.panel,
+            is_ranked: self.is_ranked,
             is_window_focused: self.is_window_focused,
             tab: self.tab,
             folded: self.folded.clone(),
@@ -4676,6 +4706,7 @@ impl App {
         self.board = view.board;
         self.is_issues = view.is_issues;
         self.panel = view.panel;
+        self.is_ranked = view.is_ranked;
         self.is_window_focused = view.is_window_focused;
         self.tab = view.tab;
         self.folded = view.folded;
@@ -8670,6 +8701,7 @@ pub(crate) mod tests {
         let mut left = app();
         select(&mut left, "8");
         left.panel = Panel::Issues;
+        left.is_ranked = true;
         left.is_window_focused = true;
         left.tab = WindowTab::Issue;
         left.filter = "end".into();
@@ -8681,6 +8713,7 @@ pub(crate) mod tests {
         back.restore(view);
         assert_eq!(name(&back), "8");
         assert_eq!(back.panel, Panel::Issues);
+        assert!(back.is_ranked);
         assert!(back.is_window_focused);
         assert_eq!(back.tab, WindowTab::Issue);
         assert_eq!(back.filter, "end");
@@ -9180,6 +9213,46 @@ pub(crate) mod tests {
         wanted.sort();
         assert_eq!(source, None);
         assert_eq!(wanted, ["ANB-155", "ANB-156", "ANB-157", "ANB-41"]);
+    }
+
+    #[test]
+    fn three_shows_the_trees_issues_from_two_and_ranked_from_anywhere_else() {
+        // on_linear comes to [3] from [2], so the tree's issues stay.
+        let mut app = on_linear();
+        assert!(!app.is_ranked, "straight from [2], to act on them");
+        press(&mut app, KeyCode::Char('4'));
+        assert!(app.is_ranked, "away from [2] and [3], what to start next");
+        press(&mut app, KeyCode::Char('3'));
+        assert!(app.is_ranked, "into [3] from elsewhere, Ranked");
+        press(&mut app, KeyCode::Char('r'));
+        assert!(!app.is_ranked, "r still swaps by hand");
+        press(&mut app, KeyCode::Char('2'));
+        assert!(!app.is_ranked, "[2] shows its tree's");
+    }
+
+    /// A ranked issue is no tree's, so [1] shows it whatever tree [2]'s
+    /// cursor is on, and follows Ranked's cursor.
+    #[test]
+    fn enter_on_ranked_shows_its_issue_in_the_window_on_a_tree_with_none() {
+        let mut app = on_linear();
+        app.reselect(Some(app.trees[1].path.clone()));
+        let ranked = |id: &str| crate::ranking::Ranked {
+            issue: linear::Issue {
+                id: id.into(),
+                ..linear::Issue::default()
+            },
+            why: String::new(),
+            blocked_by: Vec::new(),
+        };
+        app.ranking.issues = vec![ranked("ANB-900"), ranked("ANB-901")];
+        app.is_ranked = true;
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.shown_tab(), WindowTab::Issue);
+        assert_eq!(app.shown_issue().unwrap().id, "ANB-900");
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Char('j'));
+        assert_eq!(app.shown_tab(), WindowTab::Issue);
+        assert_eq!(app.shown_issue().unwrap().id, "ANB-901");
     }
 
     #[test]

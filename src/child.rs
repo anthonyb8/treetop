@@ -198,8 +198,9 @@ mod tests {
         let ran = run(
             &mut sh("sleep 30 & echo hi"),
             None,
-            // Long enough for a shell to start on a busy Windows machine.
-            Duration::from_secs(1),
+            // Long enough for a shell to start: Git's sh on a busy Windows
+            // runner has taken over a second. The test waits this long.
+            Duration::from_secs(if cfg!(windows) { 5 } else { 1 }),
         )
         .unwrap();
         assert!(matches!(ran.end, End::HeldOpen(status) if status.success()));
