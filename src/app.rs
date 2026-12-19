@@ -703,6 +703,7 @@ pub struct View {
     panel: Panel,
     is_ranked: bool,
     is_window_focused: bool,
+    tab_off_issues: Option<WindowTab>,
     tab: WindowTab,
     folded: BTreeSet<Group>,
     is_parked_shut: bool,
@@ -1570,15 +1571,18 @@ impl App {
         };
         let mut tabs = self.tabs_of(tree);
         // Ranked's issue is usually no tree's, and the window shows it
-        // whichever tree [2]'s cursor is on.
-        let is_ranked_issue =
-            self.is_ranked && self.panel == Panel::Issues && self.ranking.selected().is_some();
-        if is_ranked_issue && !tabs.contains(&WindowTab::Issue) {
-            let at = tabs
-                .iter()
-                .position(|tab| matches!(tab, WindowTab::Run | WindowTab::Info))
-                .unwrap_or(tabs.len());
-            tabs.insert(at, WindowTab::Issue);
+        // whichever tree [2]'s cursor is on; with none ranked yet, there is
+        // no issue tab to show.
+        if self.is_ranked && self.panel == Panel::Issues {
+            if self.ranking.selected().is_none() {
+                tabs.retain(|tab| *tab != WindowTab::Issue);
+            } else if !tabs.contains(&WindowTab::Issue) {
+                let at = tabs
+                    .iter()
+                    .position(|tab| matches!(tab, WindowTab::Run | WindowTab::Info))
+                    .unwrap_or(tabs.len());
+                tabs.insert(at, WindowTab::Issue);
+            }
         }
         tabs
     }
@@ -1613,10 +1617,14 @@ impl App {
     /// The tab the window shows: the one picked where its tree has it,
     /// else its info.
     pub fn shown_tab(&self) -> WindowTab {
-        if self.window_tabs().contains(&self.tab) {
+        let tabs = self.window_tabs();
+        if tabs.contains(&self.tab) {
             self.tab
         } else {
-            WindowTab::Info
+            // While [3] has nothing to show, the tab [1] had before it.
+            self.tab_off_issues
+                .filter(|tab| tabs.contains(tab))
+                .unwrap_or(WindowTab::Info)
         }
     }
 
@@ -4701,6 +4709,7 @@ impl App {
             panel: self.panel,
             is_ranked: self.is_ranked,
             is_window_focused: self.is_window_focused,
+            tab_off_issues: self.tab_off_issues,
             tab: self.tab,
             folded: self.folded.clone(),
             is_parked_shut: self.is_parked_shut,
@@ -4715,6 +4724,7 @@ impl App {
         self.is_issues = view.is_issues;
         self.panel = view.panel;
         self.is_ranked = view.is_ranked;
+        self.tab_off_issues = view.tab_off_issues;
         self.is_window_focused = view.is_window_focused;
         self.tab = view.tab;
         self.folded = view.folded;
@@ -9268,6 +9278,44 @@ pub(crate) mod tests {
         assert_eq!(app.shown_issue().unwrap().id, "ANB-901");
         press(&mut app, KeyCode::Char('2'));
         assert_eq!(app.shown_tab(), before);
+    }
+
+    /// With nothing ranked yet, or nothing to rank, [1] keeps the tab it
+    /// had rather than an empty issue tab, and shows the first ranked
+    /// issue once there is one.
+    #[test]
+    fn one_keeps_its_tab_until_ranked_has_an_issue() {
+        let mut app = on_linear();
+        press(&mut app, KeyCode::Char('2'));
+        app.tab = WindowTab::Info;
+        press(&mut app, KeyCode::Char('3'));
+        assert!(app.is_ranked && app.shown_issue().is_none());
+        assert_eq!(app.shown_tab(), WindowTab::Info);
+        app.ranking.issues = vec![crate::ranking::Ranked {
+            issue: linear::Issue {
+                id: "ANB-900".into(),
+                ..linear::Issue::default()
+            },
+            why: String::new(),
+            blocked_by: Vec::new(),
+        }];
+        assert_eq!(app.shown_tab(), WindowTab::Issue);
+    }
+
+    /// Leaving a workspace from [3] and coming back, 2 still puts [1] back
+    /// on the tab it had before [3].
+    #[test]
+    fn two_puts_ones_tab_back_after_a_workspace_switch_from_three() {
+        let mut left = on_linear();
+        press(&mut left, KeyCode::Char('2'));
+        left.tab = WindowTab::Info;
+        press(&mut left, KeyCode::Char('3'));
+        let view = left.view();
+        let mut back = App::new(None);
+        back.set_trees(left.trees.clone());
+        back.restore(view);
+        press(&mut back, KeyCode::Char('2'));
+        assert_eq!(back.tab, WindowTab::Info);
     }
 
     /// A ranked issue is no tree's, so [1] shows it whatever tree [2]'s
