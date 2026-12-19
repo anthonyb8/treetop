@@ -62,15 +62,16 @@ When [3] has the keys, `j` and `k` move its cursor, `g` and `G` go to the first 
 Enter, or a click on an issue, reads the one under the cursor in the window's issue tab, where `l` goes on to its project and `h` back; `s` (`issue_status`) changes its status, `c` (`issue_comment`) comments on it and `O` (`open_issue`) opens it in the browser.
 A change shows at once, and one refused is put back and says why.
 Every issue of every tree is read together, with the one under [3]'s cursor and what blocks each open issue of their projects, on opening a workspace, after a change here and every five minutes; one that could not be read says so, and why.
-[3] shows those while [2] has the keys, and while [3] has them straight from [2], so they can be acted on; from anywhere else it shows [3] Ranked, what to start next across the repository.
+[3] shows those while [2] has the keys; `3`, and anywhere else, shows [3] Ranked, what to start next across the repository.
 `r` (`ranked`) on [3] swaps between the two by hand, until the keys move to another panel.
+While [3] has the keys, [1] shows the issue under its cursor and follows it, as it follows [2]'s trees, and goes back to the tab it had when they leave.
 It lists the issues assigned to you and those assigned to no one that nobody has started, in triage, the backlog or to do, in the order a model would start them: each with its rank, its priority, the tree on it or `unassigned`, and a few words on why.
 One that waits on an issue not done is marked `⊘` and says which in place of why.
 The order comes from `claude -p` with Sonnet, with no tools and none of your settings, given each issue's title, status, priority, labels, project, cycle, assignee and what blocks it, but not its description; when it cannot answer, the issues are listed by priority and the panel says why.
 Whatever it answers, yours come before the unassigned ones of their priority, bugs included, the blocked ones go last, each after what blocks it, and one it leaves out goes in by its priority.
 They are read when Ranked is first shown and every 15 minutes while it shows, and ranked again only once one of them has changed in what the model is given, or on `R` (`rank_again`); while [3] shows the tree's issues no model is asked.
 `p` (`pick_up`) picks the issue under its cursor up into a fresh tree, and the rest of [3]'s keys act on it as on a tree's issue.
-Enter shows it in [1]'s issue tab, whichever tree [2]'s cursor is on, and the tab follows Ranked's cursor.
+Enter gives [1] the keys on it, whichever tree [2]'s cursor is on.
 [4] Info shows the tree under the cursor, the main checkout on its row, and follows it as it moves, a row each: `tree`, its number and where it is; `branch`; `PR`, its label and what its plugin says of it, or `none yet`; `ports`, each port it serves with `shared to phone` or `on the internet` on one shared; `git`, `clean`, or how many files are changed and commits unpushed, `nothing` for none, with how far the main checkout is behind; `agent`, its name, whether it is working, idle or asks you, and how full its context is; and `run`, the keel run's playbook with `paused`, `2 flagged` (decisions flagged for your attention) or `stale` where there is something, or `none`.
 Enter shows the tree's info tab in the window, and the steps of its run are in the run tab.
 [2] Trees names the project whose trees it lists and the base branch whose board it shows in its title, `[2] Trees · app · development`; `w`, or a click on that name, lists the workspaces to switch to another (see [Workspaces](#workspaces)).

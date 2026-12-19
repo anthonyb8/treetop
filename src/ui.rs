@@ -2272,7 +2272,7 @@ fn windows(app: &App, screen: Rect) -> Windows {
         // difference, at least a line more than its fewest, so [2] Trees'
         // rows stay put as its cursor moves.
         let linear = ISSUE_ROWS + 1 + 2;
-        let trees = (main.height.saturating_sub(ISSUE_ROWS + 2) * 2 / 3)
+        let trees = (main.height.saturating_sub(ISSUE_ROWS + 2) * 3 / 5)
             .min(main.height.saturating_sub(linear + INFO_ROWS + 2));
         let [top, linear, info] = Layout::vertical([
             Constraint::Length(trees),
@@ -3224,7 +3224,10 @@ pub fn click(
         let inner = Block::bordered().inner(windows.linear);
         if inner.contains(at) {
             app.is_window_focused = false;
+            // A click is on the list as shown, so it stays that list.
+            let is_ranked = app.is_ranked;
             app.focus_panel(Panel::Issues);
+            app.is_ranked = is_ranked;
             let (_, places) = issue_list(app, usize::from(inner.width), true);
             let top = issue_top(app, &places, usize::from(inner.height));
             let line = top + usize::from(at.y - inner.y);
@@ -8326,7 +8329,7 @@ mod panels_tests {
             let shown = screen(&app, width, height);
             let all = shown.join("\n");
             assert!(
-                row(&shown, "┌ [3] Issues").is_some(),
+                row(&shown, "┌ [3] Ranked").is_some(),
                 "{width}x{height}:\n{all}"
             );
             assert!(row(&shown, "▸ [4] Info").is_some(), "{all}");
@@ -9497,8 +9500,8 @@ mod panels_tests {
         let mut app = ranked();
         let key = |c: char| ratatui::crossterm::event::KeyEvent::from(KeyCode::Char(c));
         assert!(!screen(&app, 160, 46).join("\n").contains("[3] Ranked"));
+        // 3 opens Ranked.
         app.handle_key(key('3'));
-        app.handle_key(key('r'));
         let shown = screen(&app, 160, 46).join("\n");
         assert!(shown.contains("[3] Ranked · ranked 0s ago"), "{shown}");
         let rows = panel_rows(&screen(&app, 160, 46), "[3] Ranked");
@@ -9642,8 +9645,9 @@ mod panels_tests {
             !rows.join("\n").contains("ANB-154"),
             "a done one is left out"
         );
-        // 3, then j onto ANB-156 and Enter.
+        // 3 and r for the tree's, then j onto ANB-156 and Enter.
         press(&mut app, KeyCode::Char('3'));
+        press(&mut app, KeyCode::Char('r'));
         press(&mut app, KeyCode::Char('j'));
         press(&mut app, KeyCode::Enter);
         assert_eq!(app.shown_tab(), WindowTab::Issue);
@@ -9779,6 +9783,7 @@ mod panels_tests {
         });
         let rows = |app: &App| panel_rows(&screen(app, 160, 46), "[3] Issues");
         press(&mut app, KeyCode::Char('3'));
+        press(&mut app, KeyCode::Char('r'));
         assert!(rows(&app)[0].contains("ANB-155"));
         press(&mut app, KeyCode::Char('G'));
         let shown = rows(&app);

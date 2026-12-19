@@ -539,7 +539,9 @@ esac
         text.contains("[1] Tree 3 ·") && rows.contains("○ ANB-41   Fold the inbox")
     });
     screen.press("kk");
+    // 3 opens Ranked; r swaps to the tree's issues.
     screen.press("3");
+    screen.press("r");
     screen.press("\r");
     screen.wait_for("it in the window, with the keys", |text| {
         text.contains("ANB-90  Show the rail")
@@ -1309,7 +1311,7 @@ fn a_small_terminal_stacks_the_panels_and_only_the_numbers_move_the_keys() {
     screen.press("3");
     screen.wait_for("[3] open in place", |text| {
         bar(text).starts_with(" PANEL 3 ")
-            && row(text, "┌ [3] Issues").is_some()
+            && row(text, "┌ [3] Ranked").is_some()
             && row(text, "▸ [4] Info").is_some()
             && row(text, "┌ [1] Tree 1") == Some(window)
     });
