@@ -2058,3 +2058,78 @@ fn the_free_trees_are_counted_last_and_n_there_leases_one() {
     drop(screen);
     let _ = fs::remove_dir_all(&root);
 }
+
+/// [3] Ranked asks the model once per workspace, and again only on `R`:
+/// leaving for another workspace and coming back shows the ranking it had,
+/// with no new ask.
+#[test]
+fn ranked_asks_the_model_once_and_again_only_on_r_across_a_workspace_switch() {
+    let Workspaces {
+        root, mut screen, ..
+    } = two_workspaces_with("ranked-once", "", |root| {
+        let plugins = root.join("config/treetop/plugins");
+        fs::create_dir_all(&plugins).unwrap();
+        write_script(
+            &plugins.join("tix"),
+            r#"read -r request
+case "$request" in
+*'"describe"'*) echo '{"ok":true,"result":{"protocol":1,"name":"tix","kind":"tickets","ops":["list","get"]}}' ;;
+*) echo '{"ok":true,"result":{"tickets":[{"id":"ANB-41","title":"Fold the inbox","state":"Todo"}]}}' ;;
+esac
+"#,
+        );
+        let here = root.join("here").canonicalize().unwrap();
+        fs::write(
+            root.join("config/treetop/config.toml"),
+            format!(
+                "[issues.tix]\nplugin = \"tix\"\nteam = \"ANB\"\n[repos.\"{}\"]\nissues = \"tix\"\n",
+                here.display()
+            ),
+        )
+        .unwrap();
+        // The model, writing down each ranking it is asked for.
+        write_script(
+            &root.join("bin/claude"),
+            &format!(
+                "grep -q 'Rank these' || exit 1\necho asked >> {}\n\
+                 echo '[{{\"id\": \"ANB-41\", \"why\": \"the model put it first\"}}]'\n",
+                root.join("asks").display()
+            ),
+        );
+    });
+    let asks = || {
+        fs::read_to_string(root.join("asks"))
+            .unwrap_or_default()
+            .lines()
+            .count()
+    };
+    let ranked = |text: &str| text.contains("[3] Ranked") && text.contains("the model put it first");
+    screen.wait_for("the panels", |text| text.contains("[2] Trees"));
+    screen.press("3");
+    screen.wait_for("the ranking", ranked);
+    assert_eq!(asks(), 1, "{}", screen.text());
+
+    // To the other workspace, with [3] Ranked on, and back.
+    screen.press("w");
+    screen.press("j\r");
+    screen.wait_on("there");
+    screen.wait_for("there's tree 1", |text| {
+        text.contains("Tree 1 · there-work")
+    });
+    screen.press("w");
+    screen.press("j\r");
+    screen.wait_on("here");
+    screen.wait_for("the ranking it had", ranked);
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(asks(), 1, "no new ask on coming back:\n{}", screen.text());
+
+    // R asks again.
+    screen.press("R");
+    let pressed = Instant::now();
+    while asks() < 2 {
+        assert!(pressed.elapsed() < Duration::from_secs(20), "{}", screen.text());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    drop(screen);
+    let _ = fs::remove_dir_all(&root);
+}

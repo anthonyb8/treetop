@@ -633,10 +633,9 @@ fn run(
         if app.is_ranked && !app.is_issues && app.ranking.wanted() {
             let done = issue_reads_done.clone();
             let here = checkout.to_path_buf();
-            let last = app.ranking.answer.clone();
             std::thread::spawn(move || {
                 let read = tickets::named(None, &here)
-                    .and_then(|backend| ranking::read(backend.as_ref(), last));
+                    .and_then(|backend| ranking::read(backend.as_ref()));
                 let _ = done.send(IssueRead::Ranked(read));
             });
             is_stale = true;
@@ -1409,8 +1408,9 @@ fn show(
     // What was still to be sent in the workspace left, for the bar of the next.
     let mut unsent = None;
     let mut chats = Chats::default();
-    // What each workspace showed when it was left, put back on coming back.
-    let mut left_at: HashMap<PathBuf, app::View> = HashMap::new();
+    // What each workspace showed when it was left, and its [3] Ranked, put
+    // back on coming back, so a ranking is not asked for again.
+    let mut left_at: HashMap<PathBuf, (app::View, ranking::Ranking)> = HashMap::new();
     loop {
         std::env::set_current_dir(&checkout)?;
         workspaces::record(&checkout);
@@ -1431,8 +1431,9 @@ fn show(
             cached.insert(0, pool::main_tree(&checkout));
             app.set_cached(cached);
         }
-        if let Some(view) = left_at.remove(&checkout) {
+        if let Some((view, ranking)) = left_at.remove(&checkout) {
             app.restore(view);
+            app.ranking = ranking;
         }
         app.is_issues |= std::mem::take(&mut is_issues);
         let exit = run(term, &mut app, &checkout, &mut chats, editor);
@@ -1453,7 +1454,8 @@ fn show(
             Exit::Quit => return Ok(None),
             Exit::Switch(next) => {
                 chats.switch(&checkout, &next);
-                left_at.insert(checkout, app.view());
+                let ranking = std::mem::take(&mut app.ranking).kept();
+                left_at.insert(checkout, (app.view(), ranking));
                 checkout = next;
             }
             Exit::Restart => return Ok(Some(checkout)),
