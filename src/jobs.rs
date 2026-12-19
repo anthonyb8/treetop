@@ -75,6 +75,9 @@ pub enum Kind {
     /// Starts a new agent in the tree on the handoff its agent wrote, then
     /// stops the old one.
     Handoff,
+    /// Deletes the job's `replaces` agent through its plugin, session and
+    /// conversation, and leaves its tree as it is.
+    Delete,
 }
 
 impl Kind {
@@ -91,6 +94,7 @@ impl Kind {
             Kind::Ship => "ship run",
             Kind::Resume => "resume",
             Kind::Handoff => "handoff",
+            Kind::Delete => "agent delete",
         }
     }
 }
@@ -201,7 +205,7 @@ pub struct Job {
     /// What a Ship asks of which ship plugin.
     pub shipping: Option<ShipCall>,
     /// The agent a Handoff's new agent takes over from, stopped once the new
-    /// one runs.
+    /// one runs; or the agent a Delete deletes.
     pub replaces: Option<Replaced>,
 }
 
@@ -930,6 +934,27 @@ fn roll_back(undone: Vec<Undo>, tree: &Path, why: &str, log: &mut String) {
     let _ = writeln!(log, "{why}");
 }
 
+/// Deletes the job's agent through its plugin's `remove`.
+fn delete_agent(job: &Job, log: &mut String) -> bool {
+    let Some(agent) = &job.replaces else {
+        return false;
+    };
+    let Some(plugin) = plugin::named(PluginKind::Agent, &agent.plugin) else {
+        let _ = writeln!(log, "no agent plugin {}", agent.plugin);
+        return false;
+    };
+    let result = plugin.call("remove", json!({ "id": agent.id }));
+    let _ = match &result {
+        Ok(_) => writeln!(log, "deleted {} ({})", agent.agent, agent.id),
+        Err(err) => writeln!(
+            log,
+            "could not delete {} ({}): {err}",
+            agent.agent, agent.id
+        ),
+    };
+    result.is_ok()
+}
+
 /// Starts the job's agent in its tree on the handoff the agent it replaces
 /// wrote, points the tree's record at the new one, so its reports and `R`
 /// follow it, then stops the old one, whose conversation is kept. A start
@@ -1569,6 +1594,7 @@ pub fn run(job: &mut Job) -> (bool, String) {
         Kind::Ship => ship_run(job, &mut log),
         Kind::Resume => resume_in(&job.tree, &mut log),
         Kind::Handoff => hand_off(job, &mut log),
+        Kind::Delete => delete_agent(job, &mut log),
         Kind::Preview => capture(
             treehouse("destroy", &job.tree.path).args(INCLUDE),
             TREEHOUSE_LIMIT,

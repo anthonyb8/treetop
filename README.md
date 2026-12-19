@@ -115,6 +115,7 @@ Under 80 columns or 20 rows there is no window: Enter on a tree opens its chat i
 | `M` | `merge` | ask the agent of a tree whose PR is approved to `/merge squash` it |
 | `R` | `resume` | resume the tree's stopped or failed agent in the tree, with its conversation and the flags it was started with, rather than a fresh dispatch that loses them |
 | `H` | `hand_off` | hand the work of the tree's agent to a new agent in the same tree, on a handoff the old one writes and you read over first (see [Handoffs](#handoffs)) |
+| `E` | `delete_agent` | delete the agent of the tree, running or cold, with its session and conversation, through its plugin's `remove` (Claude Code's `claude rm`), and keep the tree; press it twice, since the first press only asks, and any other key between keeps it |
 | `S` | `ship` | start a ship run of the tree's branch, such as no-mistakes', after a dialog; on a run under way, show it |
 | `b` | `base` | show the next base branch's board of trees |
 |  | `rename` | rename the branch of the tree under the cursor, from Ctrl+P |
