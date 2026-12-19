@@ -3,9 +3,9 @@
 //! in the order a model thinks they should be worked on, each with why. It
 //! runs `claude -p` with no tools, no saved session and no user settings,
 //! as `naming` does. Yours come before unassigned ones of their priority and
-//! blocked ones last, whatever it answers. It is asked again only once an
-//! issue has changed. A model that cannot answer leaves them by priority,
-//! and says so.
+//! blocked ones last, whatever it answers. It is asked once, then again
+//! only on `R`. A model that cannot answer leaves them by priority, and
+//! says so.
 
 use std::collections::{HashMap, VecDeque};
 use std::process::Command;
@@ -17,9 +17,6 @@ use serde::Deserialize;
 
 use crate::child::{self, End};
 use crate::tree_issues::Key;
-
-/// How often [3] reads and ranks them again by itself; `R` asks sooner.
-const EVERY: Duration = Duration::from_secs(15 * 60);
 
 /// How long the model gets to rank them.
 const LIMIT: Duration = Duration::from_secs(120);
@@ -60,15 +57,6 @@ impl Ranked {
 pub struct Read {
     pub issues: Vec<Ranked>,
     pub unranked: Option<String>,
-    pub answer: Option<Answer>,
-}
-
-/// What the model was shown and answered, which holds until what it would
-/// be shown has changed: asked twice, it orders the same issues differently.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Answer {
-    shown: String,
-    text: String,
 }
 
 /// What [3] shows: the last ranking, its cursor, and how its reads go.
@@ -82,23 +70,29 @@ pub struct Ranking {
     pub read_at: Option<Instant>,
     pub is_reading: bool,
     is_asked: bool,
-    /// The answer the order on screen is from, for the next read.
-    pub answer: Option<Answer>,
 }
 
 impl Ranking {
-    /// Whether a read is due: none yet, EVERY since the last, or asked for;
-    /// marks it under way when it is.
+    /// Whether a read is due: none yet, or asked for; marks it under way
+    /// when it is.
     pub fn wanted(&mut self) -> bool {
-        let is_due = self.is_asked || self.read_at.is_none_or(|at| at.elapsed() >= EVERY);
+        let is_due = self.is_asked || self.read_at.is_none();
         if self.is_reading || !is_due {
             return false;
         }
         self.is_reading = true;
-        if std::mem::take(&mut self.is_asked) {
-            self.answer = None;
-        }
+        self.is_asked = false;
         true
+    }
+
+    /// What to keep while another workspace shows: all of it, and a read
+    /// under way, whose answer goes to the screen left behind, asked again
+    /// on coming back.
+    pub fn kept(mut self) -> Self {
+        if std::mem::take(&mut self.is_reading) {
+            self.is_asked = true;
+        }
+        self
     }
 
     /// `R`: reads and ranks them again now.
@@ -114,7 +108,6 @@ impl Ranking {
             Ok(read) => {
                 let on = self.selected().map(|r| r.issue.id.clone());
                 self.issues = read.issues;
-                self.answer = read.answer;
                 self.note = read.unranked.map(|why| format!("by priority: {why}"));
                 self.at = on
                     .and_then(|id| self.issues.iter().position(|r| r.issue.id == id))
@@ -143,8 +136,8 @@ struct Place {
 }
 
 /// Reads your open issues and the unassigned ones from `backend`, then
-/// ranks them, by `last` where nothing it was asked about has changed.
-pub fn read(backend: &dyn Backend, last: Option<Answer>) -> Result<Read, String> {
+/// has the model rank them.
+pub fn read(backend: &dyn Backend) -> Result<Read, String> {
     // Only those before development: one in progress or review is in hand.
     let not_started = Some(linear::NOT_STARTED.to_string());
     let mine = backend.list(&Filters {
@@ -164,7 +157,7 @@ pub fn read(backend: &dyn Backend, last: Option<Answer>) -> Result<Read, String>
         }
     }
     let blockers = blockers(backend, &issues);
-    let mut read = rank(issues, &blockers, last);
+    let mut read = rank(issues, &blockers, ask);
     for ranked in &mut read.issues {
         ranked.blocked_by = blockers.get(&ranked.issue.id).cloned().unwrap_or_default();
     }
@@ -220,32 +213,31 @@ fn mine_first(ranked: Vec<Ranked>) -> Vec<Ranked> {
         .collect()
 }
 
-/// `issues` in the model's order, else by priority with why not.
-fn rank(issues: Vec<Issue>, blockers: &HashMap<String, Vec<String>>, last: Option<Answer>) -> Read {
+/// `issues` in the order `model` answers, else by priority with why not.
+fn rank(
+    issues: Vec<Issue>,
+    blockers: &HashMap<String, Vec<String>>,
+    model: impl FnOnce(&str) -> Result<String, String>,
+) -> Read {
     if issues.is_empty() {
         return Read::default();
     }
-    let shown = shown(&issues, blockers);
-    let answer = match last.filter(|last| last.shown == shown) {
-        Some(last) => last,
-        None => match ask(&shown) {
-            Ok(text) => Answer { shown, text },
-            Err(why) => return by_priority(issues, &why),
-        },
+    let answer = match model(&shown(&issues, blockers)) {
+        Ok(answer) => answer,
+        Err(why) => return by_priority(issues, &why),
     };
-    match order(issues.clone(), &answer.text) {
+    match order(issues.clone(), &answer) {
         Some(issues) => Read {
             issues,
             unranked: None,
-            answer: Some(answer),
         },
         None => by_priority(issues, "the model's answer was no ranking"),
     }
 }
 
 /// What the model is shown of `issues`, a line each. In the order of their
-/// text and without when each last changed, so a comment on one or the order
-/// they were read in changes nothing.
+/// text and without when each last changed, so the same issues are shown
+/// the same way whatever order they were read in.
 fn shown(issues: &[Issue], blockers: &HashMap<String, Vec<String>>) -> String {
     let mut lines: Vec<String> = issues
         .iter()
@@ -355,7 +347,6 @@ fn by_priority(mut issues: Vec<Issue>, why: &str) -> Read {
             })
             .collect(),
         unranked: Some(why.to_string()).filter(|w| !w.is_empty()),
-        answer: None,
     }
 }
 
@@ -397,11 +388,7 @@ mod tests {
     fn brackets_the_wrong_way_round_rank_by_priority() {
         let issues = vec![issue("END-1", 2, "1"), issue("END-2", 1, "1")];
         let blockers = HashMap::new();
-        let last = Answer {
-            shown: shown(&issues, &blockers),
-            text: "] then [".into(),
-        };
-        let read = rank(issues, &blockers, Some(last));
+        let read = rank(issues, &blockers, |_| Ok("] then [".into()));
         let ids: Vec<&str> = read.issues.iter().map(|r| r.issue.id.as_str()).collect();
         assert_eq!(ids, ["END-2", "END-1"]);
         assert!(read.unranked.is_some());
@@ -453,32 +440,6 @@ mod tests {
             placed("END-2", 1, true, &["END-1"]),
         ]);
         assert_eq!(ring.len(), 2, "a ring ends");
-    }
-
-    #[test]
-    fn an_answer_holds_until_what_the_model_is_shown_changes() {
-        let issues = vec![issue("END-1", 1, "1"), issue("END-2", 1, "1")];
-        let none = HashMap::new();
-        let last = Answer {
-            shown: shown(&issues, &none),
-            text: r#"[{"id": "END-2"}, {"id": "END-1"}]"#.into(),
-        };
-        // Read in another order, one with a comment since: no model is asked.
-        let again = vec![issue("END-2", 1, "9"), issue("END-1", 1, "1")];
-        let read = rank(again, &none, Some(last.clone()));
-        assert_eq!(read.issues[0].issue.id, "END-2");
-        assert_eq!(read.answer.as_ref(), Some(&last));
-        assert_ne!(shown(&[issue("END-1", 2, "1")], &none), last.shown);
-
-        let mut ranking = Ranking::default();
-        ranking.apply(Ok(read));
-        ranking.read_at = None;
-        assert!(ranking.wanted());
-        assert!(ranking.answer.is_some(), "due again, it keeps the answer");
-        ranking.is_reading = false;
-        ranking.ask();
-        assert!(ranking.wanted());
-        assert!(ranking.answer.is_none(), "R asks afresh");
     }
 
     /// A source where END-2 is blocked by END-1, still open, and by END-9,
@@ -541,7 +502,7 @@ mod tests {
             ..Read::default()
         };
         ranking.apply(Ok(read(&["END-1", "END-2", "END-3"])));
-        assert!(!ranking.wanted(), "just read");
+        assert!(!ranking.wanted(), "read once, it waits for R");
         ranking.step(5);
         assert_eq!(ranking.selected().unwrap().issue.id, "END-3");
         ranking.ask();
