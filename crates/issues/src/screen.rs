@@ -3559,6 +3559,7 @@ mod tests {
             title: "Fix the callback".into(),
             state: "Todo".into(),
             is_done: false,
+            is_started: false,
         }
     }
 

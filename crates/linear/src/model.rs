@@ -56,7 +56,7 @@ pub struct Comment {
 }
 
 /// Another issue an issue is linked to, and how.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Link {
     /// How it is linked, from the issue's side: `parent`, `sub-issue`,
     /// `blocked by`, `blocks`, `related`, `duplicate of` or `duplicated by`.
@@ -67,6 +67,8 @@ pub struct Link {
     pub state: String,
     /// Its status is done or cancelled, so it holds nothing up.
     pub is_done: bool,
+    /// Its status is one of work begun, such as In Progress or In Review.
+    pub is_started: bool,
 }
 
 /// An issue with everything the detail pane shows.
@@ -318,6 +320,7 @@ impl RawLinked {
                 .state
                 .as_ref()
                 .is_some_and(|s| matches!(s.kind.as_str(), "completed" | "canceled" | "duplicate")),
+            is_started: self.state.as_ref().is_some_and(|s| s.kind == "started"),
             state: self.state.map(|s| s.name).unwrap_or_default(),
         }
     }

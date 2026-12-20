@@ -137,6 +137,7 @@ mod tests {
                 title: String::new(),
                 state: String::new(),
                 is_done,
+                is_started: false,
             };
             let state = match id {
                 "ANB-1" => "Done",

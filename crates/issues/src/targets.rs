@@ -44,6 +44,7 @@ pub fn targets(detail: &Detail) -> Vec<Target> {
                         title: String::new(),
                         state: String::new(),
                         is_done: false,
+                        is_started: false,
                     });
                 }
             }
@@ -100,6 +101,7 @@ mod tests {
             title: format!("{id} title"),
             state: "Todo".into(),
             is_done: false,
+            is_started: false,
         }
     }
 

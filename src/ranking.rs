@@ -12,7 +12,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use issues::{Backend, Filters};
-use linear::Issue;
+use linear::{Issue, Link};
 use serde::Deserialize;
 
 use crate::child::{self, End};
@@ -33,12 +33,12 @@ with only a JSON array with every issue once, [{\"id\": \"ANB-1\", \"why\": \"..
 each why at most 8 words.\n\n<issues>\n";
 
 /// An issue in its place, why it is there, and the unfinished issues that
-/// block it, so it cannot be done yet.
+/// block it, so it cannot be done yet, each with its status.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Ranked {
     pub issue: Issue,
     pub why: String,
-    pub blocked_by: Vec<String>,
+    pub blocked_by: Vec<Link>,
 }
 
 impl Ranked {
@@ -167,14 +167,14 @@ pub fn read(backend: &dyn Backend) -> Result<Read, String> {
 
 /// The unfinished issues blocking each of `issues`, by its id, in one read;
 /// none where the source cannot say, which leaves the ranking to go on.
-fn blockers(backend: &dyn Backend, issues: &[Issue]) -> HashMap<String, Vec<String>> {
+fn blockers(backend: &dyn Backend, issues: &[Issue]) -> HashMap<String, Vec<Link>> {
     let ids: Vec<String> = issues.iter().map(|i| i.id.clone()).collect();
     let standings = backend.standings(&ids).unwrap_or_default();
     standings
         .into_iter()
         .map(|standing| {
             let open = standing.blocked_by.into_iter().filter(|b| !b.is_done);
-            (standing.id, open.map(|b| b.id).collect::<Vec<_>>())
+            (standing.id, open.collect::<Vec<_>>())
         })
         .filter(|(_, open)| !open.is_empty())
         .collect()
@@ -189,7 +189,11 @@ fn settle(ranked: Vec<Ranked>) -> Vec<Ranked> {
     let mut settled = mine_first(ready);
     let mut blocked = mine_first(blocked);
     while !blocked.is_empty() {
-        let is_free = |r: &Ranked| !blocked.iter().any(|b| r.blocked_by.contains(&b.issue.id));
+        let is_free = |r: &Ranked| {
+            !blocked
+                .iter()
+                .any(|b| r.blocked_by.iter().any(|l| l.id == b.issue.id))
+        };
         // None is free where they block each other in a ring.
         let next = blocked.iter().position(is_free).unwrap_or(0);
         settled.push(blocked.remove(next));
@@ -216,7 +220,7 @@ fn mine_first(ranked: Vec<Ranked>) -> Vec<Ranked> {
 /// `issues` in the order `model` answers, else by priority with why not.
 fn rank(
     issues: Vec<Issue>,
-    blockers: &HashMap<String, Vec<String>>,
+    blockers: &HashMap<String, Vec<Link>>,
     model: impl FnOnce(&str) -> Result<String, String>,
 ) -> Read {
     if issues.is_empty() {
@@ -238,11 +242,16 @@ fn rank(
 /// What the model is shown of `issues`, a line each. In the order of their
 /// text and without when each last changed, so the same issues are shown
 /// the same way whatever order they were read in.
-fn shown(issues: &[Issue], blockers: &HashMap<String, Vec<String>>) -> String {
+fn shown(issues: &[Issue], blockers: &HashMap<String, Vec<Link>>) -> String {
     let mut lines: Vec<String> = issues
         .iter()
         .map(|i| {
-            let mut blocked_by = blockers.get(&i.id).cloned().unwrap_or_default();
+            let mut blocked_by: Vec<&str> = blockers
+                .get(&i.id)
+                .into_iter()
+                .flatten()
+                .map(|l| l.id.as_str())
+                .collect();
             blocked_by.sort();
             let line = serde_json::json!({
                 "id": i.id,
@@ -351,7 +360,7 @@ fn by_priority(mut issues: Vec<Issue>, why: &str) -> Read {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
 
     fn issue(id: &str, priority: u8, updated: &str) -> Issue {
@@ -410,6 +419,18 @@ mod tests {
         assert_eq!(ranking.unranked.as_deref(), Some("no claude"));
     }
 
+    /// An unfinished issue blocking another, in status `state`, begun or
+    /// not.
+    pub fn blocker(id: &str, state: &str, is_started: bool) -> Link {
+        Link {
+            kind: "blocked by".into(),
+            id: id.into(),
+            state: state.into(),
+            is_started,
+            ..Link::default()
+        }
+    }
+
     /// An issue in its place: yours or no one's, and what blocks it.
     fn placed(id: &str, priority: u8, is_mine: bool, blocked_by: &[&str]) -> Ranked {
         Ranked {
@@ -417,7 +438,10 @@ mod tests {
                 assignee: is_mine.then(|| "me".into()),
                 ..issue(id, priority, "1")
             },
-            blocked_by: blocked_by.iter().map(ToString::to_string).collect(),
+            blocked_by: blocked_by
+                .iter()
+                .map(|id| blocker(id, "Todo", false))
+                .collect(),
             ..Ranked::default()
         }
     }
@@ -463,6 +487,7 @@ mod tests {
                 title: String::new(),
                 state: String::new(),
                 is_done,
+                is_started: false,
             };
             Ok(ids
                 .iter()
@@ -483,7 +508,8 @@ mod tests {
         let issues = [issue("END-1", 1, "1"), issue("END-2", 1, "1")];
         let blockers = blockers(&Blocking, &issues);
         assert_eq!(blockers.len(), 1);
-        assert_eq!(blockers["END-2"], ["END-1"]);
+        let ids: Vec<&str> = blockers["END-2"].iter().map(|b| b.id.as_str()).collect();
+        assert_eq!(ids, ["END-1"]);
     }
 
     #[test]

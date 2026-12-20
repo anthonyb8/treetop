@@ -542,9 +542,9 @@ esac
         text.contains("[1] Tree 3 ·") && rows.contains("○ ANB-41   Fold the inbox")
     });
     screen.press("kk");
-    // 3 opens Ranked; r swaps to the tree's issues.
+    // 3 opens In flight; r goes on to Ranked, then the tree's issues.
     screen.press("3");
-    screen.press("r");
+    screen.press("rr");
     screen.press("\r");
     screen.wait_for("it in the window, with the keys", |text| {
         text.contains("[1] ANB-90 Show the rail")
@@ -1453,7 +1453,7 @@ fn a_small_terminal_stacks_the_panels_and_only_the_numbers_move_the_keys() {
     screen.press("3");
     screen.wait_for("[3] open in place", |text| {
         bar(text).starts_with(" PANEL 3 ")
-            && row(text, "┌ [3] Ranked").is_some()
+            && row(text, "┌ [3] In flight").is_some()
             && row(text, "▸ [4] Info").is_some()
             && row(text, "┌ [1] Tree 1") == Some(window)
     });
@@ -2180,9 +2180,14 @@ esac
             .lines()
             .count()
     };
-    let ranked = |text: &str| text.contains("[3] Ranked") && text.contains("the model put it first");
+    let ranked =
+        |text: &str| text.contains("│ Ranked 1 ") && text.contains("the model put it first");
     screen.wait_for("the panels", |text| text.contains("[2] Trees"));
+    // 3 opens In flight, which asks no model; r goes on to Ranked.
     screen.press("3");
+    screen.wait_for("In flight", |text| text.contains("[3] In flight 0"));
+    assert_eq!(asks(), 0, "In flight asks no model");
+    screen.press("r");
     screen.wait_for("the ranking", ranked);
     assert_eq!(asks(), 1, "{}", screen.text());
 
@@ -2204,7 +2209,11 @@ esac
     screen.press("R");
     let pressed = Instant::now();
     while asks() < 2 {
-        assert!(pressed.elapsed() < Duration::from_secs(20), "{}", screen.text());
+        assert!(
+            pressed.elapsed() < Duration::from_secs(20),
+            "{}",
+            screen.text()
+        );
         std::thread::sleep(Duration::from_millis(50));
     }
     drop(screen);

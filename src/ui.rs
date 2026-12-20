@@ -21,8 +21,8 @@ use ratatui::widgets::{
 
 use crate::agents::{Agent, Status};
 use crate::app::{
-    App, DiffView, Group, IssueAt, Item, ListRow, LogEntry, Opening, Outcome, Panel, Pending,
-    Phone, Picker, PortMenu, Reach, Review, SCRATCH, ScratchMenu, Shipping, WindowTab,
+    App, DiffView, Group, IssueAt, Item, ListRow, Listing, LogEntry, Opening, Outcome, Panel,
+    Pending, Phone, Picker, PortMenu, Reach, Review, SCRATCH, ScratchMenu, Shipping, WindowTab,
 };
 use crate::assistant;
 use crate::chat::Chat;
@@ -90,7 +90,7 @@ const HELP: [(&str, &[HelpRow]); 8] = [
             ),
             (
                 &[Bound(Action::Ranked), Bound(Action::RankAgain)],
-                "ranked, again, in [3]",
+                "lists, again, in [3]",
             ),
             (&[Bound(Action::IssueChat)], "new issue chat, in [3]"),
         ],
@@ -279,11 +279,17 @@ pub fn draw(frame: &mut Frame, app: &App, chat: Option<&Chat>, issues: Option<&i
                     continue;
                 }
                 let focused = has_keys && app.panel == panel;
-                let name = match panel {
-                    Panel::Issues if app.is_ranked => format!("Ranked · {}", ranked_age(app)),
-                    _ => panel.title().into(),
+                let mut title = match panel {
+                    Panel::Issues if app.listing != Listing::Tree => listing_title(app)
+                        .into_iter()
+                        .map(|(_, span)| span)
+                        .collect(),
+                    _ => vec![Span::raw(format!(
+                        " [{}] {} ",
+                        panel.number(),
+                        panel.title()
+                    ))],
                 };
-                let mut title = vec![Span::raw(format!(" [{}] {name} ", panel.number()))];
                 if panel == Panel::Trees {
                     title.push(Span::styled(
                         project_label(app, area),
@@ -1053,6 +1059,101 @@ fn ranked_age(app: &App) -> String {
     }
 }
 
+/// [3]'s title while it lists In flight or Ranked: a tab for each with how
+/// many it lists, the one shown as a chip, then Ranked's age while it
+/// shows; each piece with the list a click on it shows.
+pub fn listing_title(app: &App) -> Vec<(Option<Listing>, Span<'static>)> {
+    let t = theme();
+    let tab = |listing: Listing, name: &str, count: usize| {
+        let style = if app.listing == listing {
+            t.badge
+        } else {
+            fg(t.muted)
+        };
+        (
+            Some(listing),
+            Span::styled(format!(" {name} {count} "), style),
+        )
+    };
+    let mut title = vec![
+        (None, Span::raw(" [3]")),
+        tab(Listing::InFlight, "In flight", app.in_flight().len()),
+        (None, Span::styled("│", fg(t.border))),
+        tab(Listing::Ranked, "Ranked", app.ranking.issues.len()),
+    ];
+    let age = match app.listing {
+        Listing::Ranked => format!("· {} ", ranked_age(app)),
+        _ => " ".into(),
+    };
+    title.push((None, Span::raw(age)));
+    title
+}
+
+/// [3] In flight's lines, and the line of each that is a tree's, by its
+/// place: each tree on an issue as the trees are listed, then the issue's
+/// id, status and title, and the PR column's label where it has a PR.
+fn flight_list(
+    app: &App,
+    width: usize,
+    has_keys: bool,
+) -> (Vec<Line<'static>>, Vec<Option<usize>>) {
+    let t = theme();
+    let flight = app.in_flight();
+    if flight.is_empty() {
+        return (
+            vec![Line::styled(" No tree is on an issue.", fg(t.muted))],
+            vec![None],
+        );
+    }
+    // The names in a column, so the issues start in line.
+    let named = flight
+        .iter()
+        .map(|(tree, _)| tree.name.chars().count())
+        .max()
+        .unwrap_or(0);
+    let at = app.flight_at();
+    let mut lines = Vec::new();
+    for (n, (tree, key)) in flight.iter().enumerate() {
+        let issue = app.tree_issues.issue(key);
+        let mut spans = vec![
+            Span::styled(format!(" tree {:<named$} ", tree.name), fg(t.success)),
+            Span::styled(format!("{} ", key.id), fg(t.info)),
+        ];
+        if let Some(issue) = issue {
+            let stage = app.tree_issues.stage(&key.source, issue);
+            spans.push(Span::styled(
+                format!("{} ", issue.state),
+                fg(stage_color(stage)),
+            ));
+        }
+        let pr = tree
+            .ship
+            .as_ref()
+            .filter(|ship| !ship.label.is_empty())
+            .map(|ship| (format!(" · {}", ship.label), stage_style(ship.stage)));
+        let kept = pr
+            .as_ref()
+            .map_or(0, |(label, _)| Line::raw(label.as_str()).width());
+        let used: usize = spans.iter().map(Span::width).sum();
+        let room = width.saturating_sub(used);
+        let title = issue.map_or("reading…", |issue| issue.title.as_str());
+        let title = Span::raw(fit(title, room.saturating_sub(kept)));
+        let rest = room.saturating_sub(title.width());
+        spans.push(title);
+        if let Some((label, style)) = pr {
+            spans.push(Span::styled(fit(&label, rest), style));
+        }
+        let line = Line::from(spans);
+        lines.push(if has_keys && n == at {
+            line.style(t.cursor)
+        } else {
+            line
+        });
+    }
+    let places = (0..lines.len()).map(Some).collect();
+    (lines, places)
+}
+
 /// [3] Ranked's lines, and the line of each that is an issue's, by its
 /// place: what to start next, in the model's order, each with its rank,
 /// priority, the tree on it or `unassigned`, its title and why, or what
@@ -1096,7 +1197,7 @@ fn ranked_list(
         // One that cannot be started says what blocks it in place of why,
         // its title making room for that.
         let (tail, style, kept) = if is_blocked {
-            let tail = format!("waits on {}", ranked.blocked_by.join(", "));
+            let tail = app.waits_on(ranked);
             let kept = Line::raw(tail.as_str()).width() + 3;
             (tail, fg(t.danger), kept)
         } else {
@@ -1128,8 +1229,10 @@ fn ranked_list(
 /// progress and a read that failed, the cursor's line on the panel's
 /// cursor where it `has_keys`.
 fn issue_list(app: &App, width: usize, has_keys: bool) -> (Vec<Line<'static>>, Vec<Option<usize>>) {
-    if app.is_ranked {
-        return ranked_list(app, width, has_keys);
+    match app.listing {
+        Listing::Ranked => return ranked_list(app, width, has_keys),
+        Listing::InFlight => return flight_list(app, width, has_keys),
+        Listing::Tree => {}
     }
     let t = theme();
     let muted = |text: &str| Span::styled(text.to_string(), fg(t.muted));
@@ -1255,11 +1358,12 @@ fn issue_list(app: &App, width: usize, has_keys: bool) -> (Vec<Line<'static>>, V
 /// shows in `height` rows: the top, until its cursor's line would be below
 /// the last.
 fn issue_top(app: &App, places: &[Option<usize>], height: usize) -> usize {
-    let on = if app.is_ranked {
-        Some(app.ranking.at)
-    } else {
-        app.window_tree()
-            .map(|tree| app.issue_at(&app.issue_rows(tree)))
+    let on = match app.listing {
+        Listing::Ranked => Some(app.ranking.at),
+        Listing::InFlight => Some(app.flight_at()),
+        Listing::Tree => app
+            .window_tree()
+            .map(|tree| app.issue_at(&app.issue_rows(tree))),
     };
     let cursor = on
         .and_then(|at| places.iter().position(|p| *p == Some(at)))
@@ -1419,7 +1523,7 @@ fn issue_pieces(app: &App, key: &Key, issue: &linear::Issue, width: u16) -> Vec<
     let t = theme();
     let p = palette();
     // Its key is named only where it picks the issue up: on Ranked.
-    let keys = if app.is_ranked {
+    let keys = if app.listing == Listing::Ranked {
         app.keymap.issues()
     } else {
         issues::Keys::new(|_| None, |_| String::new())
@@ -2291,18 +2395,23 @@ fn windows(app: &App, screen: Rect) -> Windows {
 /// what it shows in short, so it still reads, then its border's line.
 fn draw_folded(frame: &mut Frame, app: &App, panel: Panel, area: Rect) {
     let t = theme();
-    let name = match panel {
-        Panel::Issues if app.is_ranked => "Ranked",
+    let name = match (panel, app.listing) {
+        (Panel::Issues, Listing::Ranked) => "Ranked",
+        (Panel::Issues, Listing::InFlight) => "In flight",
         _ => panel.title(),
     };
     let mut title = format!("[{}] {name}", panel.number());
     let tree = app.window_tree();
     match panel {
         Panel::Issues => {
-            let key = if app.is_ranked {
-                app.ranking.selected().map(|ranked| ranked.key())
-            } else {
-                app.shown_issue()
+            let key = match app.listing {
+                Listing::Ranked => app.ranking.selected().map(|ranked| ranked.key()),
+                Listing::InFlight => app
+                    .in_flight()
+                    .into_iter()
+                    .nth(app.flight_at())
+                    .map(|(_, key)| key),
+                Listing::Tree => app.shown_issue(),
             };
             if let Some(key) = key {
                 title.push_str(&format!(" · {}", key.id));
@@ -3232,21 +3341,41 @@ pub fn click(
         return Some(Outcome::Workspaces);
     }
     let windows = windows(app, screen);
-    // An issue's line in [3] Issues puts its cursor there and shows it.
+    // A tab in [3]'s title shows that list, with [3] given the keys.
+    if !app.is_typing()
+        && app.palette.is_none()
+        && app.listing != Listing::Tree
+        && at.y == windows.linear.y
+    {
+        let mut x = windows.linear.x + 1;
+        for (listing, span) in listing_title(app) {
+            let width = u16::try_from(span.width()).unwrap_or(u16::MAX);
+            if let Some(listing) = listing.filter(|_| (x..x.saturating_add(width)).contains(&at.x))
+            {
+                app.is_window_focused = false;
+                app.focus_panel(Panel::Issues);
+                app.listing = listing;
+                return Some(Outcome::Continue);
+            }
+            x = x.saturating_add(width);
+        }
+    }
+    // An issue's line in [3] Issues puts its cursor there and shows it, or
+    // on In flight goes to its tree.
     if !app.is_typing() && app.palette.is_none() {
         let inner = Block::bordered().inner(windows.linear);
         if inner.contains(at) {
             app.is_window_focused = false;
             // A click is on the list as shown, so it stays that list.
-            let is_ranked = app.is_ranked;
+            let listing = app.listing;
             app.focus_panel(Panel::Issues);
-            app.is_ranked = is_ranked;
+            app.listing = listing;
             let (_, places) = issue_list(app, usize::from(inner.width), true);
             let top = issue_top(app, &places, usize::from(inner.height));
             let line = top + usize::from(at.y - inner.y);
             if let Some(Some(row)) = places.get(line) {
                 app.put_issue_cursor(*row);
-                app.open_issue_tab(false);
+                app.open_issue_line();
             }
             return Some(Outcome::Continue);
         }
@@ -8474,12 +8603,13 @@ mod panels_tests {
             let shown = screen(&app, width, height);
             let all = shown.join("\n");
             assert!(
-                row(&shown, "┌ [3] Ranked").is_some(),
+                row(&shown, "┌ [3] In flight").is_some(),
                 "{width}x{height}:\n{all}"
             );
             assert!(row(&shown, "▸ [4] Info").is_some(), "{all}");
+            // In flight's issue shows in it, tree 4's.
             assert!(
-                shown[window].contains("┌ [1] Tree 4"),
+                shown[window].contains("┌ [1] ANB-41"),
                 "the window keeps its rows:\n{all}"
             );
 
@@ -9617,7 +9747,8 @@ mod panels_tests {
     }
 
     /// [3] on Ranked: ANB-41, which tree 4 works on, then ANB-77, urgent
-    /// and waiting on it.
+    /// and waiting on it, then ANB-78, waiting on ANB-60, which no one has
+    /// begun.
     fn ranked() -> App {
         let mut app = with_issue();
         let ranked = |id: &str, priority: u8, why: &str, by: &[&str]| crate::ranking::Ranked {
@@ -9628,12 +9759,16 @@ mod panels_tests {
                 ..crate::tree_issues::tests::issue(id, "Todo")
             },
             why: why.into(),
-            blocked_by: by.iter().map(ToString::to_string).collect(),
+            blocked_by: by
+                .iter()
+                .map(|id| crate::ranking::tests::blocker(id, "In Development", false))
+                .collect(),
         };
         app.ranking.apply(Ok(crate::ranking::Read {
             issues: vec![
                 ranked("ANB-41", 3, "unblocks the rail", &[]),
                 ranked("ANB-77", 1, "", &["ANB-41"]),
+                ranked("ANB-78", 2, "", &["ANB-60"]),
             ],
             ..crate::ranking::Read::default()
         }));
@@ -9641,38 +9776,115 @@ mod panels_tests {
     }
 
     #[test]
-    fn r_on_3_shows_the_issues_ranked_and_r_again_the_trees() {
+    fn three_opens_in_flight_and_r_goes_to_ranked_then_the_trees() {
         let mut app = ranked();
         let key = |c: char| ratatui::crossterm::event::KeyEvent::from(KeyCode::Char(c));
-        assert!(!screen(&app, 160, 46).join("\n").contains("[3] Ranked"));
-        // 3 opens Ranked.
+        assert!(!screen(&app, 160, 46).join("\n").contains("In flight"));
+        app.trees[0].ship = Some(Box::new(crate::ship::Ship {
+            branch: "b".into(),
+            stage: crate::ship::Stage::Draft,
+            label: "#106 draft".into(),
+            url: None,
+            head: None,
+            detail: Vec::new(),
+            failing: Vec::new(),
+            plugin: "github".into(),
+        }));
+        // Its PR moves it to another group; the cursor stays on it.
+        app.select_tree("4");
+        // 3 opens In flight: tree 4 on ANB-41, the tree first, its PR last.
         app.handle_key(key('3'));
         let shown = screen(&app, 160, 46).join("\n");
-        assert!(shown.contains("[3] Ranked · ranked 0s ago"), "{shown}");
-        let rows = panel_rows(&screen(&app, 160, 46), "[3] Ranked");
+        assert!(shown.contains("[3] In flight 1 │ Ranked 3 "), "{shown}");
+        let rows = panel_rows(&screen(&app, 160, 46), "[3] In flight");
+        assert!(
+            rows[0].starts_with("│ tree 4 ANB-41 In Progress ANB-41 title · #106 draft"),
+            "{shown}"
+        );
+        // r goes on to Ranked, its age in the title; wide, so the blockers
+        // are not cut.
+        app.handle_key(key('r'));
+        let shown = screen(&app, 300, 46).join("\n");
+        assert!(shown.contains("│ Ranked 3 · ranked 0s ago"), "{shown}");
+        let rows = panel_rows(&screen(&app, 300, 46), "[3] In flight");
         assert!(
             rows[0].contains(" 1 ANB-41") && rows[0].contains("tree 4"),
             "{shown}"
         );
+        // A blocker in a tree here says its status.
         assert!(
-            rows[1].contains(" 2 ⊘ ANB-77") && rows[1].contains("waits on ANB-41"),
+            rows[1].contains(" 2 ⊘ ANB-77") && rows[1].contains("waits on ANB-41 (In Development)"),
             "{shown}"
         );
-        // What waits on another is not picked up, and says on what.
-        app.handle_key(key('j'));
-        assert_eq!(app.shown_issue().unwrap().id, "ANB-77");
-        assert_eq!(app.handle_key(key('p')), Outcome::Continue);
-        let said = app.message.clone().unwrap_or_default();
-        assert!(said.contains("ANB-77 waits on ANB-41"), "{said}");
+        // One no one has begun is named alone.
+        assert!(
+            rows[2].contains("waits on ANB-60") && !rows[2].contains("("),
+            "{shown}"
+        );
         app.handle_key(key('r'));
         assert!(screen(&app, 160, 46).join("\n").contains("[3] Issues"));
         assert_eq!(app.shown_issue().unwrap().id, "ANB-41", "the tree's own");
     }
 
+    /// An issue whose blockers are all in hand is picked up on a second p,
+    /// and only right after the first; one waiting on an issue no one has
+    /// begun is never picked up.
+    #[test]
+    fn p_twice_on_ranked_picks_up_an_issue_whose_blocker_is_in_hand() {
+        let mut app = ranked();
+        let key = |c: char| ratatui::crossterm::event::KeyEvent::from(KeyCode::Char(c));
+        app.handle_key(key('3'));
+        app.handle_key(key('r'));
+        app.handle_key(key('j'));
+        assert_eq!(app.shown_issue().unwrap().id, "ANB-77");
+        assert_eq!(app.handle_key(key('p')), Outcome::Continue);
+        let said = app.message.clone().unwrap_or_default();
+        assert_eq!(
+            said,
+            "ANB-77 waits on ANB-41 (In Development): p again to pick it up anyway"
+        );
+        // Another key between them, and the next p warns again.
+        app.handle_key(key('g'));
+        app.handle_key(key('j'));
+        assert_eq!(app.handle_key(key('p')), Outcome::Continue);
+        assert!(app.picking.is_empty(), "warned again, not picked");
+        assert!(matches!(app.handle_key(key('p')), Outcome::Queue(_)));
+        assert!(app.picking.contains("ANB-77"));
+        // ANB-78 waits on ANB-60, which no one has begun.
+        app.handle_key(key('j'));
+        assert_eq!(app.shown_issue().unwrap().id, "ANB-78");
+        for _ in 0..3 {
+            assert_eq!(app.handle_key(key('p')), Outcome::Continue);
+        }
+        let said = app.message.clone().unwrap_or_default();
+        assert_eq!(said, "ANB-78 waits on ANB-60; pick that up first");
+        assert!(!app.picking.contains("ANB-78"));
+    }
+
+    /// Enter on In flight goes to its tree in [2]; a click on a tab in
+    /// [3]'s title shows that list.
+    #[test]
+    fn enter_on_in_flight_goes_to_its_tree_and_a_click_on_a_tab_shows_its_list() {
+        let mut app = ranked();
+        let key = |code| ratatui::crossterm::event::KeyEvent::from(code);
+        app.select_tree("5");
+        app.handle_key(key(KeyCode::Char('3')));
+        assert_eq!(app.listing, Listing::InFlight);
+        assert_eq!(app.shown_issue().unwrap().id, "ANB-41");
+        app.handle_key(key(KeyCode::Enter));
+        assert_eq!(app.panel, Panel::Trees);
+        assert_eq!(app.current().unwrap().name, "4");
+        app.handle_key(key(KeyCode::Char('3')));
+        super::click_tests::click_on(&mut app, 160, 46, " Ranked 3 ");
+        assert_eq!(app.listing, Listing::Ranked);
+        super::click_tests::click_on(&mut app, 160, 46, " In flight 1 ");
+        assert_eq!(app.listing, Listing::InFlight);
+    }
+
     #[test]
     fn a_click_on_a_ranked_issue_reads_it_in_the_window() {
         let mut app = ranked();
-        app.is_ranked = true;
+        app.listing = Listing::Ranked;
         super::click_tests::click_on(&mut app, 160, 46, "ANB-77 ");
         assert_eq!(app.ranking.at, 1);
         assert!(app.is_window_focused && app.shown_tab() == WindowTab::Issue);
@@ -9697,6 +9909,7 @@ mod panels_tests {
             title: format!("{id} title"),
             state: if is_done { "Done" } else { "Todo" }.into(),
             is_done,
+            is_started: false,
         };
         let row =
             |id: &str, state: &str, kind: &str, blocked_by: Vec<linear::Link>| linear::Standing {
@@ -9804,8 +10017,9 @@ mod panels_tests {
             !rows.join("\n").contains("ANB-154"),
             "a done one is left out"
         );
-        // 3 and r for the tree's, then j onto ANB-156 and Enter.
+        // 3 and r twice for the tree's, then j onto ANB-156 and Enter.
         press(&mut app, KeyCode::Char('3'));
+        press(&mut app, KeyCode::Char('r'));
         press(&mut app, KeyCode::Char('r'));
         press(&mut app, KeyCode::Char('j'));
         press(&mut app, KeyCode::Enter);
@@ -9942,6 +10156,7 @@ mod panels_tests {
         });
         let rows = |app: &App| panel_rows(&screen(app, 160, 46), "[3] Issues");
         press(&mut app, KeyCode::Char('3'));
+        press(&mut app, KeyCode::Char('r'));
         press(&mut app, KeyCode::Char('r'));
         assert!(rows(&app)[0].contains("ANB-155"));
         press(&mut app, KeyCode::Char('G'));

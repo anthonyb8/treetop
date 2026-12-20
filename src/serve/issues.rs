@@ -410,6 +410,7 @@ mod tests {
                     title: "Store invoices".into(),
                     state: "Done".into(),
                     is_done: true,
+                    is_started: false,
                 }],
             })
         }

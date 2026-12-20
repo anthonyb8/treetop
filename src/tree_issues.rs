@@ -910,6 +910,7 @@ pub mod tests {
                 title: "ANB-41 title".into(),
                 state: "In Progress".into(),
                 is_done: false,
+                is_started: false,
             };
             Ok(vec![Standing {
                 id: "ANB-42".into(),
