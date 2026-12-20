@@ -17,19 +17,7 @@ use crate::scratch::Brief;
 pub fn brief(line: &str, images: &[Image], checkout: &Path, treetop: &str) -> Brief {
     let tickets = tickets(treetop, checkout);
     let checkout = checkout.display();
-    let pasted = if images.is_empty() {
-        String::new()
-    } else {
-        let listed: Vec<String> = images
-            .iter()
-            .enumerate()
-            .map(|(at, image)| format!("- [image {}] -> {}", at + 1, image.path.display()))
-            .collect();
-        format!(
-            "\n\nThe images I pasted, which you can read to see them:\n{}",
-            listed.join("\n")
-        )
-    };
+    let pasted = crate::clipboard::listed(images);
     let prompt = format!(
         "This is what I found in the repository at {checkout}, or what I am looking for an \
 issue about:

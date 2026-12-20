@@ -878,33 +878,20 @@ fn info_ports(app: &App, tree: &Tree) -> Vec<Span<'static>> {
     spans
 }
 
-/// The tree's files changed and commits on no remote, `nothing` for none of
-/// either, and the commits the main checkout is `behind` its upstream;
-/// `clean` for none of any, and `unknown` where git could not say.
+/// The tree's git state in the symbols a Powerlevel10k prompt writes, each
+/// in its colour, with the commits the main checkout is `behind` its
+/// upstream first; `clean` for none of any, and `unknown` where git could
+/// not say.
 fn info_git(work: Option<Work>, behind: usize) -> Vec<Span<'static>> {
     let t = theme();
     let Some(work) = work else {
         return vec![Span::styled("unknown", fg(t.warning))];
     };
-    let mut said = Vec::new();
-    if work.changed > 0 || work.unpushed > 0 {
-        let count = |n: usize| {
-            if n == 0 {
-                "nothing".to_string()
-            } else {
-                n.to_string()
-            }
-        };
-        said.push(format!("{} changed", count(work.changed)));
-        said.push(format!("{} unpushed", count(work.unpushed)));
-    }
-    if behind > 0 {
-        said.push(format!("{behind} behind"));
-    }
-    if said.is_empty() {
+    let spans = behind_spans(work, behind);
+    if spans.is_empty() {
         return vec![Span::styled("clean", fg(t.muted))];
     }
-    vec![Span::styled(said.join(" · "), fg(t.warning))]
+    spans
 }
 
 /// The tree's leading agent: its name, what it is doing and how full its
@@ -1325,29 +1312,70 @@ fn draw_issue_tab(frame: &mut Frame, app: &App, tree: &Tree, area: Rect) -> Opti
     ]);
     frame.render_widget(Paragraph::new(sections), bar);
     let width = usize::from(body.width);
-    let lines: Vec<Line> = match issue {
-        None => vec![Line::styled(
+    let pieces: Vec<issues::Body> = match issue {
+        None => vec![issues::Body::Lines(vec![Line::styled(
             match app.tree_issues.error(&key) {
                 Some(why) => format!("{} not read: {why}", key.id),
                 None => format!("{} reading…", key.id),
             },
             fg(t.muted),
-        )],
+        )])],
         Some(issue) if view.is_project => {
             let here = app.issue_on(tree).map(|key| key.id);
-            project_lines(app, issue, here.as_deref())
+            vec![issues::Body::Lines(project_lines(
+                app,
+                issue,
+                here.as_deref(),
+            ))]
         }
-        Some(issue) => issue_lines(app, &key, issue, body.width),
+        Some(issue) => issue_pieces(app, &key, issue, body.width),
     }
     .into_iter()
-    .flat_map(|line| wrap_line(line, width))
+    .map(|piece| match piece {
+        issues::Body::Lines(lines) => issues::Body::Lines(
+            lines
+                .into_iter()
+                .flat_map(|line| wrap_line(line, width))
+                .collect(),
+        ),
+        image => image,
+    })
     .collect();
-    let rows = u16::try_from(lines.len()).unwrap_or(u16::MAX);
+    let heights: Vec<u16> = pieces
+        .iter()
+        .map(|piece| match piece {
+            issues::Body::Lines(lines) => u16::try_from(lines.len()).unwrap_or(u16::MAX),
+            issues::Body::Image { url, .. } => app.gallery.rows(url, body.width, body.height),
+        })
+        .collect();
+    let rows = heights.iter().fold(0u16, |sum, h| sum.saturating_add(*h));
     let most = rows.saturating_sub(body.height);
     app.issue_rows.set(most);
     let scroll = view.scroll.min(most);
-    let shown = Paragraph::new(lines).scroll((scroll, 0));
-    frame.render_widget(shown, body);
+    let p = palette();
+    let mut offset: u16 = 0;
+    for (piece, height) in pieces.into_iter().zip(heights) {
+        // The piece's rows on screen, and how many of its own the top
+        // cuts off.
+        let top = offset.max(scroll);
+        let bottom = offset
+            .saturating_add(height)
+            .min(scroll.saturating_add(body.height));
+        if top < bottom {
+            let shown = Rect::new(body.x, body.y + (top - scroll), body.width, bottom - top);
+            let skip = top - offset;
+            match piece {
+                issues::Body::Lines(lines) => {
+                    frame.render_widget(Paragraph::new(lines).scroll((skip, 0)), shown);
+                }
+                issues::Body::Image { url, alt } => {
+                    let caption = app.gallery.caption(&url, &alt, &p);
+                    app.gallery.draw(frame, &url, caption, shown, skip, height);
+                }
+            }
+        }
+        offset = offset.saturating_add(height);
+    }
     (most > 0).then(|| {
         Line::styled(
             format!(" {}% ", u32::from(scroll) * 100 / u32::from(most)),
@@ -1387,7 +1415,7 @@ fn wrap_line(line: Line<'static>, width: usize) -> Vec<Line<'static>> {
 /// An issue as the issue tab has it, `width` wide, before it is wrapped:
 /// as [1] on the Issues screen reads it, its id and title in the window's
 /// border.
-fn issue_lines(app: &App, key: &Key, issue: &linear::Issue, width: u16) -> Vec<Line<'static>> {
+fn issue_pieces(app: &App, key: &Key, issue: &linear::Issue, width: u16) -> Vec<issues::Body> {
     let t = theme();
     let p = palette();
     // Its key is named only where it picks the issue up: on Ranked.
@@ -1404,9 +1432,13 @@ fn issue_lines(app: &App, key: &Key, issue: &linear::Issue, width: u16) -> Vec<L
     match app.tree_issues.detail(key) {
         None => lines.push(Line::styled("reading…", fg(t.muted))),
         Some(Err(why)) => lines.push(Line::styled(why.clone(), fg(t.danger))),
-        Some(Ok(detail)) => lines.extend(issues::issue_body(detail, width, &p)),
+        Some(Ok(detail)) => {
+            let mut pieces = vec![issues::Body::Lines(lines)];
+            pieces.extend(issues::issue_body(detail, width, &p));
+            return pieces;
+        }
     }
-    lines
+    vec![issues::Body::Lines(lines)]
 }
 
 /// An issue's project as the issue tab has it, before it is wrapped: its
@@ -2209,12 +2241,12 @@ fn windows(app: &App, screen: Rect) -> Windows {
                 window: Some(window),
             };
         }
-        // [4] Info is as tall as its fields and [3] Issues takes the
-        // difference, at least a line more than its fewest, so [2] Trees'
-        // rows stay put as its cursor moves.
+        // [4] Info is as tall as its fields, and [2] Trees and [3] Issues
+        // share what is left half and half, [3] keeping at least a line
+        // more than its fewest, so [2]'s rows stay put as its cursor moves.
         let linear = ISSUE_ROWS + 1 + 2;
-        let trees = (main.height.saturating_sub(ISSUE_ROWS + 2) * 3 / 5)
-            .min(main.height.saturating_sub(linear + INFO_ROWS + 2));
+        let left_over = main.height.saturating_sub(INFO_ROWS + 2);
+        let trees = (left_over / 2).min(left_over.saturating_sub(linear));
         let [top, linear, info] = Layout::vertical([
             Constraint::Length(trees),
             Constraint::Fill(1),
@@ -9735,6 +9767,20 @@ mod panels_tests {
         app
     }
 
+    #[test]
+    fn trees_and_issues_share_the_column_above_info_half_and_half() {
+        let app = building_155();
+        for height in [40, 46, 60] {
+            let shown = screen(&app, 200, height);
+            let trees = panel_rows(&shown, "[2] Trees").len();
+            let issues = panel_rows(&shown, "[3] Issues").len();
+            assert!(
+                trees.abs_diff(issues) <= 1,
+                "{height}: {trees} and {issues}"
+            );
+        }
+    }
+
     /// ANB-172's acceptance: on a tree building ANB-155 on step 8 of 12,
     /// [3] reads its stage, step and count, and Enter on ANB-156 shows its
     /// description in the issue tab.
@@ -9967,6 +10013,43 @@ mod panels_tests {
         ] {
             assert!(all.contains(text), "{text}:\n{all}");
         }
+    }
+
+    #[test]
+    fn the_issue_tab_draws_an_issues_picture_in_a_third_of_it() {
+        let mut app = with_issue();
+        app.tab = WindowTab::Issue;
+        let key = crate::tree_issues::tests::key("ANB-41");
+        let url = "https://uploads.linear.app/shot.png";
+        let detail = linear::Detail {
+            issue: linear::Issue {
+                description: Some(format!("Look:\n\n![shot]({url})\n\nThe end.")),
+                ..linear::Issue::default()
+            },
+            ..linear::Detail::default()
+        };
+        app.tree_issues.apply_detail(key, Ok(Box::new(detail)));
+        // The picture is what asks the terminal how it draws pictures.
+        assert!(app.wants_terminal_asked());
+        let red = image::Rgb([200, 40, 40]);
+        let shot = image::RgbImage::from_pixel(1148, 928, red);
+        app.gallery
+            .arrived(url.into(), Ok(image::DynamicImage::ImageRgb8(shot)));
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(160, 46)).unwrap();
+        terminal
+            .draw(|frame| draw(frame, &app, None, None))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let color = ratatui::style::Color::Rgb(200, 40, 40);
+        let rows = (0..46)
+            .filter(|y| {
+                (0..160).any(|x| buffer[(x, *y)].fg == color || buffer[(x, *y)].bg == color)
+            })
+            .count();
+        let all = screen(&app, 160, 46).join("\n");
+        assert!((1..=15).contains(&rows), "{rows} rows of 46: {all}");
+        assert!(all.contains("▣ shot") && all.contains("The end."), "{all}");
     }
 
     #[test]
@@ -10641,7 +10724,7 @@ mod panels_tests {
             for line in [
                 "│ PR       #81 review",
                 "│ ports    :3000 · shared to phone",
-                "│ git      nothing changed · 2 unpushed",
+                "│ git      ⇡2 ",
             ] {
                 assert!(info.contains(line), "{width}: {line}\n{info}");
             }
@@ -10690,7 +10773,7 @@ mod panels_tests {
             "│ tree     main checkout · /code/main",
             "│ branch   main",
             "│ PR       none ",
-            "│ git      4 behind",
+            "│ git      ⇣4 ",
         ] {
             assert!(info.contains(line), "{line}\n{info}");
         }

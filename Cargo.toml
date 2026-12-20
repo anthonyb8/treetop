@@ -2,7 +2,7 @@
 members = ["crates/issues", "crates/linear"]
 
 [workspace.package]
-version = "0.1.110"
+version = "0.1.111"
 edition = "2024"
 
 [workspace.dependencies]
@@ -32,6 +32,10 @@ vt100 = "0.16.2"
 syntect = { version = "5.3.0", default-features = false, features = ["parsing", "regex-fancy"] }
 two-face = { version = "0.5.2", default-features = false, features = ["syntect-fancy"] }
 unicode-width = "0.2.2"
+
+[dev-dependencies]
+# Pictures for the issue tab's tests to draw.
+image = { version = "0.25", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 portable-pty = "0.9"

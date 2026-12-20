@@ -11,6 +11,17 @@ pub enum Target {
     Image { url: String, alt: String },
 }
 
+/// The URLs of `detail`'s images, each once, in the order they show.
+pub fn image_urls(detail: &Detail) -> Vec<String> {
+    targets(detail)
+        .into_iter()
+        .filter_map(|target| match target {
+            Target::Image { url, .. } => Some(url),
+            Target::Issue(_) => None,
+        })
+        .collect()
+}
+
 /// Everything `detail` leads to: its links, then the issues of its team its
 /// description and comments mention, then their images, each once.
 pub fn targets(detail: &Detail) -> Vec<Target> {

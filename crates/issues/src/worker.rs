@@ -123,24 +123,6 @@ pub(crate) enum Reply {
     },
 }
 
-/// The longest side an image is kept at: more than any terminal shows, and
-/// a pasted 4K screenshot would otherwise sit in memory whole.
-const IMAGE_SIDE: u32 = 2400;
-
-/// The image `bytes` hold, made no bigger than IMAGE_SIDE.
-fn decode(bytes: &[u8]) -> Result<DynamicImage, String> {
-    let image = image::load_from_memory(bytes)
-        .map_err(|err| format!("not an image treetop reads: {err}"))?;
-    if image.width().max(image.height()) > IMAGE_SIDE {
-        return Ok(image.resize(
-            IMAGE_SIDE,
-            IMAGE_SIDE,
-            image::imageops::FilterType::Triangle,
-        ));
-    }
-    Ok(image)
-}
-
 pub(crate) struct Worker {
     requests: Sender<Request>,
     images: Sender<Request>,
@@ -206,7 +188,7 @@ fn run(backends: &[Arc<dyn Backend>], request: Request) -> Option<Reply> {
             result: backends
                 .get(source)?
                 .fetch(&url)
-                .and_then(|bytes| decode(&bytes))
+                .and_then(|bytes| crate::picture::decode(&bytes))
                 .map(Box::new),
             url,
         },

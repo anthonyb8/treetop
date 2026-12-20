@@ -468,6 +468,8 @@ fn run(
     // The Issues screen, made the first time it is shown.
     app.tree_issues.own = tickets::own_name(checkout);
     let (issue_reads_done, issue_reads) = std::sync::mpsc::channel();
+    // The issue tab's images, by URL, as read.
+    let (pictures_done, pictures) = std::sync::mpsc::channel();
     let mut issues: Option<issues::Screen> = None;
     let mut was_issues = false;
     // Drawn only when something changed, or every REDRAW: drawing the whole
@@ -665,8 +667,8 @@ fn run(
             let done = issue_reads_done.clone();
             let here = checkout.to_path_buf();
             std::thread::spawn(move || {
-                let read = tickets::named(None, &here)
-                    .and_then(|backend| ranking::read(backend.as_ref()));
+                let read =
+                    tickets::named(None, &here).and_then(|backend| ranking::read(backend.as_ref()));
                 let _ = done.send(IssueRead::Ranked(read));
             });
             is_stale = true;
@@ -680,6 +682,27 @@ fn run(
                     .map(Box::new);
                 let _ = done.send(IssueRead::One(key, read));
             });
+        }
+        // Asked only once an image is wanted, since a terminal that never
+        // answers holds the screen up while it is asked.
+        if app.wants_terminal_asked() {
+            app.gallery.ask_terminal();
+            is_stale = true;
+        }
+        for (source, url) in app.wanted_pictures() {
+            let done = pictures_done.clone();
+            let here = checkout.to_path_buf();
+            std::thread::spawn(move || {
+                let read = tickets::named(source.as_deref(), &here)
+                    .and_then(|backend| backend.fetch(&url))
+                    .and_then(|bytes| issues::decode(&bytes));
+                let _ = done.send((url, read));
+            });
+            is_stale = true;
+        }
+        while let Ok((url, read)) = pictures.try_recv() {
+            app.gallery.arrived(url, read);
+            is_stale = true;
         }
         if app.is_issues {
             match issues.as_mut() {

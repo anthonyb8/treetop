@@ -1,11 +1,27 @@
-//! An image in an issue, as far as it has come: on its way, refused, or
-//! ready to draw at whatever size the screen gives it.
+//! An issue's images: each as far as it has come, on its way, refused, or
+//! ready to draw at whatever size the screen gives it, and how this
+//! terminal draws them. The Issues screen and the program's issue tab each
+//! keep a gallery of their own.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
+use std::time::Duration;
 
 use image::DynamicImage;
+use ratatui::Frame;
+use ratatui::buffer::Buffer;
+use ratatui::layout::Rect;
+use ratatui::style::Modifier;
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Paragraph, StatefulWidget};
+use ratatui_image::picker::cap_parser::QueryStdioOptions;
 use ratatui_image::picker::{Picker, ProtocolType};
 use ratatui_image::protocol::StatefulProtocol;
+use ratatui_image::{Resize, StatefulImage};
+
+use crate::Palette;
+use crate::draw::fg;
+use crate::markdown;
 
 pub(crate) enum Picture {
     Loading,
@@ -50,4 +66,230 @@ impl Picture {
 /// copied, rather than as a terminal's graphics, which cannot.
 pub(crate) fn is_cells(picker: &Picker) -> bool {
     picker.protocol_type() == ProtocolType::Halfblocks
+}
+
+/// How much bigger than its own size an image in the text grows, drawn in
+/// characters: enough to read a screenshot, not so much an icon fills the
+/// screen. On the whole screen an image grows as large as fits.
+const INLINE_GROWTH: f64 = 2.0;
+
+/// The most rows a picture in the text takes, of a view `rows` high: a
+/// third of it, so a screenshot shows beside the text around it rather
+/// than in place of it. Enter shows it on the whole screen.
+fn inline_rows(rows: u16) -> u16 {
+    (rows / 3).max(6)
+}
+
+/// The longest side an image is kept at: more than any terminal shows, and
+/// a pasted 4K screenshot would otherwise sit in memory whole.
+const IMAGE_SIDE: u32 = 2400;
+
+/// The image `bytes` hold, made no bigger than IMAGE_SIDE.
+pub fn decode(bytes: &[u8]) -> Result<DynamicImage, String> {
+    let image = image::load_from_memory(bytes)
+        .map_err(|err| format!("not an image treetop reads: {err}"))?;
+    if image.width().max(image.height()) > IMAGE_SIDE {
+        return Ok(image.resize(
+            IMAGE_SIDE,
+            IMAGE_SIDE,
+            image::imageops::FilterType::Triangle,
+        ));
+    }
+    Ok(image)
+}
+
+/// The images read, by URL, and how this terminal draws them.
+pub struct Gallery {
+    pub(crate) pictures: HashMap<String, Picture>,
+    pub(crate) picker: Picker,
+    /// Whether the terminal has been asked how it draws images; images are
+    /// fetched only once it has, so each is made for the terminal.
+    pub(crate) has_asked_terminal: bool,
+}
+
+impl Default for Gallery {
+    fn default() -> Self {
+        Gallery {
+            pictures: HashMap::new(),
+            picker: Picker::halfblocks(),
+            has_asked_terminal: false,
+        }
+    }
+}
+
+impl Gallery {
+    pub fn has_asked_terminal(&self) -> bool {
+        self.has_asked_terminal
+    }
+
+    /// Asks the terminal how it draws images: in its own graphics where it
+    /// has them, through tmux too, else in characters, which any terminal
+    /// shows. Call it on the terminal's raw screen, between reading keys; a
+    /// terminal that does not answer holds the screen up to half a second,
+    /// once.
+    pub fn ask_terminal(&mut self) {
+        let options = QueryStdioOptions {
+            timeout: Duration::from_millis(500),
+            ..QueryStdioOptions::default()
+        };
+        self.picker =
+            Picker::from_query_stdio_with_options(options).unwrap_or_else(|_| Picker::halfblocks());
+        self.has_asked_terminal = true;
+        self.pictures.clear();
+    }
+
+    /// Takes `url` as on its way: true when it was not asked for yet, and
+    /// is to be fetched.
+    pub fn want(&mut self, url: &str) -> bool {
+        if !self.has_asked_terminal || self.pictures.contains_key(url) {
+            return false;
+        }
+        self.pictures.insert(url.to_string(), Picture::Loading);
+        true
+    }
+
+    /// The image at `url` has been read, or could not be.
+    pub fn arrived(&mut self, url: String, result: Result<DynamicImage, String>) {
+        let picture = match result {
+            Ok(image) => Picture::new(image, &self.picker),
+            Err(err) => Picture::Failed(err),
+        };
+        self.pictures.insert(url, picture);
+    }
+
+    /// How a picture fills the cells it is given: characters grow it to
+    /// them, a terminal's graphics only ever shrink it.
+    fn resize(&self) -> Resize {
+        if is_cells(&self.picker) {
+            Resize::Scale(None)
+        } else {
+            Resize::Fit(None)
+        }
+    }
+
+    pub(crate) fn get(&self, url: &str) -> Option<&Picture> {
+        self.pictures.get(url)
+    }
+
+    /// The rows the image at `url` takes in text `columns` wide, in a view
+    /// `rows` high: its picture, then a line naming it.
+    pub fn rows(&self, url: &str, columns: u16, rows: u16) -> u16 {
+        match self.pictures.get(url) {
+            Some(picture @ Picture::Ready { .. }) => {
+                picture
+                    .fit(columns, inline_rows(rows), INLINE_GROWTH, &self.picker)
+                    .1
+                    + 1
+            }
+            _ => 1,
+        }
+    }
+
+    /// The line under a picture: its name, and how it is coming along.
+    pub fn caption(&self, url: &str, alt: &str, p: &Palette) -> Line<'static> {
+        let mut spans = markdown::image_line(alt, p).spans;
+        let note = match self.pictures.get(url) {
+            None | Some(Picture::Loading) => "  loading...".to_string(),
+            Some(Picture::Failed(err)) => format!("  could not show it: {err}"),
+            Some(Picture::Ready { .. }) => String::new(),
+        };
+        spans.push(Span::styled(note, fg(p.muted)));
+        Line::from(spans)
+    }
+
+    /// Draws the image at `url` in the text, `height` rows in all as `rows`
+    /// gave them, from its row `skip` on into `shown`: the picture, and
+    /// `caption` on its last row.
+    pub fn draw(
+        &self,
+        frame: &mut Frame,
+        url: &str,
+        caption: Line<'static>,
+        shown: Rect,
+        skip: u16,
+        height: u16,
+    ) {
+        let rows = height - 1;
+        // The note where graphics cannot be drawn in part, as the caption's.
+        let muted = caption
+            .spans
+            .last()
+            .map(|span| span.style)
+            .unwrap_or_default();
+        // The caption is the last row; the picture the ones above.
+        if skip + shown.height > rows {
+            let at = Rect::new(shown.x, shown.y + shown.height - 1, shown.width, 1);
+            frame.render_widget(Paragraph::new(caption), at);
+        }
+        let Some(picture @ Picture::Ready { protocol, .. }) = self.pictures.get(url) else {
+            return;
+        };
+        let picture_rows = rows.saturating_sub(skip).min(shown.height);
+        if picture_rows == 0 {
+            return;
+        }
+        // Fitted to the rows it was given, it is as wide as then.
+        let (columns, _) = picture.fit(shown.width, rows, INLINE_GROWTH, &self.picker);
+        let resize = self.resize();
+        if skip == 0 && picture_rows == rows {
+            let area = Rect::new(shown.x, shown.y, columns, rows);
+            frame.render_stateful_widget(
+                StatefulImage::default().resize(resize),
+                area,
+                &mut *protocol.borrow_mut(),
+            );
+        } else if is_cells(&self.picker) {
+            // Characters can be drawn whole aside and copied in part, so a
+            // picture scrolls a row at a time.
+            let mut aside = Buffer::empty(Rect::new(0, 0, columns, rows));
+            StatefulImage::default().resize(resize).render(
+                aside.area,
+                &mut aside,
+                &mut *protocol.borrow_mut(),
+            );
+            let buffer = frame.buffer_mut();
+            for row in 0..picture_rows {
+                for column in 0..columns {
+                    buffer[(shown.x + column, shown.y + row)] = aside[(column, skip + row)].clone();
+                }
+            }
+        } else {
+            // A terminal's graphics cannot be drawn in part.
+            let area = Rect::new(shown.x, shown.y, shown.width, picture_rows);
+            frame.render_widget(
+                Paragraph::new(Line::styled(
+                    "  scroll to see the picture whole",
+                    muted.add_modifier(Modifier::ITALIC),
+                )),
+                area,
+            );
+        }
+    }
+
+    /// Draws the image at `url` as large as fits, centred in `inner`.
+    pub(crate) fn draw_whole(&self, frame: &mut Frame, url: &str, inner: Rect, p: &Palette) {
+        match self.pictures.get(url) {
+            Some(picture @ Picture::Ready { protocol, .. }) => {
+                let (columns, rows) =
+                    picture.fit(inner.width, inner.height, f64::MAX, &self.picker);
+                let centered = Rect::new(
+                    inner.x + (inner.width - columns) / 2,
+                    inner.y + (inner.height - rows) / 2,
+                    columns,
+                    rows,
+                );
+                let resize = self.resize();
+                frame.render_stateful_widget(
+                    StatefulImage::default().resize(resize),
+                    centered,
+                    &mut *protocol.borrow_mut(),
+                );
+            }
+            Some(Picture::Failed(err)) => frame.render_widget(
+                Paragraph::new(format!("could not show it: {err}")).style(fg(p.danger)),
+                inner,
+            ),
+            _ => frame.render_widget(Paragraph::new("loading...").style(fg(p.muted)), inner),
+        }
+    }
 }
