@@ -128,6 +128,9 @@ pub struct Prompt {
     /// The images pasted in, `[image 1]` first, each named in the text where
     /// it was pasted.
     pub images: Vec<Image>,
+    /// Ctrl+V was pressed here and its image has not come back yet, so a
+    /// paste that lands once this box is gone goes into no other.
+    pub is_pasting: bool,
 }
 
 /// What a key did to the box.
@@ -159,6 +162,7 @@ impl Prompt {
             user: String::new(),
             is_from_top: false,
             images: Vec::new(),
+            is_pasting: false,
         }
     }
 
@@ -222,10 +226,17 @@ impl Prompt {
         Prompt::new(Purpose::FindIssue)
     }
 
-    /// Ctrl+V pastes an image off the clipboard, as only the issue chat's
-    /// box does.
+    /// Ctrl+V pastes an image off the clipboard, as the issue chat's box
+    /// and the boxes that start an agent on a task do.
     pub fn takes_images(&self) -> bool {
-        matches!(self.purpose, Purpose::FindIssue)
+        matches!(
+            self.purpose,
+            Purpose::FindIssue
+                | Purpose::Start { .. }
+                | Purpose::Dispatch {
+                    target: Target::NewTree
+                }
+        )
     }
 
     /// Adds `image` as the next one, named `[image N]` where the cursor is,
@@ -754,7 +765,7 @@ mod tests {
     }
 
     #[test]
-    fn a_pasted_image_is_named_where_the_cursor_is_and_only_the_issue_box_takes_one() {
+    fn a_pasted_image_is_named_where_the_cursor_is_and_only_some_boxes_take_one() {
         let image = |n: u32| Image {
             path: std::path::PathBuf::from(format!("/images/{n}.png")),
             width: n,
@@ -772,6 +783,8 @@ mod tests {
         let mut message = Prompt::message(Vec::new());
         assert_eq!(message.edit(ctrl_v), Edit::Continue);
         assert_eq!(message.text, "", "nothing typed either");
+        let mut ask = Prompt::dispatch(Target::Ask, String::new());
+        assert_eq!(ask.edit(ctrl_v), Edit::Continue, "the assistant takes none");
     }
 
     #[test]

@@ -7,14 +7,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use linear::{Detail, Issue, Link};
 use ratatui::Frame;
-use ratatui::buffer::Buffer;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{
-    Block, Cell, Clear, Padding, Paragraph, Row, StatefulWidget, Table, TableState, Wrap,
-};
-use ratatui_image::{Resize, StatefulImage};
+use ratatui::widgets::{Block, Cell, Clear, Padding, Paragraph, Row, Table, TableState, Wrap};
 
 use crate::Palette;
 use crate::compose::Compose;
@@ -25,7 +21,7 @@ use crate::keys::{Command, Keys};
 use crate::markdown::{self, Piece};
 use crate::panel::{self, ROWS};
 use crate::picker::{Kind, Picker};
-use crate::picture::{self, Picture};
+use crate::picture::Picture;
 use crate::screen::{Focus, Screen, issues_said};
 use crate::targets::Target;
 use crate::views::Group;
@@ -246,7 +242,7 @@ pub enum Bar<'a> {
     Error(&'a str),
 }
 
-fn fg(color: ratatui::style::Color) -> Style {
+pub(crate) fn fg(color: ratatui::style::Color) -> Style {
     Style::new().fg(color)
 }
 
@@ -1188,15 +1184,7 @@ impl Screen {
             }
             Part::Row(..) | Part::Rule => 1,
             // The picture, then a line naming it.
-            Part::Image { url, .. } => match self.pictures.get(url) {
-                Some(picture @ Picture::Ready { .. }) => {
-                    picture
-                        .fit(inner.width, image_rows(inner), INLINE_GROWTH, &self.images)
-                        .1
-                        + 1
-                }
-                _ => 1,
-            },
+            Part::Image { url, .. } => self.gallery.rows(url, inner.width, inner.height),
         }
     }
 
@@ -1228,80 +1216,23 @@ impl Screen {
             ),
             Part::Image { target, url, alt } => {
                 self.hits.borrow_mut().push((shown, *target));
-                let rows = height - 1;
                 let is_here = self.target == Some(*target);
-                // The caption is the last row; the picture the ones above.
-                if skip + shown.height > rows {
-                    let caption = Rect::new(shown.x, shown.y + shown.height - 1, shown.width, 1);
-                    frame
-                        .render_widget(Paragraph::new(self.caption(url, alt, is_here, p)), caption);
-                }
-                let Some(Picture::Ready { protocol, .. }) = self.pictures.get(url) else {
-                    return;
-                };
-                let picture_rows = rows.saturating_sub(skip).min(shown.height);
-                if picture_rows == 0 {
-                    return;
-                }
-                // Fitted to the rows it was given, it is as wide as then.
-                let (columns, _) =
-                    self.pictures[url].fit(shown.width, rows, INLINE_GROWTH, &self.images);
-                let resize = if picture::is_cells(&self.images) {
-                    Resize::Scale(None)
-                } else {
-                    Resize::Fit(None)
-                };
-                if skip == 0 && picture_rows == rows {
-                    let area = Rect::new(shown.x, shown.y, columns, rows);
-                    frame.render_stateful_widget(
-                        StatefulImage::default().resize(resize),
-                        area,
-                        &mut *protocol.borrow_mut(),
-                    );
-                } else if picture::is_cells(&self.images) {
-                    // Characters can be drawn whole aside and copied in
-                    // part, so a picture scrolls a row at a time.
-                    let mut aside = Buffer::empty(Rect::new(0, 0, columns, rows));
-                    StatefulImage::default().resize(resize).render(
-                        aside.area,
-                        &mut aside,
-                        &mut *protocol.borrow_mut(),
-                    );
-                    let buffer = frame.buffer_mut();
-                    for row in 0..picture_rows {
-                        for column in 0..columns {
-                            buffer[(shown.x + column, shown.y + row)] =
-                                aside[(column, skip + row)].clone();
-                        }
-                    }
-                } else {
-                    // A terminal's graphics cannot be drawn in part.
-                    let area = Rect::new(shown.x, shown.y, shown.width, picture_rows);
-                    frame.render_widget(
-                        Paragraph::new(Line::styled(
-                            "  scroll to see the picture whole",
-                            fg(p.muted).add_modifier(Modifier::ITALIC),
-                        )),
-                        area,
-                    );
-                }
+                let caption = self.caption(url, alt, is_here, p);
+                self.gallery.draw(frame, url, caption, shown, skip, height);
             }
         }
     }
 
-    /// The line under a picture: its name, and how it is coming along.
+    /// The line under a picture: its name, how it is coming along, and on
+    /// the one Tab is on, how to see it whole.
     fn caption(&self, url: &str, alt: &str, is_here: bool, p: &Palette) -> Line<'static> {
-        let mut spans = markdown::image_line(alt, p).spans;
-        let note = match self.pictures.get(url) {
-            None | Some(Picture::Loading) => "  loading...".to_string(),
-            Some(Picture::Failed(err)) => format!("  could not show it: {err}"),
-            Some(Picture::Ready { .. }) if is_here => {
-                "  Enter shows it on the whole screen".to_string()
-            }
-            Some(Picture::Ready { .. }) => String::new(),
-        };
-        spans.push(Span::styled(note, fg(p.muted)));
-        let line = Line::from(spans);
+        let mut line = self.gallery.caption(url, alt, p);
+        if is_here && matches!(self.gallery.get(url), Some(Picture::Ready { .. })) {
+            line.spans.push(Span::styled(
+                "  Enter shows it on the whole screen",
+                fg(p.muted),
+            ));
+        }
         if is_here { line.style(p.cursor) } else { line }
     }
 
@@ -1331,33 +1262,7 @@ impl Screen {
             ));
         let inner = block.inner(area);
         frame.render_widget(block, area);
-        match self.pictures.get(url) {
-            Some(picture @ Picture::Ready { protocol, .. }) => {
-                let (columns, rows) =
-                    picture.fit(inner.width, inner.height, f64::MAX, &self.images);
-                let centered = Rect::new(
-                    inner.x + (inner.width - columns) / 2,
-                    inner.y + (inner.height - rows) / 2,
-                    columns,
-                    rows,
-                );
-                let resize = if picture::is_cells(&self.images) {
-                    Resize::Scale(None)
-                } else {
-                    Resize::Fit(None)
-                };
-                frame.render_stateful_widget(
-                    StatefulImage::default().resize(resize),
-                    centered,
-                    &mut *protocol.borrow_mut(),
-                );
-            }
-            Some(Picture::Failed(err)) => frame.render_widget(
-                Paragraph::new(format!("could not show it: {err}")).style(fg(p.danger)),
-                inner,
-            ),
-            _ => frame.render_widget(Paragraph::new("loading...").style(fg(p.muted)), inner),
-        }
+        self.gallery.draw_whole(frame, url, inner, p);
     }
 
     fn draw_footer(&self, frame: &mut Frame, area: Rect, p: &Palette) {
@@ -1437,11 +1342,6 @@ impl Part {
         }
     }
 }
-
-/// How much bigger than its own size an image in the text grows, drawn in
-/// characters: enough to read a screenshot, not so much an icon fills the
-/// screen. On the whole screen an image grows as large as fits.
-const INLINE_GROWTH: f64 = 2.0;
 
 /// [1]'s head on the panels: a row for each field, then a rule.
 fn head_parts(issue: &Issue, host: &dyn Host, keys: &Keys, p: &Palette) -> Vec<Part> {
@@ -1566,17 +1466,32 @@ pub fn issue_head(
     part_lines(head_parts(issue, host, keys, p), width, p)
 }
 
-/// What `detail` says under [1]'s head on the panels, `width` wide, for the
-/// program to show an issue the same elsewhere: the issues it leads to,
-/// its description and its comments, each image a line naming it.
-pub fn issue_body(detail: &Detail, width: u16, p: &Palette) -> Vec<Line<'static>> {
-    let targets = crate::targets::targets(detail);
-    part_lines(body_parts(detail, &targets, None, p), width, p)
+/// A piece of an issue as the program shows it: lines `width` wide, or
+/// an image, to draw with a [`Gallery`](crate::Gallery).
+pub enum Body {
+    Lines(Vec<Line<'static>>),
+    Image { url: String, alt: String },
 }
 
-/// The most rows an image in the text takes, so the text around it shows.
-fn image_rows(inner: Rect) -> u16 {
-    inner.height.saturating_sub(4).max(6)
+/// What `detail` says under [1]'s head on the panels, `width` wide, for the
+/// program to show an issue the same elsewhere: the issues it leads to,
+/// its description and its comments, with their images.
+pub fn issue_body(detail: &Detail, width: u16, p: &Palette) -> Vec<Body> {
+    let targets = crate::targets::targets(detail);
+    let mut body: Vec<Body> = Vec::new();
+    for part in body_parts(detail, &targets, None, p) {
+        match part {
+            Part::Image { url, alt, .. } => body.push(Body::Image { url, alt }),
+            text => {
+                let lines = part_lines(vec![text], width, p);
+                match body.last_mut() {
+                    Some(Body::Lines(last)) => last.extend(lines),
+                    _ => body.push(Body::Lines(lines)),
+                }
+            }
+        }
+    }
+    body
 }
 
 /// A linked issue's row: how it is linked, its id, title and status, the

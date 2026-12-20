@@ -12,8 +12,6 @@ use ratatui::crossterm::event::{
     KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use ratatui::layout::{Position, Rect};
-use ratatui_image::picker::Picker as ImagePicker;
-use ratatui_image::picker::cap_parser::QueryStdioOptions;
 
 use crate::Filters;
 use crate::backend::{Backend, READ_ONLY};
@@ -22,7 +20,7 @@ use crate::form::{Filled, Form, TextBox};
 use crate::keys::{Command, Keys};
 use crate::panel::{self, ROWS};
 use crate::picker::{self, Picked, Picker};
-use crate::picture::Picture;
+use crate::picture::Gallery;
 use crate::targets::{self, Target};
 use crate::views::{self, Group, View};
 use crate::worker::{Reply, Request, Worker};
@@ -139,13 +137,8 @@ pub struct Screen {
     pub(crate) placed: RefCell<Vec<(usize, u16, u16)>>,
     /// Where on screen each target was drawn last, for a click.
     pub(crate) hits: RefCell<Vec<(Rect, usize)>>,
-    /// Each image read, by URL.
-    pub(crate) pictures: HashMap<String, Picture>,
-    /// How images draw in this terminal.
-    pub(crate) images: ImagePicker,
-    /// Whether the terminal has been asked how it draws images; images are
-    /// fetched only once it has, so each is made for the terminal.
-    pub(crate) has_asked_terminal: bool,
+    /// Each image read, and how this terminal draws them.
+    pub(crate) gallery: Gallery,
     /// Each issue's detail as last read, by id.
     pub(crate) details: HashMap<String, Detail>,
     /// The issue whose detail was last asked for, by id and the time it last
@@ -247,9 +240,7 @@ impl Screen {
             viewer: None,
             placed: RefCell::new(Vec::new()),
             hits: RefCell::new(Vec::new()),
-            pictures: HashMap::new(),
-            images: ImagePicker::halfblocks(),
-            has_asked_terminal: false,
+            gallery: Gallery::default(),
             details: HashMap::new(),
             asked: None,
             teams: HashMap::new(),
@@ -336,7 +327,7 @@ impl Screen {
     /// Whether the screen needs to know how the terminal draws images: an
     /// open issue has some, and it has not asked yet.
     pub fn wants_terminal_asked(&self) -> bool {
-        !self.has_asked_terminal
+        !self.gallery.has_asked_terminal()
             && self.shows_issue_whole()
             && self
                 .targets()
@@ -350,14 +341,7 @@ impl Screen {
     /// terminal that does not answer holds the screen up to half a second,
     /// once.
     pub fn ask_terminal_for_images(&mut self) {
-        let options = QueryStdioOptions {
-            timeout: Duration::from_millis(500),
-            ..QueryStdioOptions::default()
-        };
-        self.images = ImagePicker::from_query_stdio_with_options(options)
-            .unwrap_or_else(|_| ImagePicker::halfblocks());
-        self.has_asked_terminal = true;
-        self.pictures.clear();
+        self.gallery.ask_terminal();
     }
 
     /// Whether the screen wants the mouse: while an issue is open, to click
@@ -501,12 +485,11 @@ impl Screen {
                 id: viewed.0,
             });
         }
-        if self.shows_issue_whole() && self.has_asked_terminal {
+        if self.shows_issue_whole() {
             for target in self.targets() {
                 if let Target::Image { url, .. } = target
-                    && !self.pictures.contains_key(&url)
+                    && self.gallery.want(&url)
                 {
-                    self.pictures.insert(url.clone(), Picture::Loading);
                     self.worker.send(Request::Image {
                         source: self.source,
                         url,
@@ -648,13 +631,7 @@ impl Screen {
                 Ok(issue) => self.message = Some(format!("created {}", issue.id)),
                 Err(err) => self.message = Some(self.reopen(*form, &err)),
             },
-            Reply::Image { url, result } => {
-                let picture = match result {
-                    Ok(image) => Picture::new(*image, &self.images),
-                    Err(err) => Picture::Failed(err),
-                };
-                self.pictures.insert(url, picture);
-            }
+            Reply::Image { url, result } => self.gallery.arrived(url, result.map(|image| *image)),
             Reply::Commented {
                 source,
                 id,
@@ -1949,6 +1926,7 @@ mod tests {
     use std::thread;
 
     use super::*;
+    use crate::picture::Picture;
 
     /// A source that answers from memory, and remembers what it was asked.
     #[derive(Default)]
@@ -3567,7 +3545,7 @@ mod tests {
     fn reading(fake: Fake) -> Screen {
         let mut screen = Screen::new(vec![Arc::new(fake)], 0, Vec::new());
         // As a terminal that answers in no graphics of its own would.
-        screen.has_asked_terminal = true;
+        screen.gallery.has_asked_terminal = true;
         settle(&mut screen);
         screen.handle_key(key(KeyCode::Enter));
         wait_for(&mut screen, |s| s.detail().is_some());
@@ -3676,7 +3654,12 @@ mod tests {
     }
 
     fn png() -> Vec<u8> {
-        let image = image::RgbImage::from_pixel(300, 60, image::Rgb([200, 40, 40]));
+        png_of(300, 60)
+    }
+
+    /// A red PNG `width` by `height` pixels.
+    fn png_of(width: u32, height: u32) -> Vec<u8> {
+        let image = image::RgbImage::from_pixel(width, height, image::Rgb([200, 40, 40]));
         let mut bytes = std::io::Cursor::new(Vec::new());
         image::DynamicImage::ImageRgb8(image)
             .write_to(&mut bytes, image::ImageFormat::Png)
@@ -3725,7 +3708,7 @@ mod tests {
             ..Fake::default()
         });
         wait_for(&mut screen, |s| {
-            matches!(s.pictures.get(FLOW), Some(Picture::Ready { .. }))
+            matches!(s.gallery.get(FLOW), Some(Picture::Ready { .. }))
         });
         let open = drawn(&screen).join("\n");
         assert!(open.contains("▣ flow"), "{open}");
@@ -3753,6 +3736,54 @@ mod tests {
     }
 
     #[test]
+    fn a_large_screenshot_takes_a_third_of_the_issue_not_all_of_it() {
+        let mut screen = reading(Fake {
+            name: "work".into(),
+            issues: vec![issue("END-1")],
+            descriptions: [(
+                "END-1".to_string(),
+                format!("Look:\n\n![shot]({FLOW})\n\nThe end."),
+            )]
+            .into(),
+            files: [(FLOW.to_string(), png_of(1148, 928))].into(),
+            ..Fake::default()
+        });
+        wait_for(&mut screen, |s| {
+            matches!(s.gallery.get(FLOW), Some(Picture::Ready { .. }))
+        });
+        let drawn = drawn(&screen).join("\n");
+        let rows = red_rows(&screen);
+        assert!((1..=8).contains(&rows), "{rows} rows of 24: {drawn}");
+        assert!(
+            drawn.contains("The end."),
+            "the text under it shows: {drawn}"
+        );
+    }
+
+    /// How many rows of the screen the picture's red shows on.
+    fn red_rows(screen: &Screen) -> usize {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+        use ratatui::style::Color;
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        terminal
+            .draw(|frame| {
+                screen.draw(
+                    frame,
+                    frame.area(),
+                    &crate::Palette::default(),
+                    &crate::NoTrees,
+                )
+            })
+            .unwrap();
+        let red = Color::Rgb(200, 40, 40);
+        let buffer = terminal.backend().buffer();
+        (0..24)
+            .filter(|y| (0..80).any(|x| buffer[(x, *y)].bg == red || buffer[(x, *y)].fg == red))
+            .count()
+    }
+
+    #[test]
     fn an_image_that_cannot_be_read_says_why() {
         let mut screen = reading(Fake {
             name: "work".into(),
@@ -3761,7 +3792,7 @@ mod tests {
             ..Fake::default()
         });
         wait_for(&mut screen, |s| {
-            matches!(s.pictures.get(FLOW), Some(Picture::Failed(_)))
+            matches!(s.gallery.get(FLOW), Some(Picture::Failed(_)))
         });
         let drawn = drawn(&screen).join("\n");
         assert!(drawn.contains("could not show it"), "{drawn}");
@@ -3782,7 +3813,7 @@ mod tests {
             ..Fake::default()
         });
         wait_for(&mut screen, |s| {
-            matches!(s.pictures.get(FLOW), Some(Picture::Ready { .. }))
+            matches!(s.gallery.get(FLOW), Some(Picture::Ready { .. }))
         });
         // Every scroll position draws, the picture partly off either edge.
         for _ in 0..80 {

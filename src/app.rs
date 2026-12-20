@@ -939,6 +939,8 @@ pub struct App {
     issue_view: Option<(Key, IssueView)>,
     /// The furthest the issue tab scrolls, as last drawn.
     pub issue_rows: std::cell::Cell<u16>,
+    /// The issue tab's images, and how this terminal draws them.
+    pub gallery: issues::Gallery,
     /// The open workspace's planning chats, newest first, which the pool's
     /// base board lists under Understand.
     pub plan_chats: Vec<crate::scratch::Scratch>,
@@ -2117,6 +2119,43 @@ impl App {
         }
         let key = self.shown_issue()?;
         self.tree_issues.wanted_detail(&key)
+    }
+
+    /// The source of the issue the issue tab shows, and its images' URLs,
+    /// while it shows the issue rather than its project.
+    fn issue_tab_images(&self) -> Option<(Option<String>, Vec<String>)> {
+        if self.shown_tab() != WindowTab::Issue || self.is_issues {
+            return None;
+        }
+        let key = self.shown_issue()?;
+        if self.issue_view(&key).is_project {
+            return None;
+        }
+        let Some(Ok(detail)) = self.tree_issues.detail(&key) else {
+            return None;
+        };
+        Some((key.source, issues::image_urls(detail)))
+    }
+
+    /// Whether the terminal is to be asked how it draws images: the issue
+    /// tab shows some, and it has not been asked yet.
+    pub fn wants_terminal_asked(&self) -> bool {
+        !self.gallery.has_asked_terminal()
+            && self
+                .issue_tab_images()
+                .is_some_and(|(_, urls)| !urls.is_empty())
+    }
+
+    /// The issue tab's images not yet asked for, each with its issue's
+    /// source, taken as on their way.
+    pub fn wanted_pictures(&mut self) -> Vec<(Option<String>, String)> {
+        let Some((source, urls)) = self.issue_tab_images() else {
+            return Vec::new();
+        };
+        urls.into_iter()
+            .filter(|url| self.gallery.want(url))
+            .map(|url| (source.clone(), url))
+            .collect()
     }
 
     /// What the issue tab shows of `key`'s issue.
@@ -5108,16 +5147,20 @@ impl App {
                 None => Outcome::Continue,
             },
             Edit::Editor => Outcome::Editor,
-            Edit::PasteImage => Outcome::PasteImage(prompt.images.len() + 1),
+            Edit::PasteImage => {
+                prompt.is_pasting = true;
+                Outcome::PasteImage(prompt.images.len() + 1)
+            }
         }
     }
 
-    /// What Ctrl+V in the issue box came to: the image, named in its text,
+    /// What Ctrl+V in a box that takes images came to: the image, named in its text,
     /// or why there is none, on the bar.
     pub fn pasted_image(&mut self, pasted: Result<Option<crate::clipboard::Image>, String>) {
-        let Some(prompt) = self.prompt.as_mut().filter(|p| p.takes_images()) else {
+        let Some(prompt) = self.prompt.as_mut().filter(|p| p.is_pasting) else {
             return;
         };
+        prompt.is_pasting = false;
         match pasted {
             Ok(Some(image)) => prompt.add_image(image),
             Ok(None) => self.message = Some("no image on the clipboard".into()),
@@ -5152,9 +5195,10 @@ impl App {
                 Outcome::Send { to, text }
             }
             Purpose::Start { tree } => {
+                let task = format!("{text}{}", crate::clipboard::listed(&prompt.images));
                 let launch = Launch {
                     branch,
-                    ..Launch::agent(text, false)
+                    ..Launch::agent(task, false)
                 };
                 self.message = Some(if tree.is_main {
                     "starting an agent in the main checkout...".to_string()
@@ -5188,7 +5232,10 @@ impl App {
             },
             Purpose::Dispatch { target } => match target {
                 Target::Ask => self.ask(text),
-                Target::NewTree => self.dispatch(text, branch, base),
+                Target::NewTree => {
+                    let task = format!("{text}{}", crate::clipboard::listed(&prompt.images));
+                    self.dispatch(task, branch, base)
+                }
             },
         }
     }
@@ -9080,6 +9127,7 @@ pub(crate) mod tests {
             width: 1280,
             height: 720,
         };
+        assert_eq!(app.handle_key(ctrl_v), Outcome::PasteImage(1));
         app.pasted_image(Ok(Some(image.clone())));
         assert_eq!(
             press(&mut app, KeyCode::Enter),
@@ -9898,6 +9946,32 @@ pub(crate) mod tests {
             app.message.as_deref(),
             Some("tree 4 already has an action queued")
         );
+    }
+
+    #[test]
+    fn a_screenshot_pasted_into_a_new_agents_task_goes_to_it_by_path() {
+        let ctrl_v = KeyEvent::new(KeyCode::Char('v'), KeyModifiers::CONTROL);
+        let image = crate::clipboard::Image {
+            path: PathBuf::from("/state/scratch/images/1-1.png"),
+            width: 1280,
+            height: 720,
+        };
+        // n in a tree, and N in a fresh one.
+        for (key, tree) in [('n', "4"), ('N', "new")] {
+            let mut app = app();
+            select(&mut app, "4");
+            press(&mut app, KeyCode::Char(key));
+            type_in(&mut app, "the row overlaps");
+            assert_eq!(app.handle_key(ctrl_v), Outcome::PasteImage(1));
+            app.pasted_image(Ok(Some(image.clone())));
+            let job = queued(press(&mut app, KeyCode::Enter)).remove(0);
+            assert_eq!(job.tree.name, tree);
+            assert_eq!(
+                job.launch.unwrap().task,
+                "the row overlaps [image 1]\n\nThe images I pasted, which you can read to see \
+them:\n- [image 1] -> /state/scratch/images/1-1.png"
+            );
+        }
     }
 
     #[test]

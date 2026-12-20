@@ -41,12 +41,14 @@ use ratatui::style::{Color, Modifier, Style};
 use serde::{Deserialize, Serialize};
 
 pub use backend::{Backend, Linear, READ_ONLY};
-pub use draw::{Bar, draw_picker, issue_body, issue_head, work_span};
+pub use draw::{Bar, Body, draw_picker, issue_body, issue_head, work_span};
 pub use host::{Host, NoTrees, Work};
 pub use keys::{Command, Keys};
 pub use markdown::{Piece, pieces, render};
 pub use picker::{Kind as PickerKind, Picked, Picker};
+pub use picture::{Gallery, decode};
 pub use screen::{Action, Screen};
+pub use targets::image_urls;
 pub use views::{Group, Section, View, builtin, is_closed, sections};
 
 /// The colours the screen draws in, given by the program it runs in so the

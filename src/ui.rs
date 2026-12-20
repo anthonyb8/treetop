@@ -1325,29 +1325,70 @@ fn draw_issue_tab(frame: &mut Frame, app: &App, tree: &Tree, area: Rect) -> Opti
     ]);
     frame.render_widget(Paragraph::new(sections), bar);
     let width = usize::from(body.width);
-    let lines: Vec<Line> = match issue {
-        None => vec![Line::styled(
+    let pieces: Vec<issues::Body> = match issue {
+        None => vec![issues::Body::Lines(vec![Line::styled(
             match app.tree_issues.error(&key) {
                 Some(why) => format!("{} not read: {why}", key.id),
                 None => format!("{} reading…", key.id),
             },
             fg(t.muted),
-        )],
+        )])],
         Some(issue) if view.is_project => {
             let here = app.issue_on(tree).map(|key| key.id);
-            project_lines(app, issue, here.as_deref())
+            vec![issues::Body::Lines(project_lines(
+                app,
+                issue,
+                here.as_deref(),
+            ))]
         }
-        Some(issue) => issue_lines(app, &key, issue, body.width),
+        Some(issue) => issue_pieces(app, &key, issue, body.width),
     }
     .into_iter()
-    .flat_map(|line| wrap_line(line, width))
+    .map(|piece| match piece {
+        issues::Body::Lines(lines) => issues::Body::Lines(
+            lines
+                .into_iter()
+                .flat_map(|line| wrap_line(line, width))
+                .collect(),
+        ),
+        image => image,
+    })
     .collect();
-    let rows = u16::try_from(lines.len()).unwrap_or(u16::MAX);
+    let heights: Vec<u16> = pieces
+        .iter()
+        .map(|piece| match piece {
+            issues::Body::Lines(lines) => u16::try_from(lines.len()).unwrap_or(u16::MAX),
+            issues::Body::Image { url, .. } => app.gallery.rows(url, body.width, body.height),
+        })
+        .collect();
+    let rows = heights.iter().fold(0u16, |sum, h| sum.saturating_add(*h));
     let most = rows.saturating_sub(body.height);
     app.issue_rows.set(most);
     let scroll = view.scroll.min(most);
-    let shown = Paragraph::new(lines).scroll((scroll, 0));
-    frame.render_widget(shown, body);
+    let p = palette();
+    let mut offset: u16 = 0;
+    for (piece, height) in pieces.into_iter().zip(heights) {
+        // The piece's rows on screen, and how many of its own the top
+        // cuts off.
+        let top = offset.max(scroll);
+        let bottom = offset
+            .saturating_add(height)
+            .min(scroll.saturating_add(body.height));
+        if top < bottom {
+            let shown = Rect::new(body.x, body.y + (top - scroll), body.width, bottom - top);
+            let skip = top - offset;
+            match piece {
+                issues::Body::Lines(lines) => {
+                    frame.render_widget(Paragraph::new(lines).scroll((skip, 0)), shown);
+                }
+                issues::Body::Image { url, alt } => {
+                    let caption = app.gallery.caption(&url, &alt, &p);
+                    app.gallery.draw(frame, &url, caption, shown, skip, height);
+                }
+            }
+        }
+        offset = offset.saturating_add(height);
+    }
     (most > 0).then(|| {
         Line::styled(
             format!(" {}% ", u32::from(scroll) * 100 / u32::from(most)),
@@ -1387,7 +1428,7 @@ fn wrap_line(line: Line<'static>, width: usize) -> Vec<Line<'static>> {
 /// An issue as the issue tab has it, `width` wide, before it is wrapped:
 /// as [1] on the Issues screen reads it, its id and title in the window's
 /// border.
-fn issue_lines(app: &App, key: &Key, issue: &linear::Issue, width: u16) -> Vec<Line<'static>> {
+fn issue_pieces(app: &App, key: &Key, issue: &linear::Issue, width: u16) -> Vec<issues::Body> {
     let t = theme();
     let p = palette();
     // Its key is named only where it picks the issue up: on Ranked.
@@ -1404,9 +1445,13 @@ fn issue_lines(app: &App, key: &Key, issue: &linear::Issue, width: u16) -> Vec<L
     match app.tree_issues.detail(key) {
         None => lines.push(Line::styled("reading…", fg(t.muted))),
         Some(Err(why)) => lines.push(Line::styled(why.clone(), fg(t.danger))),
-        Some(Ok(detail)) => lines.extend(issues::issue_body(detail, width, &p)),
+        Some(Ok(detail)) => {
+            let mut pieces = vec![issues::Body::Lines(lines)];
+            pieces.extend(issues::issue_body(detail, width, &p));
+            return pieces;
+        }
     }
-    lines
+    vec![issues::Body::Lines(lines)]
 }
 
 /// An issue's project as the issue tab has it, before it is wrapped: its
@@ -9967,6 +10012,43 @@ mod panels_tests {
         ] {
             assert!(all.contains(text), "{text}:\n{all}");
         }
+    }
+
+    #[test]
+    fn the_issue_tab_draws_an_issues_picture_in_a_third_of_it() {
+        let mut app = with_issue();
+        app.tab = WindowTab::Issue;
+        let key = crate::tree_issues::tests::key("ANB-41");
+        let url = "https://uploads.linear.app/shot.png";
+        let detail = linear::Detail {
+            issue: linear::Issue {
+                description: Some(format!("Look:\n\n![shot]({url})\n\nThe end.")),
+                ..linear::Issue::default()
+            },
+            ..linear::Detail::default()
+        };
+        app.tree_issues.apply_detail(key, Ok(Box::new(detail)));
+        // The picture is what asks the terminal how it draws pictures.
+        assert!(app.wants_terminal_asked());
+        let red = image::Rgb([200, 40, 40]);
+        let shot = image::RgbImage::from_pixel(1148, 928, red);
+        app.gallery
+            .arrived(url.into(), Ok(image::DynamicImage::ImageRgb8(shot)));
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(160, 46)).unwrap();
+        terminal
+            .draw(|frame| draw(frame, &app, None, None))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let color = ratatui::style::Color::Rgb(200, 40, 40);
+        let rows = (0..46)
+            .filter(|y| {
+                (0..160).any(|x| buffer[(x, *y)].fg == color || buffer[(x, *y)].bg == color)
+            })
+            .count();
+        let all = screen(&app, 160, 46).join("\n");
+        assert!((1..=15).contains(&rows), "{rows} rows of 46: {all}");
+        assert!(all.contains("▣ shot") && all.contains("The end."), "{all}");
     }
 
     #[test]

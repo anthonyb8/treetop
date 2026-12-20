@@ -1,5 +1,5 @@
-//! Images off the system clipboard, for the box `N` on [3] opens: Ctrl+V
-//! there saves the image copied, such as a screenshot, as a PNG beside the
+//! Images off the system clipboard, for the box `N` on [3] opens and the
+//! boxes that start an agent: Ctrl+V there saves the image copied, such as a screenshot, as a PNG beside the
 //! scratch chats, where the issue chat it goes to can read it. The
 //! clipboard is read through the program each desktop has for it rather
 //! than a library, so treetop links no display libraries and asks the
@@ -24,6 +24,23 @@ pub struct Image {
     pub path: PathBuf,
     pub width: u32,
     pub height: u32,
+}
+
+/// What a prompt adds for the agent it goes to about `images`: where each
+/// `[image N]` its text names was saved, to read it from. Nothing for none.
+pub fn listed(images: &[Image]) -> String {
+    if images.is_empty() {
+        return String::new();
+    }
+    let listed: Vec<String> = images
+        .iter()
+        .enumerate()
+        .map(|(at, image)| format!("- [image {}] -> {}", at + 1, image.path.display()))
+        .collect();
+    format!(
+        "\n\nThe images I pasted, which you can read to see them:\n{}",
+        listed.join("\n")
+    )
 }
 
 /// Saves the image on the clipboard as image `number` of a box, under a
