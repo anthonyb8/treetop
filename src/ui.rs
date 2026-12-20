@@ -878,33 +878,20 @@ fn info_ports(app: &App, tree: &Tree) -> Vec<Span<'static>> {
     spans
 }
 
-/// The tree's files changed and commits on no remote, `nothing` for none of
-/// either, and the commits the main checkout is `behind` its upstream;
-/// `clean` for none of any, and `unknown` where git could not say.
+/// The tree's git state in the symbols a Powerlevel10k prompt writes, each
+/// in its colour, with the commits the main checkout is `behind` its
+/// upstream first; `clean` for none of any, and `unknown` where git could
+/// not say.
 fn info_git(work: Option<Work>, behind: usize) -> Vec<Span<'static>> {
     let t = theme();
     let Some(work) = work else {
         return vec![Span::styled("unknown", fg(t.warning))];
     };
-    let mut said = Vec::new();
-    if work.changed > 0 || work.unpushed > 0 {
-        let count = |n: usize| {
-            if n == 0 {
-                "nothing".to_string()
-            } else {
-                n.to_string()
-            }
-        };
-        said.push(format!("{} changed", count(work.changed)));
-        said.push(format!("{} unpushed", count(work.unpushed)));
-    }
-    if behind > 0 {
-        said.push(format!("{behind} behind"));
-    }
-    if said.is_empty() {
+    let spans = behind_spans(work, behind);
+    if spans.is_empty() {
         return vec![Span::styled("clean", fg(t.muted))];
     }
-    vec![Span::styled(said.join(" · "), fg(t.warning))]
+    spans
 }
 
 /// The tree's leading agent: its name, what it is doing and how full its
@@ -2254,12 +2241,12 @@ fn windows(app: &App, screen: Rect) -> Windows {
                 window: Some(window),
             };
         }
-        // [4] Info is as tall as its fields and [3] Issues takes the
-        // difference, at least a line more than its fewest, so [2] Trees'
-        // rows stay put as its cursor moves.
+        // [4] Info is as tall as its fields, and [2] Trees and [3] Issues
+        // share what is left half and half, [3] keeping at least a line
+        // more than its fewest, so [2]'s rows stay put as its cursor moves.
         let linear = ISSUE_ROWS + 1 + 2;
-        let trees = (main.height.saturating_sub(ISSUE_ROWS + 2) * 3 / 5)
-            .min(main.height.saturating_sub(linear + INFO_ROWS + 2));
+        let left_over = main.height.saturating_sub(INFO_ROWS + 2);
+        let trees = (left_over / 2).min(left_over.saturating_sub(linear));
         let [top, linear, info] = Layout::vertical([
             Constraint::Length(trees),
             Constraint::Fill(1),
@@ -9780,6 +9767,20 @@ mod panels_tests {
         app
     }
 
+    #[test]
+    fn trees_and_issues_share_the_column_above_info_half_and_half() {
+        let app = building_155();
+        for height in [40, 46, 60] {
+            let shown = screen(&app, 200, height);
+            let trees = panel_rows(&shown, "[2] Trees").len();
+            let issues = panel_rows(&shown, "[3] Issues").len();
+            assert!(
+                trees.abs_diff(issues) <= 1,
+                "{height}: {trees} and {issues}"
+            );
+        }
+    }
+
     /// ANB-172's acceptance: on a tree building ANB-155 on step 8 of 12,
     /// [3] reads its stage, step and count, and Enter on ANB-156 shows its
     /// description in the issue tab.
@@ -10723,7 +10724,7 @@ mod panels_tests {
             for line in [
                 "│ PR       #81 review",
                 "│ ports    :3000 · shared to phone",
-                "│ git      nothing changed · 2 unpushed",
+                "│ git      ⇡2 ",
             ] {
                 assert!(info.contains(line), "{width}: {line}\n{info}");
             }
@@ -10772,7 +10773,7 @@ mod panels_tests {
             "│ tree     main checkout · /code/main",
             "│ branch   main",
             "│ PR       none ",
-            "│ git      4 behind",
+            "│ git      ⇣4 ",
         ] {
             assert!(info.contains(line), "{line}\n{info}");
         }
