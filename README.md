@@ -51,19 +51,14 @@ treetop opens on the Trees screen, laid out in numbered panels down the left, wi
 Its top row has the two screens, Trees and Issues.
 `2` to `4` give a panel the keys, from a panel or the window in Normal, and `1` gives them to the window; the bar names the panel with the keys, such as `PANEL 2`, then `^P menu` and `? keys`, which list what there is to do and every key.
 When the window's agent shows a question with choices, its bottom border offers them on the number keys, and pressing one answers it; a question that has just opened by itself takes no number for a moment.
-[3] Issues lists the issues of the tree under the cursor, one line each, and follows it as it moves.
-First come the issues the tree works on: its [keel run](#keel-runs)'s issues, in the order they joined it, then the one the tree was picked up from or given with `I`; a tree with neither has none.
-Then come the open issues of the first one's Linear project; those done or canceled are left out.
-The first is the one in progress while a keel run holds the tree, such as `● ANB-155   Check · write its tests   8/12`: the run's stage, its step's title up to its first detail, and the step out of the playbook's.
-An issue not started reads `next`, or `waits on ANB-156` for the first issue still open that blocks it; one started with no run on it here reads its status.
-With no run, the tree's issue reads its title and status, with `No keel run.` under it.
-A tree on no issue reads `No issue on this tree. I picks one.`, and `No keel run.` under it when no run holds it either.
-When [3] has the keys, `j` and `k` move its cursor, `g` and `G` go to the first and last, and the list scrolls to keep the cursor in sight; each tree keeps its own cursor, on the first until it moves.
-Enter, or a click on an issue, reads the one under the cursor in the window's issue tab, where `l` goes on to its project and `h` back; `s` (`issue_status`) changes its status, `c` (`issue_comment`) comments on it and `O` (`open_issue`) opens it in the browser.
+[3] Issues shows two tabs in its title, such as `[3] In flight 4 │ Ranked 6`: In flight, what the trees are working on, then Ranked, what to start next across the repository.
+A tree's issue is its [keel run](#keel-runs)'s first, else the one the tree was picked up from or given with `I`; a tree with neither is on none.
+While [2] has the keys, [3] shows In flight with the line of the tree under [2]'s cursor in grey, following it as it moves; `3` puts [3]'s cursor on that line.
+When [3] has the keys, `j` and `k` move its cursor, `g` and `G` go to the first and last, and the list scrolls to keep the cursor in sight.
+`1`, with [3]'s issue in the window's issue tab, gives the window the keys, where `l` goes on to the issue's project and `h` back; `s` (`issue_status`) changes its status, `c` (`issue_comment`) comments on it and `O` (`open_issue`) opens it in the browser.
 A change shows at once, and one refused is put back and says why.
 Every issue of every tree is read together, with the one under [3]'s cursor and what blocks each open issue of their projects, on opening a workspace, after a change here and every five minutes; one that could not be read says so, and why.
-[3] shows those while [2] has the keys; `3`, and anywhere else, shows two tabs in its title, such as `[3] In flight 4 │ Ranked 6`: In flight, what the trees are working on, then Ranked, what to start next across the repository.
-`r` (`ranked`) on [3] goes on to the next list by hand, In flight, Ranked, then the tree's issues and round again, until the keys move to another panel; a click on a tab in the title shows that list.
+`r` (`ranked`) on [3] switches between In flight and Ranked by hand, until the keys move to another panel, which brings back In flight; a click on a tab in the title shows that list.
 While [3] has the keys, [1] shows the issue under its cursor and follows it, as it follows [2]'s trees, and goes back to the tab it had when they leave.
 In flight lists each tree on an issue, in the order the trees are listed: the tree first, then the issue's ID, its status and title, and the PR column's label when the tree has a PR, such as `tree 2 ANB-198 In Review Show the PR checks in [4] Info · #106`.
 It is drawn from the trees and the issue read above, so it asks no model, and an issue picked up from Ranked shows there at once.
@@ -72,7 +67,7 @@ Ranked lists the issues assigned to you and those assigned to no one that nobody
 One that waits on an issue not done is marked `⊘` and says which in place of why, with the blocker's status when it is in hand, begun or in a tree here, such as `waits on ANB-205 (In Development)`.
 The order comes from `claude -p` with Sonnet, with no tools and none of your settings, given each issue's title, status, priority, labels, project, cycle, assignee and what blocks it, but not its description; when it cannot answer, the issues are listed by priority and the panel says why.
 Whatever it answers, yours come before the unassigned ones of their priority, bugs included, the blocked ones go last, each after what blocks it, and one it leaves out goes in by its priority.
-They are read and ranked when Ranked is first shown in a workspace, and again only on `R` (`rank_again`); switching to another workspace and back keeps the ranking, and while [3] shows the tree's issues no model is asked.
+They are read and ranked when Ranked is first shown in a workspace, and again only on `R` (`rank_again`); switching to another workspace and back keeps the ranking, and while [3] shows In flight no model is asked.
 `p` (`pick_up`) picks the issue under its cursor up into a fresh tree, and the rest of [3]'s keys act on it as on a tree's issue.
 One that waits on another is not picked up and says on what, unless every blocker is in hand: then the first `p` says `p again to pick it up anyway`, and a second `p` straight after picks it up.
 `N` (`issue_chat`) on [3], on any of its lists, opens a box titled "New issue from what you found" for a line about what you found or are looking for; `N` on [2] still starts an agent in a fresh tree.

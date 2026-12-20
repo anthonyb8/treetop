@@ -142,26 +142,6 @@ impl Run {
             .filter(|title| !title.is_empty())
     }
 
-    /// What it is doing in a few words, as [3] Issues says: its stage, then
-    /// its step's title cut before its first detail, such as
-    /// `Check · write its tests`.
-    pub fn doing(&self) -> String {
-        let title = self.step_title().map(short_title).unwrap_or_default();
-        let Some(stage) = self.stage else {
-            return title.to_string();
-        };
-        let mut chars = title.chars();
-        match chars.next() {
-            None => stage.word().to_string(),
-            Some(first) => format!(
-                "{} · {}{}",
-                stage.word(),
-                first.to_lowercase(),
-                chars.as_str()
-            ),
-        }
-    }
-
     /// How the run reads in a few words: its playbook, step and state, then
     /// what needs looking at.
     pub fn summary(&self) -> String {
@@ -177,17 +157,6 @@ impl Run {
         }
         words.join(" · ")
     }
-}
-
-/// A step's title before its first detail, which starts at the first of
-/// ` with \``, `: `, `; ` or `, `.
-fn short_title(title: &str) -> &str {
-    let end = [" with `", ": ", "; ", ", "]
-        .iter()
-        .filter_map(|cut| title.find(cut))
-        .min()
-        .unwrap_or(title.len());
-    title[..end].trim_end()
 }
 
 /// The run that holds the tree at `path`, if any: active or paused, so
@@ -409,29 +378,6 @@ mod tests {
                 None
             ]
         );
-    }
-
-    #[test]
-    fn a_run_says_what_it_is_doing_by_its_stage_and_its_steps_title_in_short() {
-        let doing = |stage: &str, title: &str| {
-            let runs = parse(&format!(
-                r#"[{{"tree":"/p/3/app","playbook":"issue","state":"active","stage":{stage},
-                     "steps":[{{"title":{title:?},"state":"doing"}}],
-                     "current":1}}]"#
-            ));
-            runs[&PathBuf::from("/p/3/app")].doing()
-        };
-        let title = "Write its tests with `/keel-write-tests`, at the lowest layer";
-        assert_eq!(doing(r#""checking""#, title), "Check · write its tests");
-        // Cut at whichever detail comes first.
-        for (title, short) in [
-            ("Ship it; then watch, it", "Ship it"),
-            ("Audit it: in a fresh agent, then", "Audit it"),
-            ("Run the checks, then read them: all", "Run the checks"),
-        ] {
-            assert_eq!(doing("null", title), short);
-        }
-        assert_eq!(doing(r#""shipping""#, ""), "Ship");
     }
 
     #[test]

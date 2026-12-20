@@ -490,29 +490,6 @@ pub enum WindowTab {
     Info,
 }
 
-/// An issue as [3] Issues lists it: one line each.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct IssueRow {
-    pub key: Key,
-    pub at: IssueAt,
-}
-
-/// Where an issue in [3] Issues stands.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum IssueAt {
-    /// The one the tree's keel run is on, at its step.
-    Going,
-    /// The tree's issue with no keel run on it: its title and status.
-    Unrun,
-    /// Not started, and nothing still open blocks it.
-    Next,
-    /// Not started, and the first issue still open that blocks it.
-    WaitsOn(String),
-    /// Started, done or canceled though no run here is on it, by its
-    /// status; None until it is read.
-    Status(Option<String>),
-}
-
 /// A numbered panel on the left of the panels layout, on its number key;
 /// the window on the right is 1.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -702,24 +679,21 @@ pub struct IssueView {
 /// it opened was for something else.
 const ASK_SETTLES: Duration = Duration::from_millis(1500);
 
-/// What [3] lists: the issues of the tree under [2]'s cursor, the issue
-/// each tree is on, or what to start next, ranked.
+/// What [3] lists: the issue each tree is on, or what to start next,
+/// ranked.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Listing {
     #[default]
-    Tree,
     InFlight,
     Ranked,
 }
 
 impl Listing {
-    /// What `ranked` shows next: In flight, Ranked, the tree's issues, and
-    /// round again.
+    /// What `ranked` shows next: In flight and Ranked in turn.
     pub fn next(self) -> Self {
         match self {
             Listing::InFlight => Listing::Ranked,
-            Listing::Ranked => Listing::Tree,
-            Listing::Tree => Listing::InFlight,
+            Listing::Ranked => Listing::InFlight,
         }
     }
 }
@@ -946,9 +920,6 @@ pub struct App {
     pub is_draft_shown: bool,
     /// The issues the trees work on, for [3] Issues and the issue tab.
     pub tree_issues: TreeIssues,
-    /// [3] Issues' cursor in each tree's list: the issue it is on; on the
-    /// first until it moves.
-    issue_cursor: HashMap<PathBuf, Key>,
     /// What [3] lists.
     pub listing: Listing,
     /// [3] In flight's cursor: its line, kept within the list as it shrinks.
@@ -1617,7 +1588,7 @@ impl App {
         // Ranked's and In flight's issue is usually not this tree's, and
         // the window shows it whichever tree [2]'s cursor is on; with none
         // listed, there is no issue tab to show.
-        if self.listing != Listing::Tree && self.panel == Panel::Issues {
+        if self.panel == Panel::Issues {
             if self.shown_issue().is_none() {
                 tabs.retain(|tab| *tab != WindowTab::Issue);
             } else if !tabs.contains(&WindowTab::Issue) {
@@ -2007,130 +1978,36 @@ impl App {
         }
     }
 
-    /// [3] Issues' lines for `tree`: the issues it works on, then the open
-    /// ones of its issue's project, each once. With a keel run holding the
-    /// tree the first is the one in progress; without, its title and
-    /// status show. A project's issues done or canceled are left out.
-    pub fn issue_rows(&self, tree: &Tree) -> Vec<IssueRow> {
-        let on = self.issues_on(tree);
-        let Some(first) = on.first() else {
-            return Vec::new();
-        };
-        let project = self
-            .tree_issues
-            .issue(first)
-            .and_then(|issue| self.tree_issues.project(issue));
-        let standing = |id: &str| project.and_then(|p| p.issues.iter().find(|i| i.id == id));
-        let has_run = self.holding_run(tree).is_some();
-        let mut rows: Vec<IssueRow> = Vec::new();
-        for (at, key) in on.iter().enumerate() {
-            let at = match (at, has_run) {
-                (0, true) => IssueAt::Going,
-                (0, false) => IssueAt::Unrun,
-                _ => match standing(&key.id) {
-                    Some(row) => Self::standing_at(row),
-                    None => {
-                        let issue = self.tree_issues.issue(key);
-                        let stage = issue.map(|i| self.tree_issues.stage(&key.source, i));
-                        match stage {
-                            Some(crate::planned::Stage::NotStarted) => IssueAt::Next,
-                            _ => IssueAt::Status(issue.map(|i| i.state.clone())),
-                        }
-                    }
-                },
-            };
-            rows.push(IssueRow {
-                key: key.clone(),
-                at,
-            });
-        }
-        for row in project.map(|p| p.issues.as_slice()).unwrap_or_default() {
-            let stage = crate::planned::stage(row.kind.as_deref(), &row.state);
-            let key = Key {
-                source: first.source.clone(),
-                id: row.id.clone(),
-            };
-            if crate::planned::is_open(stage) && !on.contains(&key) {
-                rows.push(IssueRow {
-                    key,
-                    at: Self::standing_at(row),
-                });
-            }
-        }
-        rows
-    }
-
-    /// Where an issue no run here is on stands, as its project has it.
-    fn standing_at(row: &linear::Standing) -> IssueAt {
-        let planned = crate::planned::Planned::from(row.clone());
-        match (planned.stage, planned.blocked_by.into_iter().next()) {
-            (crate::planned::Stage::NotStarted, Some(by)) => IssueAt::WaitsOn(by),
-            (crate::planned::Stage::NotStarted, None) => IssueAt::Next,
-            _ => IssueAt::Status(Some(planned.state)),
-        }
-    }
-
-    /// The line [3] Issues' cursor is on in `rows`, the window tree's: the
-    /// issue it was put on, else the first.
-    pub fn issue_at(&self, rows: &[IssueRow]) -> usize {
-        self.window_tree()
-            .and_then(|tree| self.issue_cursor.get(&tree.path))
-            .and_then(|key| rows.iter().position(|row| row.key == *key))
-            .unwrap_or(0)
-    }
-
-    /// Moves [3] Issues' cursor `by` lines, stopping at either end.
+    /// Moves [3]'s cursor `by` lines, stopping at either end.
     fn move_issue_cursor(&mut self, by: isize) {
         match self.listing {
-            Listing::Ranked => return self.ranking.step(by),
+            Listing::Ranked => self.ranking.step(by),
             Listing::InFlight => {
                 let last = self.in_flight().len().saturating_sub(1);
                 self.flight_at = self.flight_at().saturating_add_signed(by).min(last);
-                return;
             }
-            Listing::Tree => {}
         }
-        let Some(tree) = self.window_tree() else {
-            return;
-        };
-        let rows = self.issue_rows(tree);
-        let Some(last) = rows.len().checked_sub(1) else {
-            return;
-        };
-        let at = self.issue_at(&rows).saturating_add_signed(by).min(last);
-        let path = tree.path.clone();
-        self.issue_cursor.insert(path, rows[at].key.clone());
     }
 
-    /// Puts [3] Issues' cursor on its `at`th line, if it has one.
+    /// Puts [3]'s cursor on its `at`th line.
     pub fn put_issue_cursor(&mut self, at: usize) {
         match self.listing {
-            Listing::Ranked => return self.ranking.at = at,
-            Listing::InFlight => return self.flight_at = at,
-            Listing::Tree => {}
-        }
-        let Some(tree) = self.window_tree() else {
-            return;
-        };
-        if let Some(row) = self.issue_rows(tree).get(at) {
-            let path = tree.path.clone();
-            self.issue_cursor.insert(path, row.key.clone());
+            Listing::Ranked => self.ranking.at = at,
+            Listing::InFlight => self.flight_at = at,
         }
     }
 
-    /// The issue under [3] Issues' cursor, which the issue tab shows and
-    /// its actions are of: the tree's own until the cursor moves. With [3]
-    /// on Ranked and the panel, the one under Ranked's cursor.
+    /// The issue the issue tab shows and its actions are of: with [3]
+    /// holding the keys, the one under its cursor; otherwise the issue of
+    /// the tree under [2]'s.
     pub fn shown_issue(&self) -> Option<Key> {
         if self.panel == Panel::Issues {
-            match self.listing {
-                Listing::Ranked => return self.ranking.selected().map(|ranked| ranked.key()),
-                Listing::InFlight => return self.flight_selected().map(|(_, key)| key),
-                Listing::Tree => {}
-            }
+            return match self.listing {
+                Listing::Ranked => self.ranking.selected().map(|ranked| ranked.key()),
+                Listing::InFlight => self.flight_selected().map(|(_, key)| key),
+            };
         }
-        let rows = self.issue_rows(self.window_tree()?);
-        rows.get(self.issue_at(&rows)).map(|row| row.key.clone())
+        self.issue_on(self.window_tree()?)
     }
 
     /// The read of the trees' issues that is due, by source.
@@ -2451,6 +2328,16 @@ impl App {
         self.flight_at.min(self.in_flight().len().saturating_sub(1))
     }
 
+    /// The line of [3] In flight that is the tree under [2]'s cursor, which
+    /// shows grey while [3] does not have the keys; None for a tree on no
+    /// issue.
+    pub fn flight_of_window_tree(&self) -> Option<usize> {
+        let path = &self.window_tree()?.path;
+        self.in_flight()
+            .iter()
+            .position(|(tree, _)| tree.path == *path)
+    }
+
     /// The tree and issue under [3] In flight's cursor.
     fn flight_selected(&self) -> Option<(&Tree, Key)> {
         self.in_flight().into_iter().nth(self.flight_at())
@@ -2635,19 +2522,18 @@ impl App {
         self.message = None;
     }
 
-    /// Gives `panel` the keys, and [3] the list that goes with it: the
-    /// issues of the tree under [2]'s cursor while [2] has the keys, In
-    /// flight, the issue each tree is on, otherwise. `ranked` goes on to the
-    /// next list by hand until the keys move again. While [3] has them, [1] shows the issue
-    /// under its cursor, as it shows [2]'s tree, and goes back to the tab it
-    /// had once they leave.
+    /// Gives `panel` the keys, and [3] In flight, the issue each tree is
+    /// on, its cursor on the line of the tree under [2]'s where it has one.
+    /// `ranked` goes on to Ranked by hand until the keys move again. While
+    /// [3] has them, [1] shows the issue under its cursor, as it shows [2]'s
+    /// tree, and goes back to the tab it had once they leave.
     pub fn focus_panel(&mut self, panel: Panel) {
         if panel != self.panel {
-            self.listing = match panel {
-                Panel::Trees => Listing::Tree,
-                _ => Listing::InFlight,
-            };
+            self.listing = Listing::InFlight;
             if panel == Panel::Issues {
+                if let Some(at) = self.flight_of_window_tree() {
+                    self.flight_at = at;
+                }
                 self.tab_off_issues = Some(self.tab);
                 self.tab = WindowTab::Issue;
             } else if self.panel == Panel::Issues
@@ -9227,10 +9113,8 @@ pub(crate) mod tests {
         app.trees[1].sidecar = None;
         app.trees[1].branch = Some("me/no-issue".into());
         app.reselect(Some(app.trees[0].path.clone()));
-        // 3 opens In flight; r goes on to Ranked, then the tree's issues.
+        // 3 opens In flight on the tree under [2]'s cursor.
         press(&mut app, KeyCode::Char('3'));
-        press(&mut app, KeyCode::Char('r'));
-        press(&mut app, KeyCode::Char('r'));
         app
     }
 
@@ -9376,14 +9260,6 @@ pub(crate) mod tests {
         for key in ['s', 'c', 'O'] {
             assert!(says(&mut app, key).contains("not read yet"), "{key}");
         }
-        // A tree on none.
-        let mut app = on_linear();
-        app.reselect(Some(app.trees[1].path.clone()));
-        for key in ['s', 'c', 'O'] {
-            assert!(says(&mut app, key).contains("I picks one"), "{key}");
-        }
-        press(&mut app, KeyCode::Enter);
-        assert!(!app.is_window_focused);
         // Its statuses could not be read.
         let mut app = on_linear();
         app.tree_issues = TreeIssues::default();
@@ -9413,10 +9289,10 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn enter_on_linear_reads_the_issue_l_its_project_and_esc_gives_the_keys_back() {
+    fn one_on_linear_reads_the_issue_l_its_project_and_esc_gives_the_keys_back() {
         let mut app = on_linear();
         app.issue_rows.set(9);
-        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Char('1'));
         assert!(app.is_window_focused && app.shown_tab() == WindowTab::Issue);
         let key = crate::tree_issues::tests::key("ANB-41");
         let view = |app: &App| {
@@ -9442,6 +9318,7 @@ pub(crate) mod tests {
         press(&mut app, KeyCode::Esc);
         assert_eq!((app.is_window_focused, app.panel), (false, Panel::Issues));
         // A tree with none has no such tab.
+        press(&mut app, KeyCode::Char('2'));
         app.reselect(Some(app.trees[1].path.clone()));
         assert!(!app.window_tabs().contains(&WindowTab::Issue));
         app.reselect(Some(app.trees[0].path.clone()));
@@ -9456,6 +9333,7 @@ pub(crate) mod tests {
             ..Sidecar::leased_now()
         }));
         app.reselect(Some(app.trees[1].path.clone()));
+        press(&mut app, KeyCode::Char('2'));
         assert_eq!(app.shown_issue().unwrap().id, "ANB-77");
         let mut wanted = app.wanted_issues().unwrap().remove(0).1;
         wanted.sort();
@@ -9500,6 +9378,7 @@ pub(crate) mod tests {
         // One started in this lease is its own, and names the issue.
         app.runs = run("2026-11-29T18:02:00Z");
         assert!(app.run_of(&app.trees[1]).is_some());
+        press(&mut app, KeyCode::Char('2'));
         assert!(app.window_tabs().contains(&WindowTab::Run));
         assert_eq!(app.shown_issue().unwrap().id, "ANB-90");
     }
@@ -9550,26 +9429,16 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn three_opens_in_flight_r_goes_round_the_lists_and_two_shows_the_trees_issues() {
+    fn three_opens_in_flight_r_goes_between_the_lists_and_two_shows_in_flight() {
         let mut app = on_linear();
         press(&mut app, KeyCode::Char('2'));
-        assert_eq!(app.listing, Listing::Tree, "[2] shows its tree's");
+        assert_eq!(app.listing, Listing::InFlight, "[2] shows In flight");
         press(&mut app, KeyCode::Char('3'));
-        assert_eq!(
-            app.listing,
-            Listing::InFlight,
-            "3 opens In flight, from [2] too"
-        );
+        assert_eq!(app.listing, Listing::InFlight, "3 opens In flight");
         press(&mut app, KeyCode::Char('r'));
         assert_eq!(app.listing, Listing::Ranked);
         press(&mut app, KeyCode::Char('r'));
-        assert_eq!(
-            app.listing,
-            Listing::Tree,
-            "r still reaches the tree's by hand"
-        );
-        press(&mut app, KeyCode::Char('r'));
-        assert_eq!(app.listing, Listing::InFlight);
+        assert_eq!(app.listing, Listing::InFlight, "r goes back");
         press(&mut app, KeyCode::Char('r'));
         press(&mut app, KeyCode::Char('4'));
         press(&mut app, KeyCode::Char('3'));
@@ -9578,8 +9447,9 @@ pub(crate) mod tests {
             Listing::InFlight,
             "back on [3], In flight first"
         );
+        press(&mut app, KeyCode::Char('r'));
         press(&mut app, KeyCode::Char('2'));
-        assert_eq!(app.listing, Listing::Tree);
+        assert_eq!(app.listing, Listing::InFlight);
     }
 
     /// While [3] has the keys, [1] shows the issue under its cursor and
@@ -9691,12 +9561,12 @@ pub(crate) mod tests {
             app.listing = if is_ranked {
                 Listing::Ranked
             } else {
-                Listing::Tree
+                Listing::InFlight
             };
             app.wanted_issues().unwrap().remove(0).1
         };
         assert!(wanted(true).contains(&"ANB-900".to_string()));
-        // Back on the trees' issues, a ranking seen once is not read on.
+        // Back on In flight, a ranking seen once is not read on.
         assert!(!wanted(false).contains(&"ANB-900".to_string()));
     }
 
@@ -9706,6 +9576,7 @@ pub(crate) mod tests {
         // Its goal names ANB-12; its issues, ANB-155.
         app.runs = run_with_issues(&app.trees[1], "active", r#"["ANB-155"]"#);
         app.reselect(Some(app.trees[1].path.clone()));
+        press(&mut app, KeyCode::Char('2'));
         let ids: Vec<String> = app
             .issues_on(&app.trees[1])
             .into_iter()
@@ -9716,50 +9587,45 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn issues_cursor_picks_the_issue_the_menu_and_its_keys_act_on_and_has_it_read() {
+    fn in_flights_cursor_picks_the_issue_the_menu_and_its_keys_act_on_and_has_it_read() {
         let mut app = on_linear();
-        // ANB-41, the tree's, then ANB-42 of its project.
+        app.trees[1].sidecar = Some(Box::new(Sidecar {
+            ticket: Some("ANB-77".into()),
+            ..Sidecar::leased_now()
+        }));
+        // Tree 4's ANB-41, then the other tree's ANB-77.
+        assert_eq!(app.shown_issue().unwrap().id, "ANB-41");
         press(&mut app, KeyCode::Char('j'));
-        assert_eq!(app.shown_issue().unwrap().id, "ANB-42");
+        assert_eq!(app.shown_issue().unwrap().id, "ANB-77");
         let (_, wanted) = app.wanted_issues().unwrap().remove(0);
-        assert!(wanted.contains(&"ANB-42".to_string()), "{wanted:?}");
+        assert!(wanted.contains(&"ANB-77".to_string()), "{wanted:?}");
         app.open_palette();
         let groups: Vec<String> = app.commands().into_iter().map(|c| c.group).collect();
-        assert!(groups.contains(&"Issue ANB-42".to_string()), "{groups:?}");
-        // Its Issues screen entry opens ANB-42 too, not the tree's own.
+        assert!(groups.contains(&"Issue ANB-77".to_string()), "{groups:?}");
+        // Its Issues screen entry opens ANB-77 too, not [2]'s tree's.
         let commands = app.commands();
         let screen = commands
             .iter()
-            .position(|c| c.group == "Issue ANB-42" && c.label == "Open it on the Issues screen");
+            .position(|c| c.group == "Issue ANB-77" && c.label == "Open it on the Issues screen");
         let screen = screen.unwrap();
-        // I opens the tree's own, so it is not said to open this one.
+        // I opens [2]'s tree's, so it is not said to open this one.
         assert_eq!(commands[screen].key, "");
         app.palette.as_mut().unwrap().selected = screen;
         press(&mut app, KeyCode::Enter);
         assert!(app.is_issues);
-        assert_eq!(app.open_issue.as_deref(), Some("ANB-42"), "not ANB-41");
+        assert_eq!(app.open_issue.as_deref(), Some("ANB-77"), "not ANB-41");
         (app.is_issues, app.open_issue) = (false, None);
         press(&mut app, KeyCode::Char('3'));
-        // Each tree keeps its own: another on the same project starts on
-        // its first.
-        app.trees[1].sidecar = Some(Box::new(Sidecar {
-            ticket: Some("ANB-41".into()),
-            ..Sidecar::leased_now()
-        }));
-        app.reselect(Some(app.trees[1].path.clone()));
-        assert_eq!(app.shown_issue().unwrap().id, "ANB-41");
-        app.reselect(Some(app.trees[0].path.clone()));
-        assert_eq!(app.shown_issue().unwrap().id, "ANB-42");
         press(&mut app, KeyCode::Char('j'));
         assert_eq!(
             app.shown_issue().unwrap().id,
-            "ANB-42",
+            "ANB-77",
             "j stops at the last"
         );
-        // ANB-42 is not read yet, so s says so rather than changing ANB-41.
+        // ANB-77 is not read yet, so s says so rather than changing ANB-41.
         press(&mut app, KeyCode::Char('s'));
         assert!(app.statuses.is_none());
-        assert_eq!(app.message.as_deref(), Some("ANB-42 is not read yet"));
+        assert_eq!(app.message.as_deref(), Some("ANB-77 is not read yet"));
     }
 
     #[test]
@@ -9798,7 +9664,7 @@ pub(crate) mod tests {
         assert!(!app.can_reopen_comment());
         app.is_help = false;
         assert!(app.can_reopen_comment());
-        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Char('1'));
         assert!(app.is_window_focused && app.can_reopen_comment());
         press(&mut app, KeyCode::Char('s'));
         assert!(!app.can_reopen_comment());
@@ -9885,7 +9751,7 @@ pub(crate) mod tests {
     fn the_wheel_scrolls_the_issue_tab() {
         let mut app = on_linear();
         app.issue_rows.set(9);
-        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Char('1'));
         let key = crate::tree_issues::tests::key("ANB-41");
         app.wheel_window(true);
         assert_eq!(app.issue_view(&key).scroll, 3);
