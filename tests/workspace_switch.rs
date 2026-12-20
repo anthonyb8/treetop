@@ -406,7 +406,7 @@ fn with_no_layout_set_treetop_opens_on_numbered_panels_and_number_keys_move_the_
     screen.wait_for("the numbered panels and the window", |text| {
         [
             "[2] Trees",
-            "[3] Issues",
+            "[3] In flight",
             "[4] Info",
             "[1] Tree 1 · here-work",
         ]
@@ -436,12 +436,11 @@ fn with_no_layout_set_treetop_opens_on_numbered_panels_and_number_keys_move_the_
     let _ = fs::remove_dir_all(&root);
 }
 
-/// ANB-112, ANB-163, ANB-172: [3] Issues shows the issue of the tree under
-/// the cursor, and the next tree's as the cursor moves, with no Enter; a
-/// tree with no run and nothing recorded has none, whatever its branch
-/// names, until `I` picks one; Enter reads it in the window and Esc gives
-/// the keys back. Once a keel run builds the tree's issues, [3] says the
-/// stage and step it is on, and Enter on the next issue reads that one.
+/// ANB-112, ANB-163, ANB-172: [3] In flight lists each tree on an issue,
+/// the tree under [2]'s cursor among them as the cursor moves, with no
+/// Enter; a tree with no run and nothing recorded is on none, whatever its
+/// branch names, until `I` picks one; 3 starts on [2]'s tree, 1 reads its
+/// issue in the window and Esc gives the keys back.
 #[test]
 fn the_issues_panel_follows_the_cursor_and_its_issue_is_read_in_the_window() {
     let Workspaces {
@@ -449,7 +448,7 @@ fn the_issues_panel_follows_the_cursor_and_its_issue_is_read_in_the_window() {
     } = two_workspaces_with("linear", "", |root| {
         add_tree(root, "here", "2", Some("me/anb-91-second"));
         add_tree(root, "here", "3", Some("me/anb-41-inbox"));
-        // keel has no runs until one starts on tree 1.
+        // keel has no runs.
         fs::write(root.join("runs.json"), "[]").unwrap();
         write_script(
             &root.join("bin/keel"),
@@ -501,36 +500,29 @@ esac
         }
     });
     let linear = |text: &str| -> String {
-        let rows = text.lines().skip_while(|l| !l.contains("[3] Issues"));
+        let rows = text.lines().skip_while(|l| !l.contains("[3] In flight"));
         rows.take(7)
             .map(|l| l.chars().take(72).collect::<String>() + "\n")
             .collect()
     };
     let bar_is =
         |mode: &'static str| move |text: &str| text.lines().last().unwrap_or("").starts_with(mode);
-    screen.wait_for("tree 1's issue", |text| {
+    screen.wait_for("trees 1 and 2's issues", |text| {
         let rows = linear(text);
-        rows.contains("○ ANB-90   Show the rail")
-            && rows.contains("In Progress")
-            && rows.contains("No keel run.")
+        rows.contains("tree 1 ANB-90 In Progress Show the rail")
+            && rows.contains("tree 2 ANB-91 Todo Keep the rail")
     });
-    // Back and forth, each at once: no key but the cursor's.
-    for (tree, has) in [
-        ("2", "Keep the rail"),
-        ("3", "No issue on this tree. I picks one."),
-    ] {
+    // Back and forth, each at once: no key but the cursor's, and In flight
+    // stays.
+    for tree in ["2", "3"] {
         screen.press("j");
         screen.wait_for(tree, |text| {
-            text.contains(&format!("[1] Tree {tree} ·")) && linear(text).contains(has)
+            text.contains(&format!("[1] Tree {tree} ·")) && linear(text).contains("tree 2 ANB-91")
         });
     }
     // Tree 3's branch names ANB-41, which is not its issue.
     let shown = screen.text();
-    assert!(
-        linear(&shown).contains("No issue on this tree. I picks one.")
-            && !linear(&shown).contains("41"),
-        "{shown}"
-    );
+    assert!(!linear(&shown).contains("tree 3"), "{shown}");
     // I picks one from the Issues list, and [3] shows it at once.
     screen.press("I");
     screen.wait_for("the Issues list to choose tree 3's issue from", |text| {
@@ -538,14 +530,13 @@ esac
     });
     screen.press("\r");
     screen.wait_for("ANB-41 on tree 3", |text| {
-        let rows = linear(text);
-        text.contains("[1] Tree 3 ·") && rows.contains("○ ANB-41   Fold the inbox")
+        text.contains("[1] Tree 3 ·") && linear(text).contains("tree 3 ANB-41 Todo Fold the inbox")
     });
+    // 3 starts on tree 1, under [2]'s cursor, and 1 reads its issue.
     screen.press("kk");
-    // 3 opens In flight; r goes on to Ranked, then the tree's issues.
+    screen.wait_for("tree 1", |text| text.contains("[1] Tree 1 ·"));
     screen.press("3");
-    screen.press("rr");
-    screen.press("\r");
+    screen.press("1");
     screen.wait_for("it in the window, with the keys", |text| {
         text.contains("[1] ANB-90 Show the rail")
             && text.contains("Draw it as a rail.")
@@ -563,40 +554,8 @@ esac
             .last()
             .is_some_and(|bar| bar.contains("can list and read issues, not change them"))
     });
-    // A keel run starts on tree 1, building ANB-90 then ANB-91, checking at
-    // step 8 of 12.
-    let steps: Vec<_> = (1..=12)
-        .map(|n| {
-            let title = match n {
-                8 => "Write its tests, then audit them".to_string(),
-                n => format!("Step number {n}"),
-            };
-            let state = match n {
-                ..8 => "done",
-                8 => "doing",
-                _ => "pending",
-            };
-            serde_json::json!({ "title": title, "state": state })
-        })
-        .collect();
-    let runs = serde_json::json!([{ "tree": root.join("here-trees/1"), "playbook": "issue",
-        "state": "active", "steps": steps, "current": 8, "stage": "checking",
-        "issues": ["ANB-90", "ANB-91"] }]);
-    let file = root.join("runs.json");
-    fs::write(file.with_extension("new"), runs.to_string()).unwrap();
-    fs::rename(file.with_extension("new"), &file).unwrap();
-    screen.wait_for("the run's stage and step on ANB-90", |text| {
-        let rows: Vec<String> = linear(text).lines().map(str::to_string).collect();
-        rows.len() > 2
-            && rows[1].starts_with("│ ● ANB-90   Check · write its tests ")
-            && rows[1].ends_with(" 8/12 │")
-            && rows[2].starts_with("│ ○ ANB-91   next ")
-    });
-    let shown = screen.text();
-    println!("[3] with the run:\n{shown}");
-    assert!(!linear(&shown).contains("No keel run."), "{shown}");
-    // 3, then j onto ANB-91 and Enter reads it in the window.
-    for key in ["3", "j", "\r"] {
+    // j onto tree 2's ANB-91, and 1 reads it in the window.
+    for key in ["j", "1"] {
         screen.press(key);
     }
     screen.wait_for("ANB-91 in the issue tab", |text| {
@@ -604,7 +563,7 @@ esac
             && text.contains("Keep it where it was.")
             && bar_is(" NORMAL ")(text)
     });
-    println!("Enter on ANB-91:\n{}", screen.text());
+    println!("1 on ANB-91:\n{}", screen.text());
     drop(screen);
     let _ = fs::remove_dir_all(&root);
 }
@@ -1436,8 +1395,8 @@ fn a_small_terminal_stacks_the_panels_and_only_the_numbers_move_the_keys() {
         let at = |start| row(text, start).unwrap_or(usize::MAX);
         let trees = at("┌ [2] Trees");
         text.lines().nth(trees).is_some_and(|l| l.ends_with('┐'))
-            && trees < at("▸ [3] Issues")
-            && at("▸ [3] Issues") < at("▸ [4] Info")
+            && trees < at("▸ [3] In flight")
+            && at("▸ [3] In flight") < at("▸ [4] Info")
             && at("▸ [4] Info") < at("┌ [1] Tree 1 · here-work")
             && at("┌ [1] Tree 1 · here-work") < usize::MAX
     });
@@ -1507,7 +1466,7 @@ fn b_switches_trees_to_the_board_of_another_base() {
     // [2] alone, its title and rows, as the left column draws it.
     let trees = |text: &str| -> String {
         let rows = text.lines().skip_while(|l| !l.contains("[2] Trees"));
-        rows.take_while(|l| !l.contains("[3] Issues"))
+        rows.take_while(|l| !l.contains("[3] In flight"))
             .map(|l| l.chars().take(72).collect::<String>() + "\n")
             .collect()
     };
@@ -1557,7 +1516,7 @@ fn a_tree_on_the_backburner_before_the_upgrade_is_parked_and_x_brings_it_back() 
         text.lines()
             .skip_while(|l| !l.contains("[2] Trees"))
             .skip(1)
-            .take_while(|l| !l.contains("[3] Issues"))
+            .take_while(|l| !l.contains("[3] In flight"))
             .map(|l| l.chars().take(72).collect::<String>())
             .filter(|l| l.chars().any(|c| c.is_alphanumeric()))
             .collect()
@@ -1799,7 +1758,7 @@ fn a_tree_asks_you_only_while_its_agent_waits_on_your_answer() {
         text.lines()
             .skip_while(|l| !l.contains("[2] Trees"))
             .skip(1)
-            .take_while(|l| !l.contains("[3] Issues"))
+            .take_while(|l| !l.contains("[3] In flight"))
             .map(|l| l.chars().take(72).collect::<String>())
             .filter(|l| l.chars().any(|c| c.is_alphanumeric()))
             .collect()
@@ -1992,7 +1951,7 @@ fn tree_row(text: &str, number: &str) -> String {
     text.lines()
         .skip_while(|l| !l.contains("[2] Trees"))
         .skip(1)
-        .take_while(|l| !l.contains("[3] Issues"))
+        .take_while(|l| !l.contains("[3] In flight"))
         .map(|l| {
             l.chars()
                 .skip(1)
@@ -2105,7 +2064,7 @@ fn the_free_trees_are_counted_last_and_n_there_leases_one() {
             .lines()
             .skip_while(|l| !l.contains("[2] Trees"))
             .skip(1)
-            .take_while(|l| !l.contains("[3] Issues"))
+            .take_while(|l| !l.contains("[3] In flight"))
             .map(|l| {
                 l.chars()
                     .take(72)
