@@ -1822,8 +1822,13 @@ impl Screen {
         }
         // On the list the wheel scrolls the preview when over it, [1] on the
         // panels, and moves through the issues anywhere else; with [3]'s
-        // keys too, [3] taking no mouse of its own.
+        // keys too, [3] taking no mouse of its own. A click on a picture in
+        // [1] shows it on the whole screen, as from inside the issue.
         if self.focus != Focus::Issue {
+            if self.is_panels && mouse.kind == MouseEventKind::Down(MouseButton::Left) {
+                self.open_picture_at(Position::new(mouse.column, mouse.row));
+                return Action::None;
+            }
             let preview = if self.is_panels {
                 self.issue_area.get()
             } else {
@@ -1865,6 +1870,28 @@ impl Screen {
             _ => {}
         }
         Action::None
+    }
+
+    /// Shows the picture drawn at `at` in [1] on the whole screen, [1]
+    /// taking the keys so Esc comes back to it.
+    fn open_picture_at(&mut self, at: Position) {
+        let hit = self
+            .hits
+            .borrow()
+            .iter()
+            .find(|(area, _)| area.contains(at))
+            .map(|(_, target)| *target);
+        let Some(target) = hit else {
+            return;
+        };
+        if matches!(
+            self.targets().into_iter().nth(target),
+            Some(Target::Image { .. })
+        ) {
+            self.read();
+            self.target = Some(target);
+            self.viewer = Some(target);
+        }
     }
 
     /// The commands that act on the issue under the cursor, the same from
@@ -3734,6 +3761,40 @@ mod tests {
         );
         screen.handle_key(key(KeyCode::Esc));
         assert_eq!((screen.viewer, screen.focus), (None, Focus::Issue));
+    }
+
+    #[test]
+    fn a_click_on_a_picture_in_1_shows_it_on_the_whole_screen() {
+        let mut screen = Screen::new(
+            vec![Arc::new(Fake {
+                name: "work".into(),
+                issues: vec![issue("END-1")],
+                descriptions: [("END-1".to_string(), format!("Look:\n\n![flow]({FLOW})"))].into(),
+                files: [(FLOW.to_string(), png())].into(),
+                ..Fake::default()
+            })],
+            0,
+            Vec::new(),
+        );
+        screen.set_panels(true);
+        screen.gallery.has_asked_terminal = true;
+        settle(&mut screen);
+        wait_for(&mut screen, |s| {
+            matches!(s.gallery.get(FLOW), Some(Picture::Ready { .. }))
+        });
+        let (_, issue) = drawn_on_panels(&screen, &crate::NoTrees);
+        let row = issue.iter().position(|l| l.contains("▣ flow")).unwrap();
+        assert!(!screen.is_reading(), "[2] has the keys");
+        screen.handle_mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: 55,
+            row: u16::try_from(row).unwrap(),
+            modifiers: KeyModifiers::NONE,
+        });
+        assert_eq!(screen.viewer, Some(0));
+        assert!(screen.is_full_screen());
+        screen.handle_key(key(KeyCode::Esc));
+        assert!(!screen.is_full_screen());
     }
 
     #[test]

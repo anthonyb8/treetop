@@ -560,7 +560,7 @@ The window names the tree and its branch in its border, and has its tabs in a ba
 - **shell**: a shell in a held tree, live, in `$SHELL`, run in a terminal of treetop's own as a chat is; Ctrl+Q gives it the keys, and it keeps running behind the screen as a chat does, and while `w` is on another workspace, until treetop quits or the tree is returned.
 - **diff**: the tree's diff, as `D` shows it (see [The diff](#the-diff)), on a held tree; the main checkout's row has no diff or PR tab, as `D` and `v` do nothing there.
 - **PR**: the tree's PR, as `v` shows it (see [The PR view](#the-pr-view)), on a held tree, named with what [4] Info's PR row says of it.
-- **issue**: the issue under [3]'s cursor, the tree's own until it moves, with its text and comments, its images in the text as on the Issues screen, and its project, with every issue's status; `h` and `l` go between them, and `s`, `c` and `O` are as in [3] Issues
+- **issue**: the issue under [3]'s cursor, the tree's own until it moves, with its text and comments, its images in the text as on the Issues screen, a click on one showing it over the whole screen until Esc, and its project, with every issue's status; `h` and `l` go between them, and `s`, `c` and `O` are as in [3] Issues
 - **run**: the steps of the keel run that holds the tree, the one under way picked out, while an active or paused run holds it (see [keel runs](#keel-runs)).
 - **info**: the tree in full (see [The info tab](#the-info-tab)).
 
@@ -884,9 +884,9 @@ On the panels Enter or `1` gives [1] the keys instead, its border turning green,
 The keys that change an issue work the same from the list and from inside it.
 An open issue lists the issues it is linked to: its parent, its sub-issues, the ones it blocks or is blocked by, related ones and duplicates, and the issues of its team its text mentions.
 Tab moves between those links and the issue's images, and Enter or a click opens the one marked: an issue opens in its place, and Esc goes back along the issues opened, then to the list.
-Images show in the text, read with the source's key, in the terminal's own graphics where it has them (Kitty, Ghostty, WezTerm, iTerm2, through tmux with `allow-passthrough on`) and in coloured blocks anywhere else.
+Images show in the text, read with the source's key, in the terminal's own graphics where it has them (Kitty, Ghostty, WezTerm, iTerm2, foot, through tmux with `allow-passthrough on`) and in coloured blocks anywhere else.
 In the text an image takes at most a third of the issue's height, so a large screenshot shows beside the words around it.
-An image opened fills the screen; `←` and `→` go to the issue's other images, and `o` opens it in the browser.
+An image opened fills the screen, as one clicked in [1] on the panels does; `←` and `→` go to the issue's other images, and `o` opens it in the browser.
 The preview below the list scrolls with the mouse wheel over it, `J` and `K` a line, and `PgDn` and `PgUp` a page, so an issue can be read without opening it; the wheel over the list moves through the issues.
 On the panels the same keys and the wheel over [1] scroll [1] while [2] keeps the keys.
 On the Issues screen treetop takes the mouse, so selecting text there takes Shift as you drag.

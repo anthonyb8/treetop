@@ -17,7 +17,7 @@ use ratatui::widgets::{Paragraph, StatefulWidget};
 use ratatui_image::picker::cap_parser::QueryStdioOptions;
 use ratatui_image::picker::{Picker, ProtocolType};
 use ratatui_image::protocol::StatefulProtocol;
-use ratatui_image::{Resize, StatefulImage};
+use ratatui_image::{FilterType, Resize, StatefulImage};
 
 use crate::Palette;
 use crate::draw::fg;
@@ -79,6 +79,10 @@ const INLINE_GROWTH: f64 = 2.0;
 fn inline_rows(rows: u16) -> u16 {
     (rows / 3).max(6)
 }
+
+/// How a picture's pixels are blended as it is resized to its cells: sharp
+/// for text in screenshots, and quick enough to redo as the view resizes.
+const RESIZE_FILTER: FilterType = FilterType::CatmullRom;
 
 /// The longest side an image is kept at: more than any terminal shows, and
 /// a pasted 4K screenshot would otherwise sit in memory whole.
@@ -158,13 +162,20 @@ impl Gallery {
     }
 
     /// How a picture fills the cells it is given: characters grow it to
-    /// them, a terminal's graphics only ever shrink it.
+    /// them, a terminal's graphics only ever shrink it. Either way its
+    /// pixels are blended, not picked one in so many, which would drop
+    /// thin strokes and leave a shrunk screenshot jagged.
     fn resize(&self) -> Resize {
         if is_cells(&self.picker) {
-            Resize::Scale(None)
+            Resize::Scale(Some(RESIZE_FILTER))
         } else {
-            Resize::Fit(None)
+            Resize::Fit(Some(RESIZE_FILTER))
         }
+    }
+
+    /// Whether the image at `url` has been read and can be drawn.
+    pub fn is_ready(&self, url: &str) -> bool {
+        matches!(self.pictures.get(url), Some(Picture::Ready { .. }))
     }
 
     pub(crate) fn get(&self, url: &str) -> Option<&Picture> {
@@ -267,7 +278,7 @@ impl Gallery {
     }
 
     /// Draws the image at `url` as large as fits, centred in `inner`.
-    pub(crate) fn draw_whole(&self, frame: &mut Frame, url: &str, inner: Rect, p: &Palette) {
+    pub fn draw_whole(&self, frame: &mut Frame, url: &str, inner: Rect, p: &Palette) {
         match self.pictures.get(url) {
             Some(picture @ Picture::Ready { protocol, .. }) => {
                 let (columns, rows) =
@@ -291,5 +302,57 @@ impl Gallery {
             ),
             _ => frame.render_widget(Paragraph::new("loading...").style(fg(p.muted)), inner),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+    use ratatui_image::FontSize;
+
+    use super::*;
+
+    /// A screenshot shrunk to the cells it is given keeps its thin strokes
+    /// as grey rather than dropping or doubling them, which reads as
+    /// pixelated in a terminal that draws images, such as foot's sixels.
+    #[test]
+    fn a_shrunk_picture_blends_its_pixels_rather_than_dropping_them() {
+        #[allow(deprecated)] // The query is the only other way to name a font size.
+        let mut picker = Picker::from_fontsize(FontSize::new(10, 20));
+        picker.set_protocol_type(ProtocolType::Sixel);
+        let mut gallery = Gallery {
+            picker,
+            has_asked_terminal: true,
+            ..Gallery::default()
+        };
+        // Black and white columns a pixel wide, at four times the cells.
+        let stripes = image::RgbImage::from_fn(400, 80, |x, _| {
+            image::Rgb(if x % 2 == 0 { [0; 3] } else { [255; 3] })
+        });
+        gallery.arrived("shot".into(), Ok(DynamicImage::ImageRgb8(stripes)));
+        let mut terminal = Terminal::new(TestBackend::new(10, 1)).unwrap();
+        terminal
+            .draw(|frame| gallery.draw_whole(frame, "shot", frame.area(), &Palette::default()))
+            .unwrap();
+        let sixel: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        // Its colours, as percentages of red, green and blue.
+        let colours: Vec<&str> = sixel
+            .split('#')
+            .filter_map(|register| register.split_once(";2;").map(|(_, rgb)| rgb))
+            .collect();
+        assert!(!colours.is_empty(), "no sixel drawn: {sixel:?}");
+        assert!(
+            colours
+                .iter()
+                .any(|rgb| !rgb.starts_with("0;0;0") && !rgb.starts_with("100;100;100")),
+            "only black and white survived the shrink: {colours:?}"
+        );
     }
 }

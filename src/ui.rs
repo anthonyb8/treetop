@@ -250,6 +250,8 @@ pub fn draw(frame: &mut Frame, app: &App, chat: Option<&Chat>, issues: Option<&i
     // The theme's text colour is the base for every cell; widgets below only
     // add accents, so nothing falls back to a theme's dim default.
     frame.render_widget(Block::new().style(fg(theme().text)), frame.area());
+    // Drawn again below where the issue tab is on screen.
+    app.issue_pictures.borrow_mut().clear();
     match issues.filter(|_| app.is_issues) {
         Some(screen) => {
             let rows = screen_rows(app, frame.area());
@@ -384,10 +386,37 @@ pub fn draw(frame: &mut Frame, app: &App, chat: Option<&Chat>, issues: Option<&i
     } else if app.is_help {
         draw_help(frame, app);
     }
+    if let Some((url, name)) = app.shown_picture.as_ref().filter(|_| !app.is_issues) {
+        draw_shown_picture(frame, app, url, name);
+    }
     // The palette opens over whatever is on screen, a chat's popup too.
     if let Some(palette) = &app.palette {
         draw_palette(frame, app, palette);
     }
+}
+
+/// The issue tab's picture `url`, named `name`, as large as the screen
+/// takes it.
+fn draw_shown_picture(frame: &mut Frame, app: &App, url: &str, name: &str) {
+    let t = theme();
+    let area = frame.area();
+    frame.render_widget(Clear, area);
+    let name = if name.trim().is_empty() {
+        "image"
+    } else {
+        name.trim()
+    };
+    let block = Block::bordered()
+        .border_style(fg(t.accent))
+        .style(fg(t.text))
+        .title(Span::styled(
+            format!(" {name} "),
+            fg(t.accent).add_modifier(Modifier::BOLD),
+        ))
+        .title_bottom(Span::styled(" Esc closes ", fg(t.muted)));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    app.gallery.draw_whole(frame, url, inner, &palette());
 }
 
 /// The menu: what has been typed, then the commands it narrows to under
@@ -1473,8 +1502,14 @@ fn draw_issue_tab(frame: &mut Frame, app: &App, tree: &Tree, area: Rect) -> Opti
                     frame.render_widget(Paragraph::new(lines).scroll((skip, 0)), shown);
                 }
                 issues::Body::Image { url, alt } => {
-                    let caption = app.gallery.caption(&url, &alt, &p);
+                    let mut caption = app.gallery.caption(&url, &alt, &p);
+                    if app.gallery.is_ready(&url) {
+                        caption
+                            .spans
+                            .push(Span::styled("  click to see it large", fg(t.muted)));
+                    }
                     app.gallery.draw(frame, &url, caption, shown, skip, height);
+                    app.issue_pictures.borrow_mut().push((shown, url, alt));
                 }
             }
         }
@@ -3330,10 +3365,28 @@ pub fn click(
     mouse: ratatui::crossterm::event::MouseEvent,
 ) -> Option<Outcome> {
     use ratatui::crossterm::event::{MouseButton, MouseEventKind};
-    if mouse.kind != MouseEventKind::Down(MouseButton::Left) || !app.wants_mouse() {
+    if mouse.kind != MouseEventKind::Down(MouseButton::Left) {
+        return None;
+    }
+    // A click anywhere closes the picture shown over the screen.
+    if app.shown_picture.take().is_some() {
+        return Some(Outcome::Continue);
+    }
+    if !app.wants_mouse() {
         return None;
     }
     let at = Position::new(mouse.column, mouse.row);
+    // A picture on the issue tab shows over the whole screen.
+    let picture = app
+        .issue_pictures
+        .borrow()
+        .iter()
+        .find(|(area, ..)| area.contains(at))
+        .map(|(_, url, name)| (url.clone(), name.clone()));
+    if picture.is_some() {
+        app.shown_picture = picture;
+        return Some(Outcome::Continue);
+    }
     if !app.is_typing()
         && app.palette.is_none()
         && project_area(app, screen).is_some_and(|name| name.contains(at))
@@ -10265,6 +10318,51 @@ mod panels_tests {
         let all = screen(&app, 160, 46).join("\n");
         assert!((1..=15).contains(&rows), "{rows} rows of 46: {all}");
         assert!(all.contains("▣ shot") && all.contains("The end."), "{all}");
+    }
+
+    #[test]
+    fn a_click_on_the_issue_tabs_picture_shows_it_over_the_screen_until_esc() {
+        use ratatui::crossterm::event::{
+            KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+        };
+        let mut app = with_issue();
+        app.tab = WindowTab::Issue;
+        let key = crate::tree_issues::tests::key("ANB-41");
+        let url = "https://uploads.linear.app/shot.png";
+        let detail = linear::Detail {
+            issue: linear::Issue {
+                description: Some(format!("Look:\n\n![shot]({url})\n\nThe end.")),
+                ..linear::Issue::default()
+            },
+            ..linear::Detail::default()
+        };
+        app.tree_issues.apply_detail(key, Ok(Box::new(detail)));
+        let shot = image::RgbImage::from_pixel(300, 60, image::Rgb([200, 40, 40]));
+        app.gallery
+            .arrived(url.into(), Ok(image::DynamicImage::ImageRgb8(shot)));
+        let rows = screen(&app, 160, 46);
+        let row = rows.iter().position(|l| l.contains("▣ shot")).unwrap();
+        let column = rows[row].chars().position(|c| c == '▣').unwrap();
+        let area = Rect::new(0, 0, 160, 46);
+        let at = |row: usize| MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: u16::try_from(column).unwrap(),
+            row: u16::try_from(row).unwrap(),
+            modifiers: KeyModifiers::NONE,
+        };
+        click(&mut app, area, at(row));
+        let all = screen(&app, 160, 46).join("\n");
+        assert!(
+            all.contains(" shot ") && all.contains("Esc closes"),
+            "{all}"
+        );
+        assert!(!all.contains("The end."), "the picture alone: {all}");
+        app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        let all = screen(&app, 160, 46).join("\n");
+        assert!(
+            all.contains("The end.") && !all.contains("Esc closes"),
+            "{all}"
+        );
     }
 
     #[test]

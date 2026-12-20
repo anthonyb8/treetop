@@ -968,6 +968,12 @@ pub struct App {
     pub issue_rows: std::cell::Cell<u16>,
     /// The issue tab's images, and how this terminal draws them.
     pub gallery: issues::Gallery,
+    /// Where the issue tab last drew its pictures, each with its URL and
+    /// name, so a click on one shows it large.
+    pub issue_pictures: std::cell::RefCell<Vec<(ratatui::layout::Rect, String, String)>>,
+    /// The issue tab's picture shown over the screen, by its URL and name,
+    /// until Esc or a click closes it.
+    pub shown_picture: Option<(String, String)>,
     /// The open workspace's planning chats, newest first, which the pool's
     /// base board lists under Understand.
     pub plan_chats: Vec<crate::scratch::Scratch>,
@@ -5890,6 +5896,19 @@ impl App {
     }
 
     pub fn handle_key(&mut self, key: KeyEvent) -> Outcome {
+        // A picture over the screen takes the keys but Ctrl+C until it is
+        // closed.
+        if self.shown_picture.is_some()
+            && !(key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c'))
+        {
+            if matches!(
+                key.code,
+                KeyCode::Esc | KeyCode::Char('q') | KeyCode::Enter | KeyCode::Backspace
+            ) {
+                self.shown_picture = None;
+            }
+            return Outcome::Continue;
+        }
         if self.keymap.action(Context::Trees, &key) != Some(Action::DeleteAgent) {
             self.deleting = None;
         }
