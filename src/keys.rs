@@ -166,7 +166,7 @@ actions! {
     IssueStatus "issue_status" [Linear, Issues] ["s"] "Set the issue's status";
     IssueComment "issue_comment" [Linear, Issues] ["c"] "Comment on the issue";
     OpenIssue "open_issue" [Linear] ["O"] "Open the issue in the browser";
-    Ranked "ranked" [Linear] ["r"] "Show what to start next, ranked, or the tree's issues again";
+    Ranked "ranked" [Linear] ["r"] "Show [3]'s next list: in flight, ranked, then the tree's issues";
     RankAgain "rank_again" [Linear] ["R"] "Read and rank the issues again";
     IssueChat "issue_chat" [Linear] ["N"] "New issue from what you found: a chat finds one open or files it";
 

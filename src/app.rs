@@ -702,6 +702,28 @@ pub struct IssueView {
 /// it opened was for something else.
 const ASK_SETTLES: Duration = Duration::from_millis(1500);
 
+/// What [3] lists: the issues of the tree under [2]'s cursor, the issue
+/// each tree is on, or what to start next, ranked.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Listing {
+    #[default]
+    Tree,
+    InFlight,
+    Ranked,
+}
+
+impl Listing {
+    /// What `ranked` shows next: In flight, Ranked, the tree's issues, and
+    /// round again.
+    pub fn next(self) -> Self {
+        match self {
+            Listing::InFlight => Listing::Ranked,
+            Listing::Ranked => Listing::Tree,
+            Listing::Tree => Listing::InFlight,
+        }
+    }
+}
+
 /// What a workspace had on screen when `w` left it: the screen, panel,
 /// window tab, folds, filter and board, and the tree under the cursor.
 #[derive(Debug, Clone, Default)]
@@ -710,7 +732,7 @@ pub struct View {
     board: Option<String>,
     is_issues: bool,
     panel: Panel,
-    is_ranked: bool,
+    listing: Listing,
     is_window_focused: bool,
     tab_off_issues: Option<WindowTab>,
     tab: WindowTab,
@@ -927,10 +949,15 @@ pub struct App {
     /// [3] Issues' cursor in each tree's list: the issue it is on; on the
     /// first until it moves.
     issue_cursor: HashMap<PathBuf, Key>,
-    /// [3] shows Ranked, what to start next, in place of the tree's issues.
-    pub is_ranked: bool,
+    /// What [3] lists.
+    pub listing: Listing,
+    /// [3] In flight's cursor: its line, kept within the list as it shrinks.
+    flight_at: usize,
     /// [3] Ranked's issues and cursor.
     pub ranking: crate::ranking::Ranking,
+    /// The blocked issue a first `p` on Ranked warned of, which the next
+    /// key, if it is `p` again, picks up all the same.
+    armed_pick: Option<String>,
     /// When a comment refused was last put back in its box by itself.
     comment_reopened: Option<Instant>,
     /// The status list open over the panels, and whose it is.
@@ -1581,11 +1608,11 @@ impl App {
             return vec![WindowTab::Info];
         };
         let mut tabs = self.tabs_of(tree);
-        // Ranked's issue is usually no tree's, and the window shows it
-        // whichever tree [2]'s cursor is on; with none ranked yet, there is
-        // no issue tab to show.
-        if self.is_ranked && self.panel == Panel::Issues {
-            if self.ranking.selected().is_none() {
+        // Ranked's and In flight's issue is usually not this tree's, and
+        // the window shows it whichever tree [2]'s cursor is on; with none
+        // listed, there is no issue tab to show.
+        if self.listing != Listing::Tree && self.panel == Panel::Issues {
+            if self.shown_issue().is_none() {
                 tabs.retain(|tab| *tab != WindowTab::Issue);
             } else if !tabs.contains(&WindowTab::Issue) {
                 let at = tabs
@@ -2048,9 +2075,14 @@ impl App {
 
     /// Moves [3] Issues' cursor `by` lines, stopping at either end.
     fn move_issue_cursor(&mut self, by: isize) {
-        if self.is_ranked {
-            self.ranking.step(by);
-            return;
+        match self.listing {
+            Listing::Ranked => return self.ranking.step(by),
+            Listing::InFlight => {
+                let last = self.in_flight().len().saturating_sub(1);
+                self.flight_at = self.flight_at().saturating_add_signed(by).min(last);
+                return;
+            }
+            Listing::Tree => {}
         }
         let Some(tree) = self.window_tree() else {
             return;
@@ -2066,9 +2098,10 @@ impl App {
 
     /// Puts [3] Issues' cursor on its `at`th line, if it has one.
     pub fn put_issue_cursor(&mut self, at: usize) {
-        if self.is_ranked {
-            self.ranking.at = at;
-            return;
+        match self.listing {
+            Listing::Ranked => return self.ranking.at = at,
+            Listing::InFlight => return self.flight_at = at,
+            Listing::Tree => {}
         }
         let Some(tree) = self.window_tree() else {
             return;
@@ -2083,8 +2116,12 @@ impl App {
     /// its actions are of: the tree's own until the cursor moves. With [3]
     /// on Ranked and the panel, the one under Ranked's cursor.
     pub fn shown_issue(&self) -> Option<Key> {
-        if self.is_ranked && self.panel == Panel::Issues {
-            return self.ranking.selected().map(|ranked| ranked.key());
+        if self.panel == Panel::Issues {
+            match self.listing {
+                Listing::Ranked => return self.ranking.selected().map(|ranked| ranked.key()),
+                Listing::InFlight => return self.flight_selected().map(|(_, key)| key),
+                Listing::Tree => {}
+            }
         }
         let rows = self.issue_rows(self.window_tree()?);
         rows.get(self.issue_at(&rows)).map(|row| row.key.clone())
@@ -2105,7 +2142,7 @@ impl App {
                 self.ranking
                     .issues
                     .iter()
-                    .filter(|_| self.is_ranked)
+                    .filter(|_| self.listing == Listing::Ranked)
                     .map(|ranked| ranked.key()),
             )
             .collect();
@@ -2348,32 +2385,102 @@ impl App {
     }
 
     /// `p` on [3] Ranked: picks the issue under its cursor up into a fresh
-    /// tree, or says what it waits on.
-    fn pick_ranked(&mut self) -> Outcome {
+    /// tree, or says what it waits on. One whose every blocker is in hand,
+    /// begun or in a tree here, is picked up on a second `p`, `armed` the
+    /// one the first warned of.
+    fn pick_ranked(&mut self, armed: Option<String>) -> Outcome {
         let (Some(ranked), Some(source)) = (self.ranking.selected(), self.tree_issues.own.clone())
         else {
             self.message = Some("no issue to pick up".into());
             return Outcome::Continue;
         };
         let id = ranked.issue.id.clone();
-        if self.tree_of_ticket(&id).is_none()
-            && let Some(by) = ranked.blocked_by.first()
-        {
-            self.message = Some(format!("{id} waits on {by}; pick that up first"));
-            return Outcome::Continue;
+        if self.tree_of_ticket(&id).is_none() && !ranked.blocked_by.is_empty() {
+            let waits = self.waits_on(ranked);
+            let is_in_hand = ranked.blocked_by.iter().all(|b| self.is_in_hand(b));
+            if !is_in_hand {
+                self.message = Some(format!("{id} {waits}; pick that up first"));
+                return Outcome::Continue;
+            }
+            if armed.as_deref() != Some(id.as_str()) {
+                self.message = Some(format!("{id} {waits}: p again to pick it up anyway"));
+                self.armed_pick = Some(id);
+                return Outcome::Continue;
+            }
         }
         self.pick_and_land(id, source)
     }
 
-    /// [3]'s own actions: `ranked` swaps the tree's issues for Ranked and
-    /// back, `issue_chat` opens the box for an issue chat, and on Ranked
-    /// `rank_again` and `pick_up`. None for any other.
-    fn rank_by(&mut self, key: &KeyEvent) -> Option<Outcome> {
-        match self.keymap.action(Context::Linear, key)? {
-            Action::Ranked => self.is_ranked = !self.is_ranked,
-            Action::IssueChat => self.prompt = Some(Prompt::find_issue()),
-            Action::RankAgain if self.is_ranked => self.ranking.ask(),
-            Action::PickUp if self.is_ranked => return Some(self.pick_ranked()),
+    /// A blocker that holds nothing up for long: begun, or in a tree here.
+    pub fn is_in_hand(&self, blocker: &linear::Link) -> bool {
+        blocker.is_started || self.tree_of_ticket(&blocker.id).is_some()
+    }
+
+    /// What `ranked` waits on, such as `waits on ANB-205 (In Development),
+    /// ANB-9`: each blocker in hand with its status, so a finished one
+    /// that is not yet done reads as such.
+    pub fn waits_on(&self, ranked: &crate::ranking::Ranked) -> String {
+        let named: Vec<String> = ranked
+            .blocked_by
+            .iter()
+            .map(|b| match self.is_in_hand(b) && !b.state.is_empty() {
+                true => format!("{} ({})", b.id, b.state),
+                false => b.id.clone(),
+            })
+            .collect();
+        format!("waits on {}", named.join(", "))
+    }
+
+    /// [3] In flight: each tree working on an issue, in the order the trees
+    /// are listed, with the issue it is on.
+    pub fn in_flight(&self) -> Vec<(&Tree, Key)> {
+        self.trees
+            .iter()
+            .filter_map(|tree| Some((tree, self.issue_on(tree)?)))
+            .collect()
+    }
+
+    /// [3] In flight's cursor, within the list as it is now.
+    pub fn flight_at(&self) -> usize {
+        self.flight_at.min(self.in_flight().len().saturating_sub(1))
+    }
+
+    /// The tree and issue under [3] In flight's cursor.
+    fn flight_selected(&self) -> Option<(&Tree, Key)> {
+        self.in_flight().into_iter().nth(self.flight_at())
+    }
+
+    /// Enter, `l` or `p` on [3] In flight: [2] gets the keys, its cursor on
+    /// the tree under [3]'s.
+    fn land_on_flight(&mut self) {
+        let Some(path) = self.flight_selected().map(|(tree, _)| tree.path.clone()) else {
+            self.message = Some("no tree is on an issue".into());
+            return;
+        };
+        self.reveal(path);
+        self.focus_panel(Panel::Trees);
+    }
+
+    /// Enter or a click on a line of [3]: In flight's goes to its tree, any
+    /// other shows its issue in the window.
+    pub fn open_issue_line(&mut self) {
+        match self.listing {
+            Listing::InFlight => self.land_on_flight(),
+            _ => self.open_issue_tab(false),
+        }
+    }
+
+    /// [3]'s own actions: `ranked` goes on to the next list, `issue_chat`
+    /// opens the box for an issue chat, on Ranked `rank_again` and
+    /// `pick_up`, and on In flight `pick_up` goes to the tree. None for any
+    /// other. `armed` is the issue a first `p` warned of.
+    fn rank_by(&mut self, key: &KeyEvent, armed: Option<String>) -> Option<Outcome> {
+        match (self.keymap.action(Context::Linear, key)?, self.listing) {
+            (Action::Ranked, listing) => self.listing = listing.next(),
+            (Action::IssueChat, _) => self.prompt = Some(Prompt::find_issue()),
+            (Action::RankAgain, Listing::Ranked) => self.ranking.ask(),
+            (Action::PickUp, Listing::Ranked) => return Some(self.pick_ranked(armed)),
+            (Action::PickUp, Listing::InFlight) => self.land_on_flight(),
             _ => return None,
         }
         Some(Outcome::Continue)
@@ -2392,8 +2499,13 @@ impl App {
         {
             return None;
         }
+        // A warning of a blocked pick holds for the next key alone.
+        let armed = self.armed_pick.take();
         // Read before the plain keys, so one moved onto Ctrl or Alt counts.
-        if let Some(outcome) = self.edit_issue_by(&key).or_else(|| self.rank_by(&key)) {
+        if let Some(outcome) = self
+            .edit_issue_by(&key)
+            .or_else(|| self.rank_by(&key, armed))
+        {
             return Some(outcome);
         }
         match self.keymap.action(Context::Trees, &key) {
@@ -2407,7 +2519,7 @@ impl App {
             return None;
         }
         match key.code {
-            KeyCode::Enter | KeyCode::Char('l') => self.open_issue_tab(false),
+            KeyCode::Enter | KeyCode::Char('l') => self.open_issue_line(),
             KeyCode::Char('j') | KeyCode::Down => self.move_issue_cursor(1),
             KeyCode::Char('k') | KeyCode::Up => self.move_issue_cursor(-1),
             KeyCode::Char('g') | KeyCode::Home => self.move_issue_cursor(isize::MIN),
@@ -2517,15 +2629,18 @@ impl App {
         self.message = None;
     }
 
-    /// Gives `panel` the keys, and [3] the view that goes with it: the
-    /// issues of the tree under [2]'s cursor while [2] has the keys,
-    /// Ranked, what to start next, otherwise. `ranked` swaps it by hand
-    /// until the keys move again. While [3] has them, [1] shows the issue
+    /// Gives `panel` the keys, and [3] the list that goes with it: the
+    /// issues of the tree under [2]'s cursor while [2] has the keys, In
+    /// flight, the issue each tree is on, otherwise. `ranked` goes on to the
+    /// next list by hand until the keys move again. While [3] has them, [1] shows the issue
     /// under its cursor, as it shows [2]'s tree, and goes back to the tab it
     /// had once they leave.
     pub fn focus_panel(&mut self, panel: Panel) {
         if panel != self.panel {
-            self.is_ranked = panel != Panel::Trees;
+            self.listing = match panel {
+                Panel::Trees => Listing::Tree,
+                _ => Listing::InFlight,
+            };
             if panel == Panel::Issues {
                 self.tab_off_issues = Some(self.tab);
                 self.tab = WindowTab::Issue;
@@ -4778,7 +4893,7 @@ impl App {
             board: self.board.clone(),
             is_issues: self.is_issues,
             panel: self.panel,
-            is_ranked: self.is_ranked,
+            listing: self.listing,
             is_window_focused: self.is_window_focused,
             tab_off_issues: self.tab_off_issues,
             tab: self.tab,
@@ -4794,7 +4909,7 @@ impl App {
         self.board = view.board;
         self.is_issues = view.is_issues;
         self.panel = view.panel;
-        self.is_ranked = view.is_ranked;
+        self.listing = view.listing;
         self.tab_off_issues = view.tab_off_issues;
         self.is_window_focused = view.is_window_focused;
         self.tab = view.tab;
@@ -8850,7 +8965,7 @@ pub(crate) mod tests {
         let mut left = app();
         select(&mut left, "8");
         left.panel = Panel::Issues;
-        left.is_ranked = true;
+        left.listing = Listing::Ranked;
         left.is_window_focused = true;
         left.tab = WindowTab::Issue;
         left.filter = "end".into();
@@ -8862,7 +8977,7 @@ pub(crate) mod tests {
         back.restore(view);
         assert_eq!(name(&back), "8");
         assert_eq!(back.panel, Panel::Issues);
-        assert!(back.is_ranked);
+        assert_eq!(back.listing, Listing::Ranked);
         assert!(back.is_window_focused);
         assert_eq!(back.tab, WindowTab::Issue);
         assert_eq!(back.filter, "end");
@@ -9093,8 +9208,9 @@ pub(crate) mod tests {
         app.trees[1].sidecar = None;
         app.trees[1].branch = Some("me/no-issue".into());
         app.reselect(Some(app.trees[0].path.clone()));
-        // 3 opens Ranked; r swaps to the tree's issues.
+        // 3 opens In flight; r goes on to Ranked, then the tree's issues.
         press(&mut app, KeyCode::Char('3'));
+        press(&mut app, KeyCode::Char('r'));
         press(&mut app, KeyCode::Char('r'));
         app
     }
@@ -9415,19 +9531,36 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn three_opens_ranked_and_two_shows_the_trees_issues() {
+    fn three_opens_in_flight_r_goes_round_the_lists_and_two_shows_the_trees_issues() {
         let mut app = on_linear();
         press(&mut app, KeyCode::Char('2'));
-        assert!(!app.is_ranked, "[2] shows its tree's");
+        assert_eq!(app.listing, Listing::Tree, "[2] shows its tree's");
         press(&mut app, KeyCode::Char('3'));
-        assert!(app.is_ranked, "3 opens Ranked, from [2] too");
+        assert_eq!(
+            app.listing,
+            Listing::InFlight,
+            "3 opens In flight, from [2] too"
+        );
         press(&mut app, KeyCode::Char('r'));
-        assert!(!app.is_ranked, "r still swaps by hand");
+        assert_eq!(app.listing, Listing::Ranked);
+        press(&mut app, KeyCode::Char('r'));
+        assert_eq!(
+            app.listing,
+            Listing::Tree,
+            "r still reaches the tree's by hand"
+        );
+        press(&mut app, KeyCode::Char('r'));
+        assert_eq!(app.listing, Listing::InFlight);
+        press(&mut app, KeyCode::Char('r'));
         press(&mut app, KeyCode::Char('4'));
         press(&mut app, KeyCode::Char('3'));
-        assert!(app.is_ranked);
+        assert_eq!(
+            app.listing,
+            Listing::InFlight,
+            "back on [3], In flight first"
+        );
         press(&mut app, KeyCode::Char('2'));
-        assert!(!app.is_ranked);
+        assert_eq!(app.listing, Listing::Tree);
     }
 
     /// While [3] has the keys, [1] shows the issue under its cursor and
@@ -9450,6 +9583,7 @@ pub(crate) mod tests {
             })
             .to_vec();
         press(&mut app, KeyCode::Char('3'));
+        press(&mut app, KeyCode::Char('r'));
         assert_eq!(app.shown_tab(), WindowTab::Issue);
         assert!(!app.is_window_focused, "[3] keeps the keys");
         assert_eq!(app.shown_issue().unwrap().id, "ANB-900");
@@ -9468,7 +9602,8 @@ pub(crate) mod tests {
         press(&mut app, KeyCode::Char('2'));
         app.tab = WindowTab::Info;
         press(&mut app, KeyCode::Char('3'));
-        assert!(app.is_ranked && app.shown_issue().is_none());
+        press(&mut app, KeyCode::Char('r'));
+        assert!(app.listing == Listing::Ranked && app.shown_issue().is_none());
         assert_eq!(app.shown_tab(), WindowTab::Info);
         app.ranking.issues = vec![crate::ranking::Ranked {
             issue: linear::Issue {
@@ -9512,7 +9647,7 @@ pub(crate) mod tests {
             blocked_by: Vec::new(),
         };
         app.ranking.issues = vec![ranked("ANB-900"), ranked("ANB-901")];
-        app.is_ranked = true;
+        app.listing = Listing::Ranked;
         press(&mut app, KeyCode::Enter);
         assert_eq!(app.shown_tab(), WindowTab::Issue);
         assert_eq!(app.shown_issue().unwrap().id, "ANB-900");
@@ -9534,7 +9669,11 @@ pub(crate) mod tests {
                 why: String::new(),
                 blocked_by: Vec::new(),
             }];
-            app.is_ranked = is_ranked;
+            app.listing = if is_ranked {
+                Listing::Ranked
+            } else {
+                Listing::Tree
+            };
             app.wanted_issues().unwrap().remove(0).1
         };
         assert!(wanted(true).contains(&"ANB-900".to_string()));

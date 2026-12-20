@@ -663,7 +663,7 @@ fn run(
             });
         }
         // Only while [3] shows them, since a ranking asks a model.
-        if app.is_ranked && !app.is_issues && app.ranking.wanted() {
+        if app.listing == app::Listing::Ranked && !app.is_issues && app.ranking.wanted() {
             let done = issue_reads_done.clone();
             let here = checkout.to_path_buf();
             std::thread::spawn(move || {

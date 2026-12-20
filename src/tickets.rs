@@ -157,6 +157,7 @@ impl Backend for Plugged {
                 title: String::new(),
                 state: String::new(),
                 is_done: link.done,
+                is_started: false,
             })
             .collect();
         Ok(linear::Detail {
