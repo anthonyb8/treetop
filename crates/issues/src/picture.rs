@@ -30,8 +30,12 @@ pub(crate) enum Picture {
         /// Its size in pixels.
         width: u32,
         height: u32,
-        /// Drawn through the screen's `&self`, and resized as it is drawn.
+        /// Drawn in the text through the screen's `&self`, and resized as
+        /// it is drawn.
         protocol: Box<RefCell<StatefulProtocol>>,
+        /// The same, drawn on the whole screen. Two keep their own sizes:
+        /// one would be encoded again at every frame drawing it at both.
+        whole: Box<RefCell<StatefulProtocol>>,
     },
 }
 
@@ -40,6 +44,7 @@ impl Picture {
         Picture::Ready {
             width: image.width(),
             height: image.height(),
+            whole: Box::new(RefCell::new(picker.new_resize_protocol(image.clone()))),
             protocol: Box::new(RefCell::new(picker.new_resize_protocol(image))),
         }
     }
@@ -280,7 +285,7 @@ impl Gallery {
     /// Draws the image at `url` as large as fits, centred in `inner`.
     pub fn draw_whole(&self, frame: &mut Frame, url: &str, inner: Rect, p: &Palette) {
         match self.pictures.get(url) {
-            Some(picture @ Picture::Ready { protocol, .. }) => {
+            Some(picture @ Picture::Ready { whole, .. }) => {
                 let (columns, rows) =
                     picture.fit(inner.width, inner.height, f64::MAX, &self.picker);
                 let centered = Rect::new(
@@ -293,7 +298,7 @@ impl Gallery {
                 frame.render_stateful_widget(
                     StatefulImage::default().resize(resize),
                     centered,
-                    &mut *protocol.borrow_mut(),
+                    &mut *whole.borrow_mut(),
                 );
             }
             Some(Picture::Failed(err)) => frame.render_widget(
@@ -312,6 +317,54 @@ mod tests {
     use ratatui_image::FontSize;
 
     use super::*;
+
+    /// Whether drawing the picture at `url` encoded it again, small or large.
+    fn encoded(gallery: &Gallery, url: &str) -> bool {
+        let Some(Picture::Ready {
+            protocol, whole, ..
+        }) = gallery.get(url)
+        else {
+            panic!("not ready");
+        };
+        let small = protocol.borrow_mut().last_encoding_result().is_some();
+        let large = whole.borrow_mut().last_encoding_result().is_some();
+        small || large
+    }
+
+    /// A picture shown large over the text it sits in is drawn there too,
+    /// small; neither is encoded again on the next frame, or on opening it
+    /// once more, so it opens and closes without the screen stalling.
+    #[test]
+    fn a_picture_shown_large_over_its_text_is_not_encoded_again_each_frame() {
+        #[allow(deprecated)] // The query is the only other way to name a font size.
+        let mut picker = Picker::from_fontsize(FontSize::new(10, 20));
+        picker.set_protocol_type(ProtocolType::Sixel);
+        let mut gallery = Gallery {
+            picker,
+            has_asked_terminal: true,
+            ..Gallery::default()
+        };
+        let shot = image::RgbImage::from_pixel(1200, 600, image::Rgb([200, 40, 40]));
+        gallery.arrived("shot".into(), Ok(DynamicImage::ImageRgb8(shot)));
+        let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
+        let caption = || Line::from("shot");
+        let mut frame = |is_shown: bool| {
+            terminal
+                .draw(|frame| {
+                    let rows = gallery.rows("shot", 60, 40);
+                    gallery.draw(frame, "shot", caption(), Rect::new(0, 0, 60, rows), 0, rows);
+                    if is_shown {
+                        gallery.draw_whole(frame, "shot", frame.area(), &Palette::default());
+                    }
+                })
+                .unwrap();
+            encoded(&gallery, "shot")
+        };
+        assert!(frame(true), "the first frame encodes it");
+        assert!(!frame(true), "the next frame encodes it again");
+        assert!(!frame(false), "closing it encodes it again");
+        assert!(!frame(true), "opening it again encodes it again");
+    }
 
     /// A screenshot shrunk to the cells it is given keeps its thin strokes
     /// as grey rather than dropping or doubling them, which reads as
