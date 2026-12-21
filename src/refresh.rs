@@ -286,15 +286,6 @@ struct Kicks<'a> {
     main_busy: &'a AtomicBool,
 }
 
-/// The fast clock's updates as last sent.
-#[derive(Default)]
-struct Sent {
-    sidecars: Option<HashMap<PathBuf, Sidecar>>,
-    agents: Option<HashMap<PathBuf, Vec<Agent>>>,
-    reports: Option<Vec<Report>>,
-    work: Option<HashMap<PathBuf, Option<Work>>>,
-}
-
 fn fast(
     checkout: &std::path::Path,
     updates: &Sender<Update>,
@@ -310,9 +301,6 @@ fn fast(
     // The latest git counts of every held tree, so a tree that is not read
     // again keeps its counts and an unpushed-only read keeps its changed count.
     let mut work: HashMap<PathBuf, Option<Work>> = HashMap::new();
-    // What was last sent of each, so an update the screen already has is
-    // not sent again: each one costs the screen a redraw.
-    let mut last = Sent::default();
     loop {
         if !paused.load(Ordering::Relaxed) {
             let known = trees.lock().unwrap_or_else(PoisonError::into_inner).clone();
@@ -335,25 +323,13 @@ fn fast(
                     // Sent before git runs, which takes seconds across a
                     // pool on its first read: they decide each tree's group
                     // and place in it, which the list must not wait on.
-                    if last.sidecars.as_ref() != Some(&sidecars) {
-                        last.sidecars = Some(sidecars.clone());
-                        sent = sent.and_then(|()| updates.send(Update::Sidecars(sidecars)));
-                    }
-                    if last.agents.as_ref() != Some(&agents) {
-                        last.agents = Some(agents.clone());
-                        sent = sent.and_then(|()| updates.send(Update::Agents(agents)));
-                    }
-                    let read = reports.read();
-                    if last.reports.as_ref() != Some(&read) {
-                        last.reports = Some(read.clone());
-                        sent = sent.and_then(|()| updates.send(Update::Reports(read)));
-                    }
+                    sent = updates
+                        .send(Update::Sidecars(sidecars))
+                        .and_then(|()| updates.send(Update::Agents(agents)))
+                        .and_then(|()| updates.send(Update::Reports(reports.read())));
                     work.extend(live::work(watcher.take(&known, &work)));
                     work.retain(|path, _| known.iter().any(|t| t.is_held() && t.path == *path));
-                    if last.work.as_ref() != Some(&work) {
-                        last.work = Some(work.clone());
-                        sent = sent.and_then(|()| updates.send(Update::Work(work.clone())));
-                    }
+                    sent = sent.and_then(|()| updates.send(Update::Work(work.clone())));
                 }
                 sent = sent.and_then(|()| updates.send(Update::Processes(processes)));
                 if sent.is_err() {

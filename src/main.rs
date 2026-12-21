@@ -510,9 +510,7 @@ fn run(
     let mut updating: Option<mpsc::Receiver<Result<String, String>>> = None;
     loop {
         while let Ok(update) = refresher.updates.try_recv() {
-            // Processes come every tick, as they carry the check for a newer
-            // build; they redraw only when they change what is shown.
-            is_stale |= !matches!(update, Update::Processes(_));
+            is_stale = true;
             match update {
                 Update::ListingStarted => app.start_listing(),
                 Update::Listing(Ok(listing)) => app.set_trees(listing),
@@ -521,16 +519,8 @@ fn run(
                     app.error = Some(format!("{err:#}"));
                 }
                 Update::Processes(processes) => {
-                    let was = app
-                        .trees
-                        .iter()
-                        .map(|t| t.processes.clone())
-                        .collect::<Vec<_>>();
                     app.apply_processes(&processes);
-                    let replaced = update::is_replaced();
-                    is_stale |= replaced != app.replaced
-                        || app.trees.iter().map(|t| &t.processes).ne(was.iter());
-                    app.replaced = replaced;
+                    app.replaced = update::is_replaced();
                 }
                 Update::Work(work) => app.apply_work(&work),
                 Update::Reports(reports) => {
