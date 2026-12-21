@@ -438,8 +438,6 @@ fn repos() -> Vec<Choice> {
 /// A read of the trees' issues: all of them, or one's text and comments.
 enum IssueRead {
     All(tree_issues::Read),
-    /// [3] Ranked's issues, read and ranked.
-    Ranked(std::result::Result<ranking::Read, String>),
     One(
         tree_issues::Key,
         std::result::Result<Box<linear::Detail>, String>,
@@ -633,7 +631,6 @@ fn run(
             is_stale = true;
             match read {
                 IssueRead::All(read) => app.tree_issues.apply(read),
-                IssueRead::Ranked(read) => app.ranking.apply(read),
                 IssueRead::One(key, read) => app.tree_issues.apply_detail(key, read),
                 IssueRead::Project(key, read) => app.apply_project_read(key, read),
             }
@@ -663,13 +660,18 @@ fn run(
             });
         }
         // Only while [3] shows them, since a ranking asks a model.
-        if app.listing == app::Listing::Ranked && !app.is_issues && app.ranking.wanted() {
-            let done = issue_reads_done.clone();
+        if app.ranking.take_answer() {
+            is_stale = true;
+        }
+        if app.listing == app::Listing::Ranked
+            && !app.is_issues
+            && let Some(done) = app.ranking.wanted()
+        {
             let here = checkout.to_path_buf();
             std::thread::spawn(move || {
                 let read =
                     tickets::named(None, &here).and_then(|backend| ranking::read(backend.as_ref()));
-                let _ = done.send(IssueRead::Ranked(read));
+                let _ = done.send(read);
             });
             is_stale = true;
         }
@@ -1521,7 +1523,7 @@ fn show(
             Exit::Quit => return Ok(None),
             Exit::Switch(next) => {
                 chats.switch(&checkout, &next);
-                let ranking = std::mem::take(&mut app.ranking).kept();
+                let ranking = std::mem::take(&mut app.ranking);
                 left_at.insert(checkout, (app.view(), ranking));
                 checkout = next;
             }
