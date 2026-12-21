@@ -2630,6 +2630,27 @@ echo '{answer}'
         );
     }
 
+    /// A job that resumes another's conversation keeps that one's title,
+    /// instead of being named after the message that resumed it.
+    #[test]
+    fn a_resumed_job_keeps_the_title_of_the_job_it_resumed() {
+        let root = config_root("carried");
+        if !in_own_process("a_resumed_job_keeps_the_title_of_the_job_it_resumed", &root) {
+            return;
+        }
+        // SAFETY: this process runs only this test, on this thread.
+        unsafe { std::env::set_var("XDG_STATE_HOME", root.join("state")) };
+        crate::state::add_title("old", "Plan player financials");
+        crate::agents::claude::carry_title("old", "new");
+        crate::agents::claude::carry_title("untitled", "other");
+        let titles = crate::state::titles();
+        assert_eq!(
+            titles.get("new").map(String::as_str),
+            Some("Plan player financials")
+        );
+        assert_eq!(titles.get("other"), None);
+    }
+
     #[cfg(unix)]
     /// ANB-25, and the base of ANB-29: `w` to another source, then `p`, as the
     /// Issues screen does: the job reads and starts the ticket in that source

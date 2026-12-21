@@ -1038,7 +1038,10 @@ fn send(args: &Value) -> Result<Value, Error> {
     let home = home_for(id)?;
     let session = resume_id(&home, id)
         .ok_or_else(|| Error::new(Code::NotFound, format!("no background job {id}")))?;
-    claude(&home, &["--bg", "--resume", &session, "--", message], None)?;
+    let out = claude(&home, &["--bg", "--resume", &session, "--", message], None)?;
+    if let Some(started) = attach_id(&out) {
+        carry_title(id, started);
+    }
     Ok(json!({ "delivered": true }))
 }
 
@@ -1095,7 +1098,16 @@ fn resume(args: &Value) -> Result<Value, Error> {
         .ok_or_else(|| Error::new(Code::Failed, "claude printed no session id"))?
         .to_string();
     confirm_in(&home, &started)?;
+    carry_title(&id, &started);
     Ok(json!({ "id": started, "resumed": id }))
+}
+
+/// Gives job `to`, which resumed job `from`'s conversation, `from`'s title,
+/// so it is not named after the message that resumed it.
+pub(crate) fn carry_title(from: &str, to: &str) {
+    if let Some(title) = crate::state::titles().get(from) {
+        crate::state::add_title(to, title);
+    }
 }
 
 /// Claude Code's lock on `pins.json`: a directory beside it, as the lock
