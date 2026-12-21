@@ -2522,14 +2522,13 @@ impl App {
         self.message = None;
     }
 
-    /// Gives `panel` the keys, and [3] In flight, the issue each tree is
-    /// on, its cursor on the line of the tree under [2]'s where it has one.
-    /// `ranked` goes on to Ranked by hand until the keys move again. While
+    /// Gives `panel` the keys, [3]'s In flight cursor on the line of the tree
+    /// under [2]'s where it has one. [3] keeps the list `ranked` or a click
+    /// on its title last picked, In flight or Ranked, as the keys move. While
     /// [3] has them, [1] shows the issue under its cursor, as it shows [2]'s
     /// tree, and goes back to the tab it had once they leave.
     pub fn focus_panel(&mut self, panel: Panel) {
         if panel != self.panel {
-            self.listing = Listing::InFlight;
             if panel == Panel::Issues {
                 if let Some(at) = self.flight_of_window_tree() {
                     self.flight_at = at;
@@ -9429,7 +9428,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn three_opens_in_flight_r_goes_between_the_lists_and_two_shows_in_flight() {
+    fn three_opens_in_flight_r_goes_between_the_lists_and_the_list_stays_as_picked() {
         let mut app = on_linear();
         press(&mut app, KeyCode::Char('2'));
         assert_eq!(app.listing, Listing::InFlight, "[2] shows In flight");
@@ -9442,14 +9441,9 @@ pub(crate) mod tests {
         press(&mut app, KeyCode::Char('r'));
         press(&mut app, KeyCode::Char('4'));
         press(&mut app, KeyCode::Char('3'));
-        assert_eq!(
-            app.listing,
-            Listing::InFlight,
-            "back on [3], In flight first"
-        );
-        press(&mut app, KeyCode::Char('r'));
+        assert_eq!(app.listing, Listing::Ranked, "back on [3], Ranked kept");
         press(&mut app, KeyCode::Char('2'));
-        assert_eq!(app.listing, Listing::InFlight);
+        assert_eq!(app.listing, Listing::Ranked, "[2] keeps it too");
     }
 
     /// While [3] has the keys, [1] shows the issue under its cursor and
