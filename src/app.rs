@@ -782,10 +782,8 @@ pub struct App {
     /// The tree treetop was started in. Returning or destroying it would kill
     /// the shell standing in it, so it is never a target.
     pub here: Option<PathBuf>,
-    /// treetop runs inside tmux, so an agent in a pane can be switched to.
-    pub is_in_tmux: bool,
     /// Every port this machine shares, by port: how far it reaches and the
-    /// address it is reached at, as the PORTS column marks them and `Q`
+    /// address it is reached at, as [4] Info's ports row marks them and `Q`
     /// draws them. A share outlives treetop, so these are read back, never
     /// remembered.
     pub shares: HashMap<u16, Shared>,
@@ -815,8 +813,6 @@ pub struct App {
     pub phone: Option<Phone>,
     /// The scratch chats `C` lists, while the list is open.
     pub scratch_menu: Option<ScratchMenu>,
-    /// Where scratch chats run, whose reports are nobody's news.
-    pub scratch_root: Option<PathBuf>,
     /// The pool's base branch, which trees are cut from unless one is
     /// chosen.
     pub base: Option<String>,
@@ -915,9 +911,6 @@ pub struct App {
     /// one has its keys and treetop can read it: one question, one choice.
     /// main reads it off the chat's screen each pass.
     pub dialog: Option<Vec<String>>,
-    /// What each panel's cursor was on.
-    /// The window's chat shows a draft in its input box, as last drawn.
-    pub is_draft_shown: bool,
     /// The issues the trees work on, for [3] Issues and the issue tab.
     pub tree_issues: TreeIssues,
     /// What [3] lists.

@@ -510,7 +510,9 @@ fn run(
     let mut updating: Option<mpsc::Receiver<Result<String, String>>> = None;
     loop {
         while let Ok(update) = refresher.updates.try_recv() {
-            is_stale = true;
+            // Processes come every tick, as they carry the check for a newer
+            // build; they redraw only when they change what is shown.
+            is_stale |= !matches!(update, Update::Processes(_));
             match update {
                 Update::ListingStarted => app.start_listing(),
                 Update::Listing(Ok(listing)) => app.set_trees(listing),
@@ -519,8 +521,16 @@ fn run(
                     app.error = Some(format!("{err:#}"));
                 }
                 Update::Processes(processes) => {
+                    let was = app
+                        .trees
+                        .iter()
+                        .map(|t| t.processes.clone())
+                        .collect::<Vec<_>>();
                     app.apply_processes(&processes);
-                    app.replaced = update::is_replaced();
+                    let replaced = update::is_replaced();
+                    is_stale |= replaced != app.replaced
+                        || app.trees.iter().map(|t| &t.processes).ne(was.iter());
+                    app.replaced = replaced;
                 }
                 Update::Work(work) => app.apply_work(&work),
                 Update::Reports(reports) => {
@@ -896,7 +906,7 @@ fn run(
             }
             app.set_shared(share.port, shared);
             sharing = None;
-            // The PORTS column marks what is shared, so it reads it back
+            // [4] Info's ports row marks what is shared, so it reads it back
             // rather than waiting out the tick.
             refresher.refresh_shares();
             is_stale = true;
@@ -1051,12 +1061,6 @@ fn run(
                         .then(|| serve::answer::choices(&text))
                         .flatten()
                 });
-            // Or a draft in its box, which Enter sends.
-            app.is_draft_shown = chats
-                .open()
-                .filter(|c| app.is_window_focused && is_window_chat(c, app))
-                .and_then(|c| Some(chat::input(&c.screen().contents(), c.hints()?)))
-                .is_some_and(|input| matches!(input, chat::Input::Holding(_)));
             term.draw(|frame| ui::draw(frame, app, chats.open(), issues.as_ref()))?;
             is_stale = false;
             drawn_at = Instant::now();
@@ -1482,10 +1486,8 @@ fn show(
         std::env::set_current_dir(&checkout)?;
         workspaces::record(&checkout);
         let mut app = App::new(here.take());
-        app.is_in_tmux = tmux::is_inside();
         app.checkout = checkout.clone();
         app.user = branch::user();
-        app.scratch_root = scratch::root();
         if let Some(file) = state::asked_file(&checkout) {
             app.keep_asked_in(file);
         }

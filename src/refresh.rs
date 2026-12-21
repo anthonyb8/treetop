@@ -22,8 +22,8 @@
 //! change, as an agent's fetch or push moves them.
 //!
 //! A sixth reads which ports are shared with the phone or the internet,
-//! every SHARES and whenever `p` or `P` has just changed one, so the PORTS
-//! column marks them.
+//! every SHARES and whenever `p` or `P` has just changed one, so [4] Info's ports
+//! row marks them.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -286,6 +286,15 @@ struct Kicks<'a> {
     main_busy: &'a AtomicBool,
 }
 
+/// The fast clock's updates as last sent.
+#[derive(Default)]
+struct Sent {
+    sidecars: Option<HashMap<PathBuf, Sidecar>>,
+    agents: Option<HashMap<PathBuf, Vec<Agent>>>,
+    reports: Option<Vec<Report>>,
+    work: Option<HashMap<PathBuf, Option<Work>>>,
+}
+
 fn fast(
     checkout: &std::path::Path,
     updates: &Sender<Update>,
@@ -294,12 +303,16 @@ fn fast(
     trees: &Mutex<Vec<Tree>>,
 ) {
     let mut seen = None;
+    let mut seen_mark: Option<String> = None;
     let mut tick: u32 = 0;
     let mut watcher = Watcher::new();
     let mut reports = reports::Reader::default();
     // The latest git counts of every held tree, so a tree that is not read
     // again keeps its counts and an unpushed-only read keeps its changed count.
     let mut work: HashMap<PathBuf, Option<Work>> = HashMap::new();
+    // What was last sent of each, so an update the screen already has is
+    // not sent again: each one costs the screen a redraw.
+    let mut last = Sent::default();
     loop {
         if !paused.load(Ordering::Relaxed) {
             let known = trees.lock().unwrap_or_else(PoisonError::into_inner).clone();
@@ -322,13 +335,25 @@ fn fast(
                     // Sent before git runs, which takes seconds across a
                     // pool on its first read: they decide each tree's group
                     // and place in it, which the list must not wait on.
-                    sent = updates
-                        .send(Update::Sidecars(sidecars))
-                        .and_then(|()| updates.send(Update::Agents(agents)))
-                        .and_then(|()| updates.send(Update::Reports(reports.read())));
+                    if last.sidecars.as_ref() != Some(&sidecars) {
+                        last.sidecars = Some(sidecars.clone());
+                        sent = sent.and_then(|()| updates.send(Update::Sidecars(sidecars)));
+                    }
+                    if last.agents.as_ref() != Some(&agents) {
+                        last.agents = Some(agents.clone());
+                        sent = sent.and_then(|()| updates.send(Update::Agents(agents)));
+                    }
+                    let read = reports.read();
+                    if last.reports.as_ref() != Some(&read) {
+                        last.reports = Some(read.clone());
+                        sent = sent.and_then(|()| updates.send(Update::Reports(read)));
+                    }
                     work.extend(live::work(watcher.take(&known, &work)));
                     work.retain(|path, _| known.iter().any(|t| t.is_held() && t.path == *path));
-                    sent = sent.and_then(|()| updates.send(Update::Work(work.clone())));
+                    if last.work.as_ref() != Some(&work) {
+                        last.work = Some(work.clone());
+                        sent = sent.and_then(|()| updates.send(Update::Work(work.clone())));
+                    }
                 }
                 sent = sent.and_then(|()| updates.send(Update::Processes(processes)));
                 if sent.is_err() {
@@ -336,11 +361,17 @@ fn fast(
                 }
                 tick = tick.wrapping_add(1);
             }
-            let worktrees = live::worktrees(checkout);
-            if seen.is_some() && worktrees != seen && kicks.listing.send(()).is_err() {
-                return;
+            // git only when its files say a worktree changed, since running
+            // it every FAST was most of what treetop cost while idle.
+            let mark = live::worktrees_mark(checkout);
+            if mark.is_none() || mark != seen_mark {
+                seen_mark = mark;
+                let worktrees = live::worktrees(checkout);
+                if seen.is_some() && worktrees != seen && kicks.listing.send(()).is_err() {
+                    return;
+                }
+                seen = worktrees;
             }
-            seen = worktrees;
         }
         thread::sleep(FAST);
     }
@@ -428,10 +459,21 @@ fn shares_clock(updates: &Sender<Update>, kicks: &Receiver<()>, paused: &AtomicB
             let listing = config::load()
                 .map(|config| config.shares)
                 .unwrap_or_default();
-            if let Ok(shares) = phone::shares(&listing)
-                && updates.send(Update::Shares(shares)).is_err()
-            {
-                return;
+            match phone::shares(&listing) {
+                Ok(shares) => {
+                    if updates.send(Update::Shares(shares)).is_err() {
+                        return;
+                    }
+                }
+                // Not installed, or not runnable: asked again only once
+                // `p` or `P` kicks, rather than failing every SHARES.
+                Err(why) if why.starts_with("could not run") => {
+                    if kicks.recv().is_err() {
+                        return;
+                    }
+                    continue;
+                }
+                Err(_) => {}
             }
         }
         if let Err(RecvTimeoutError::Disconnected) = kicks.recv_timeout(SHARES) {
@@ -440,8 +482,6 @@ fn shares_clock(updates: &Sender<Update>, kicks: &Receiver<()>, paused: &AtomicB
     }
 }
 
-/// Asks how much of the plan is used, every USAGE while treetop is not
-/// paused, until treetop moves on.
 /// Reads keel's runs until treetop moves on, or stops at once where keel is
 /// not installed.
 fn runs_clock(updates: &Sender<Update>, paused: &AtomicBool) {
@@ -457,6 +497,8 @@ fn runs_clock(updates: &Sender<Update>, paused: &AtomicBool) {
     }
 }
 
+/// Asks how much of the plan is used, every USAGE while treetop is not
+/// paused, until treetop moves on.
 fn usage_clock(updates: &Sender<Update>, stopped: &Receiver<()>, paused: &AtomicBool) {
     loop {
         if !paused.load(Ordering::Relaxed) && updates.send(Update::Usage(agents::usage())).is_err()
