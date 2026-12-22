@@ -381,10 +381,94 @@ fn failed(message: impl Into<String>) -> Error {
     Error::new(Code::Failed, message)
 }
 
+/// The repository `gh` would pick in `dir`, as `HOST/OWNER/REPO`, read from
+/// git's config once per directory: without it every `gh` call runs git
+/// twice to find it. None where it cannot tell, which leaves `gh` to.
+fn repo_of(dir: &Path) -> Option<String> {
+    static KNOWN: std::sync::Mutex<
+        Option<std::collections::HashMap<std::path::PathBuf, Option<String>>>,
+    > = std::sync::Mutex::new(None);
+    let mut known = KNOWN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    known
+        .get_or_insert_with(std::collections::HashMap::new)
+        .entry(dir.to_path_buf())
+        .or_insert_with(|| {
+            let common = crate::pool::common_dir(&crate::pool::git_dir(dir)?);
+            gh_repo(&std::fs::read_to_string(common.join("config")).ok()?)
+        })
+        .clone()
+}
+
+/// The remote `gh` resolves to from a git `config`: the one `gh repo
+/// set-default` marked, else `upstream`, `github` or `origin`, as `gh` does.
+fn gh_repo(config: &str) -> Option<String> {
+    let mut remotes: Vec<(String, String, Option<String>)> = Vec::new();
+    for line in config.lines().map(str::trim) {
+        if let Some(name) = line
+            .strip_prefix("[remote \"")
+            .and_then(|r| r.strip_suffix("\"]"))
+        {
+            remotes.push((name.to_string(), String::new(), None));
+        } else if line.starts_with('[') {
+            remotes.push((String::new(), String::new(), None));
+        } else if let (Some(remote), Some((key, value))) =
+            (remotes.last_mut(), line.split_once('='))
+        {
+            match key.trim() {
+                "url" => remote.1 = value.trim().to_string(),
+                "gh-resolved" => remote.2 = Some(value.trim().to_string()),
+                _ => {}
+            }
+        }
+    }
+    remotes.retain(|(name, url, _)| !name.is_empty() && !url.is_empty());
+    if let Some((_, url, Some(resolved))) = remotes.iter().find(|r| r.2.is_some()) {
+        let host = repo_path(url)?.0;
+        return Some(match resolved.as_str() {
+            "base" => {
+                let (host, path) = repo_path(url)?;
+                format!("{host}/{path}")
+            }
+            named if named.contains('/') => format!("{host}/{named}"),
+            _ => return None,
+        });
+    }
+    ["upstream", "github", "origin"]
+        .iter()
+        .find_map(|want| remotes.iter().find(|r| r.0 == *want))
+        .and_then(|(_, url, _)| repo_path(url))
+        .map(|(host, path)| format!("{host}/{path}"))
+}
+
+/// A remote URL's host and `owner/repo`, for https, ssh and scp-like URLs.
+fn repo_path(url: &str) -> Option<(String, String)> {
+    let schemed = ["https://", "http://", "ssh://"]
+        .iter()
+        .find_map(|scheme| url.strip_prefix(scheme));
+    let rest = schemed.unwrap_or(url);
+    let rest = rest.rsplit_once('@').map_or(rest, |(_, r)| r);
+    // A URL with a scheme ends its host, and any port, at `/`; an scp-like
+    // `host:owner/repo` at `:`.
+    let (host, path) = if schemed.is_some() {
+        rest.split_once('/')?
+    } else {
+        rest.split_once(':')?
+    };
+    let path = path.trim_start_matches('/').trim_end_matches('/');
+    let path = path.strip_suffix(".git").unwrap_or(path);
+    let host = host.split(':').next()?;
+    (path.split('/').count() == 2 && !host.is_empty()).then(|| (host.to_string(), path.to_string()))
+}
+
 /// Runs `gh` with `args` in `dir` and returns what it printed.
 fn gh(dir: &Path, args: &[&str]) -> Result<String, Error> {
     let mut command = Command::new("gh");
     command.args(args).current_dir(dir);
+    if let Some(repo) = repo_of(dir) {
+        command.env("GH_REPO", repo);
+    }
     let ran = child::run(&mut command, None, GH_LIMIT).map_err(|err| {
         Error::new(
             Code::Unavailable,
@@ -1108,6 +1192,24 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+
+    #[test]
+    fn gh_resolves_the_default_remote_else_upstream_else_origin() {
+        let config = |extra: &str| {
+            format!(
+                "[core]\n\tbare = false\n[remote \"origin\"]\n\turl = https://github.com/me/fork.git\n{extra}\
+                 [remote \"upstream\"]\n\turl = git@github.com:them/app.git\n[branch \"main\"]\n\tremote = origin\n"
+            )
+        };
+        assert_eq!(gh_repo(&config("")).as_deref(), Some("github.com/them/app"));
+        assert_eq!(
+            gh_repo(&config("\tgh-resolved = base\n")).as_deref(),
+            Some("github.com/me/fork")
+        );
+        let lone = "[remote \"origin\"]\n\turl = ssh://git@ghe.example.com:22/team/tool\n";
+        assert_eq!(gh_repo(lone).as_deref(), Some("ghe.example.com/team/tool"));
+        assert_eq!(gh_repo("[core]\n\tbare = false\n"), None);
+    }
 
     /// PRs as `gh pr list --json` printed them, one per stage.
     const LISTED: &str = r#"[

@@ -253,8 +253,14 @@ impl Watcher {
         if let Some(old) = self.trees.remove(&tree.path) {
             self.unwatch(&old);
         }
+        // Without inotify, as on Windows, listing the tracked dirs would
+        // run git for nothing.
+        let Some(inotify) = self.fd() else {
+            self.polled.insert(tree.path.clone());
+            return;
+        };
         let dirs = tracked_dirs(&tree.path).zip(pool::git_dir(&tree.path));
-        let (Some(inotify), Some((dirs, git_dir))) = (self.fd(), dirs) else {
+        let Some((dirs, git_dir)) = dirs else {
             self.polled.insert(tree.path.clone());
             return;
         };

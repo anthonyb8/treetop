@@ -22,8 +22,8 @@
 //! change, as an agent's fetch or push moves them.
 //!
 //! A sixth reads which ports are shared with the phone or the internet,
-//! every SHARES and whenever `p` or `P` has just changed one, so the PORTS
-//! column marks them.
+//! every SHARES and whenever `p` or `P` has just changed one, so [4] Info's ports
+//! row marks them.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -294,6 +294,7 @@ fn fast(
     trees: &Mutex<Vec<Tree>>,
 ) {
     let mut seen = None;
+    let mut seen_mark: Option<String> = None;
     let mut tick: u32 = 0;
     let mut watcher = Watcher::new();
     let mut reports = reports::Reader::default();
@@ -336,11 +337,17 @@ fn fast(
                 }
                 tick = tick.wrapping_add(1);
             }
-            let worktrees = live::worktrees(checkout);
-            if seen.is_some() && worktrees != seen && kicks.listing.send(()).is_err() {
-                return;
+            // git only when its files say a worktree changed, since running
+            // it every FAST was most of what treetop cost while idle.
+            let mark = live::worktrees_mark(checkout);
+            if mark.is_none() || mark != seen_mark {
+                seen_mark = mark;
+                let worktrees = live::worktrees(checkout);
+                if seen.is_some() && worktrees != seen && kicks.listing.send(()).is_err() {
+                    return;
+                }
+                seen = worktrees;
             }
-            seen = worktrees;
         }
         thread::sleep(FAST);
     }
@@ -428,10 +435,21 @@ fn shares_clock(updates: &Sender<Update>, kicks: &Receiver<()>, paused: &AtomicB
             let listing = config::load()
                 .map(|config| config.shares)
                 .unwrap_or_default();
-            if let Ok(shares) = phone::shares(&listing)
-                && updates.send(Update::Shares(shares)).is_err()
-            {
-                return;
+            match phone::shares(&listing) {
+                Ok(shares) => {
+                    if updates.send(Update::Shares(shares)).is_err() {
+                        return;
+                    }
+                }
+                // Not installed, or not runnable: asked again only once
+                // `p` or `P` kicks, rather than failing every SHARES.
+                Err(why) if why.starts_with("could not run") => {
+                    if kicks.recv().is_err() {
+                        return;
+                    }
+                    continue;
+                }
+                Err(_) => {}
             }
         }
         if let Err(RecvTimeoutError::Disconnected) = kicks.recv_timeout(SHARES) {
@@ -440,8 +458,6 @@ fn shares_clock(updates: &Sender<Update>, kicks: &Receiver<()>, paused: &AtomicB
     }
 }
 
-/// Asks how much of the plan is used, every USAGE while treetop is not
-/// paused, until treetop moves on.
 /// Reads keel's runs until treetop moves on, or stops at once where keel is
 /// not installed.
 fn runs_clock(updates: &Sender<Update>, paused: &AtomicBool) {
@@ -457,6 +473,8 @@ fn runs_clock(updates: &Sender<Update>, paused: &AtomicBool) {
     }
 }
 
+/// Asks how much of the plan is used, every USAGE while treetop is not
+/// paused, until treetop moves on.
 fn usage_clock(updates: &Sender<Update>, stopped: &Receiver<()>, paused: &AtomicBool) {
     loop {
         if !paused.load(Ordering::Relaxed) && updates.send(Update::Usage(agents::usage())).is_err()

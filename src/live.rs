@@ -219,11 +219,75 @@ fn work_in(dir: &Path, check: Check) -> Option<Work> {
         Check::Full => Work::of_status(&pool::git(dir, &["status", "--porcelain"])?),
         Check::Unpushed(known) => known,
     };
-    let unpushed = pool::git(dir, &["rev-list", "--count", "HEAD", "--not", "--remotes"])?
+    let unpushed = unpushed(dir)?;
+    Some(Work { unpushed, ..files })
+}
+
+/// How long a tree's unpushed count is kept while its refs look unchanged.
+const UNPUSHED_KEPT: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// A tree's refs mark, its unpushed count and when that was counted.
+type Counted = (String, usize, std::time::Instant);
+
+static UNPUSHED: std::sync::Mutex<Option<HashMap<PathBuf, Counted>>> = std::sync::Mutex::new(None);
+
+/// The commits on HEAD that no remote branch has: counted again only once
+/// `refs_mark` changes, or after UNPUSHED_KEPT, since `rev-list` was half of
+/// what each held tree cost every few seconds.
+fn unpushed(dir: &Path) -> Option<usize> {
+    let mark = refs_mark(dir);
+    let mut kept = UNPUSHED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let kept = kept.get_or_insert_with(HashMap::new);
+    if let (Some(mark), Some((was, count, at))) = (&mark, kept.get(dir))
+        && mark == was
+        && at.elapsed() < UNPUSHED_KEPT
+    {
+        return Some(*count);
+    }
+    let count = pool::git(dir, &["rev-list", "--count", "HEAD", "--not", "--remotes"])?
         .trim()
         .parse()
         .ok()?;
-    Some(Work { unpushed, ..files })
+    match mark {
+        Some(mark) => kept.insert(dir.to_path_buf(), (mark, count, std::time::Instant::now())),
+        None => kept.remove(dir),
+    };
+    Some(count)
+}
+
+/// What `rev-list --count HEAD --not --remotes` depends on, read from git's
+/// files: HEAD, the commit of its branch, each remote's copy of that branch,
+/// and when `packed-refs` and `FETCH_HEAD` last changed. None where it
+/// cannot be read, which counts afresh.
+fn refs_mark(dir: &Path) -> Option<String> {
+    let git_dir = pool::git_dir(dir)?;
+    let common = pool::common_dir(&git_dir);
+    let read = |path: PathBuf| fs::read_to_string(path).unwrap_or_default();
+    let changed = |path: PathBuf| {
+        fs::metadata(path)
+            .and_then(|m| m.modified())
+            .map(|t| format!("{t:?}"))
+            .unwrap_or_default()
+    };
+    let head = read(git_dir.join("HEAD"));
+    let mut mark = format!(
+        "{head}|{}|{}",
+        changed(common.join("packed-refs")),
+        changed(common.join("FETCH_HEAD"))
+    );
+    if let Some(branch) = head.trim().strip_prefix("ref: refs/heads/") {
+        mark.push_str(&read(common.join("refs/heads").join(branch)));
+        for remote in fs::read_dir(common.join("refs/remotes"))
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            mark.push_str(&read(remote.path().join(branch)));
+        }
+    }
+    Some(mark)
 }
 
 /// Git state for each tree in `checks`, read as far as its check says, in
@@ -252,6 +316,41 @@ pub fn work(checks: Vec<(PathBuf, Check)>) -> HashMap<PathBuf, Option<Work>> {
 /// tells treetop when the slow pool listing is worth running.
 pub fn worktrees(checkout: &Path) -> Option<String> {
     pool::git(checkout, &["worktree", "list", "--porcelain"]).map(|list| without_heads(&list))
+}
+
+/// What `worktrees` would say, read from git's files without running it:
+/// each worktree's git dir pointer, the branch its HEAD names (not the commit
+/// a detached one is on), and whether it is locked. It changes exactly when a
+/// tree is added, removed, moved, locked or put on another branch, so the
+/// fast clock runs `worktrees` only then; None outside a repository.
+pub fn worktrees_mark(checkout: &Path) -> Option<String> {
+    let common = pool::common_dir(&pool::git_dir(checkout)?);
+    let branch = |head: &Path| {
+        let head = fs::read_to_string(head).unwrap_or_default();
+        match head.trim().strip_prefix("ref:") {
+            Some(name) => name.trim().to_string(),
+            None => "detached".to_string(),
+        }
+    };
+    let mut mark = branch(&common.join("HEAD"));
+    let mut trees: Vec<_> = fs::read_dir(common.join("worktrees"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .collect();
+    trees.sort();
+    for tree in trees {
+        let gitdir = fs::read_to_string(tree.join("gitdir")).unwrap_or_default();
+        let locked = tree.join("locked").exists();
+        mark.push_str(&format!(
+            "\n{}|{}|{}|{locked}",
+            tree.display(),
+            gitdir.trim(),
+            branch(&tree.join("HEAD"))
+        ));
+    }
+    Some(mark)
 }
 
 /// `git worktree list --porcelain` without its `HEAD <commit>` lines: a commit
@@ -325,6 +424,39 @@ mod tests {
         .map(PathBuf::from)
         .to_vec();
         assert_eq!(ports(links, &listening), [5223, 8080]);
+    }
+
+    #[test]
+    fn the_worktree_mark_moves_with_a_new_tree_or_branch_but_not_a_commit() {
+        let repo = std::env::temp_dir().join(format!("treetop-mark-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&repo);
+        fs::create_dir_all(&repo).unwrap();
+        let git = |args: &[&str]| {
+            let ok = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(args)
+                .output()
+                .unwrap()
+                .status
+                .success();
+            assert!(ok, "git {args:?}");
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "one"]);
+        let first = worktrees_mark(&repo).unwrap();
+        git(&["commit", "-q", "--allow-empty", "-m", "two"]);
+        assert_eq!(worktrees_mark(&repo).unwrap(), first, "a commit");
+        let tree = repo.with_extension("tree");
+        let _ = fs::remove_dir_all(&tree);
+        git(&["worktree", "add", "-q", "-b", "x", tree.to_str().unwrap()]);
+        let added = worktrees_mark(&repo).unwrap();
+        assert_ne!(added, first, "a new tree");
+        git(&["-C", tree.to_str().unwrap(), "switch", "-q", "-c", "y"]);
+        assert_ne!(worktrees_mark(&repo).unwrap(), added, "a new branch");
+        let _ = fs::remove_dir_all(&tree);
+        let _ = fs::remove_dir_all(&repo);
     }
 
     #[test]

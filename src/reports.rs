@@ -311,24 +311,10 @@ impl Reader {
     }
 }
 
-/// Seconds since the epoch of an RFC 3339 stamp in UTC, as Claude Code writes
+/// Seconds since the epoch of an RFC 3339 stamp, as Claude Code writes
 /// them (`2026-10-14T00:28:12.336Z`). Anything else is None.
 pub fn unix(stamp: &str) -> Option<i64> {
-    let stamp = stamp.strip_suffix('Z')?;
-    let (date, time) = stamp.split_once('T')?;
-    let mut date = date.splitn(3, '-').map(|p| p.parse::<i64>().ok());
-    let (year, month, day) = (date.next()??, date.next()??, date.next()??);
-    let time = time.split('.').next()?;
-    let mut time = time.splitn(3, ':').map(|p| p.parse::<i64>().ok());
-    let (hour, minute, second) = (time.next()??, time.next()??, time.next()??);
-    // Days from the civil date, after Howard Hinnant's `days_from_civil`.
-    let year = if month <= 2 { year - 1 } else { year };
-    let era = year.div_euclid(400);
-    let year_of_era = year - era * 400;
-    let day_of_year = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
-    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
-    let days = era * 146_097 + day_of_era - 719_468;
-    Some(days * 86_400 + hour * 3_600 + minute * 60 + second)
+    crate::pool::seconds(stamp).and_then(|secs| i64::try_from(secs).ok())
 }
 
 /// `HH:MM` in local time.

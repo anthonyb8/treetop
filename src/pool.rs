@@ -134,8 +134,6 @@ impl Tree {
     }
 }
 
-/// The tree `dir` is in. A tree can sit inside another, as a worktree under
-/// the main checkout does, so the deepest one that contains it wins.
 /// Seconds since the epoch of `time`, an RFC 3339 time as treehouse writes
 /// it: `2026-10-17T12:00:00.929051246-04:00`, or ending in `Z`.
 pub fn seconds(time: &str) -> Option<u64> {
@@ -168,6 +166,8 @@ pub fn seconds(time: &str) -> Option<u64> {
     u64::try_from(days * 86_400 + h * 3_600 + min * 60 + s - offset).ok()
 }
 
+/// The tree `dir` is in. A tree can sit inside another, as a worktree under
+/// the main checkout does, so the deepest one that contains it wins.
 pub fn holding<'a>(trees: &'a [Tree], dir: &Path) -> Option<&'a Tree> {
     trees
         .iter()

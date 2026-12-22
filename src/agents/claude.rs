@@ -348,7 +348,7 @@ fn is_tool_call(part: &Value) -> bool {
 
 /// A transcript's timestamp in seconds since the epoch.
 fn secs(at: &str) -> Option<u64> {
-    crate::reports::unix(at).and_then(|secs| u64::try_from(secs).ok())
+    crate::pool::seconds(at)
 }
 
 /// When the session last called a tool of its own in `tail`, in seconds

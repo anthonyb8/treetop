@@ -10,7 +10,7 @@
 //! unshare`, takes it down again.
 //!
 //! Which ports are shared either way is read back from the shares command,
-//! `tether shares` unless the config names another, so the PORTS column
+//! `tether shares` unless the config names another, so [4] Info's ports row
 //! marks them whoever shared them and whenever: a share outlives treetop,
 //! since it lives in Tailscale, not here.
 
@@ -36,7 +36,7 @@ const DEFAULT_UNPUBLISH: &[&str] = &["tether", "unshare"];
 const DEFAULT_SHARES: &[&str] = &["tether", "shares"];
 
 /// How long the shares command has to list them. It only reads Tailscale's
-/// serve config, so it answers at once or not at all; the PORTS column waits
+/// serve config, so it answers at once or not at all; [4] Info's ports row waits
 /// on nothing.
 const LISTING: Duration = Duration::from_secs(5);
 
