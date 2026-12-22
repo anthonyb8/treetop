@@ -1053,8 +1053,10 @@ fn run(
         is_stale = true;
         let event = chat::as_high_f(chat::read_event(&mut queued)?, &app.keymap);
         // Over the window's chat while the panel has the keys, the wheel
-        // scrolls it and a click gives it the keys.
+        // scrolls it and a click gives it the keys. The Projects screen covers
+        // the window, so the mouse is its own there.
         if let &Event::Mouse(mouse) = &event
+            && !app.is_issues
             && !chat_has_keys(chats, app)
             && let Some(open) = chats.open_mut()
         {

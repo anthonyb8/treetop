@@ -948,6 +948,67 @@ esac
     let _ = fs::remove_dir_all(&root);
 }
 
+/// A click or the wheel on the Projects screen is that screen's, though a
+/// terminal is open in the window Trees left behind it.
+#[test]
+fn a_click_on_an_issue_is_not_the_terminals_open_on_trees() {
+    let Workspaces {
+        root,
+        started,
+        mut screen,
+    } = two_workspaces_with("issues-click", "", |root| {
+        let plugins = root.join("config/treetop/plugins");
+        fs::create_dir_all(&plugins).unwrap();
+        write_script(
+            &plugins.join("tix"),
+            r#"read -r request
+case "$request" in
+*'"describe"'*) echo '{"ok":true,"result":{"protocol":1,"name":"tix","kind":"tickets","ops":["list","get"]}}' ;;
+*'"ANB-90"'*) echo '{"ok":true,"result":{"id":"ANB-90","title":"Show the rail","state":"Todo","description":"Draw it as a rail."}}' ;;
+*'"ANB-91"'*) echo '{"ok":true,"result":{"id":"ANB-91","title":"Keep the rail","state":"Todo","description":"Keep it drawn."}}' ;;
+*) echo '{"ok":true,"result":{"tickets":[{"id":"ANB-90","title":"Show the rail","state":"Todo"},{"id":"ANB-91","title":"Keep the rail","state":"Todo"}]}}' ;;
+esac
+"#,
+        );
+        let here = root.join("here").canonicalize().unwrap();
+        fs::write(
+            root.join("config/treetop/config.toml"),
+            format!(
+                "[issues.tix]\nplugin = \"tix\"\nteam = \"ANB\"\n[repos.\"{}\"]\nissues = \"tix\"\n",
+                here.display()
+            ),
+        )
+        .unwrap();
+    });
+    screen.wait_for("tree 1's window", |text| text.contains("here-work"));
+    let opened = Instant::now();
+    while shells(&started).is_empty() {
+        assert!(
+            opened.elapsed() < Duration::from_secs(20),
+            "{}",
+            screen.text()
+        );
+        screen.press("]");
+        std::thread::sleep(Duration::from_millis(700));
+    }
+    screen.press("\t");
+    screen.wait_for("the list", |text| text.contains("Keep the rail"));
+    let text = screen.text();
+    let row = 1 + text
+        .lines()
+        .position(|l| l.contains("Keep the rail"))
+        .unwrap();
+    // Where Trees has its window, on the row of the second issue.
+    let click = format!("\x1b[<0;120;{row}M\x1b[<0;120;{row}m");
+    screen.press(&click);
+    screen.press(&click);
+    screen.wait_for("ANB-91 read", |text| {
+        text.contains("ANB-91 Keep the rail") && text.contains("Keep it drawn.")
+    });
+    drop(screen);
+    let _ = fs::remove_dir_all(&root);
+}
+
 /// ANB-106, ANB-166: the chat the palette starts is the one that opens,
 /// whichever planning chat the cursor is on, and what is typed next goes to
 /// it.
