@@ -30,6 +30,17 @@ pub fn said(app: &App, tree: &Tree) -> Option<Said> {
     judge(&placed(app, tree), tree, &app.trees)
 }
 
+/// What `agent`'s background command waits on, by its job's latest report:
+/// `CI`, `Mergify` or `a local run`.
+fn waits_on(app: &App, agent: &Agent) -> Option<&'static str> {
+    let job = agent.job.as_deref()?;
+    app.reports
+        .iter()
+        .filter(|r| r.job == job)
+        .max_by_key(|r| r.updated)?
+        .waits_on
+}
+
 /// The reports placed in `tree`, one of this workspace's, the assistant's
 /// left out.
 fn placed<'a>(app: &'a App, tree: &Tree) -> Vec<&'a Report> {
@@ -44,8 +55,9 @@ fn placed<'a>(app: &'a App, tree: &Tree) -> Vec<&'a Report> {
 /// agents, each report read by the running sessions in `live`. Each
 /// agent's newest report is its word. In order: an agent asking, by its report or at a prompt, needs
 /// you; else one whose report says it died is dead; else a busy lead keeps
-/// the tree working, whatever another agent reported; else a done report,
-/// or a lead idle after its turn, is done.
+/// the tree working, whatever another agent reported; else one whose turn
+/// ended with a command of its own still running is not done; else a done
+/// report, or a lead idle after its turn, is done.
 fn judge(reports: &[&Report], tree: &Tree, live: &[Tree]) -> Option<Said> {
     let mut newest: Vec<(&Report, State)> = Vec::new();
     for report in reports {
@@ -78,6 +90,9 @@ fn judge(reports: &[&Report], tree: &Tree, live: &[Tree]) -> Option<Said> {
     let latest = newest.iter().max_by_key(|(r, _)| r.updated);
     if let Some((_, State::Done)) = latest {
         return Some(Said::Done);
+    }
+    if latest.is_some_and(|(r, s)| *s == State::Working && r.waits_on.is_some()) {
+        return Some(Said::Other);
     }
     if lead.is_some_and(|a| a.status == Some(Status::Idle) && a.active_at.is_some()) {
         return Some(Said::Done);
@@ -127,13 +142,13 @@ impl Mark {
 
 /// A tree's row in [2] Trees and on the phone: its mark, the task it works
 /// on in words, and a second line only while it needs you, saying exactly
-/// what for.
+/// what for, or while its agent waits on CI, a merge or a local run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Row {
     pub mark: Mark,
     pub task: String,
-    /// `asks: <its question>`, `failed: <what failed>` or `ready to merge ·
-    /// <why>`.
+    /// `asks: <its question>`, `failed: <what failed>`, `ready to merge ·
+    /// <why>` or `waits on <what>`.
     pub line: Option<String>,
 }
 
@@ -149,7 +164,8 @@ pub fn row(app: &App, tree: &Tree) -> Row {
 
 /// `tree`'s mark and second line. An action treetop runs on it is the
 /// newest word on it; then an ask, by an agent or its PR; a failure, of its
-/// checks or of its agent's process; a merged PR; a busy lead agent working
+/// checks or of its agent's process; a merged PR; a lead agent waiting on a
+/// background command of its own, though its turn ended; a busy one working
 /// or, while its keel run is still understanding the task, planning; a PR
 /// approved; else idle, whether its agent finished its turn, stopped or
 /// there is none.
@@ -190,6 +206,12 @@ fn state(app: &App, tree: &Tree) -> (Mark, Option<String>) {
         return (Mark::Ready, None);
     }
     let lead = App::agents_of(tree).into_iter().next();
+    if let Some(on) = lead
+        .filter(|a| matches!(a.status, None | Some(Status::Idle)))
+        .and_then(|a| waits_on(app, a))
+    {
+        return (Mark::Working, Some(format!("waits on {on}")));
+    }
     if lead.is_some_and(|a| a.status == Some(Status::Busy)) {
         let is_planning = app
             .run_of(tree)
@@ -348,6 +370,7 @@ pub mod tests {
             dir: Some(PathBuf::from(dir)),
             updated: SystemTime::now() - Duration::from_secs(ago),
             steps: Vec::new(),
+            waits_on: None,
         }
     }
 
@@ -732,6 +755,37 @@ pub mod tests {
         );
         app.tree_issues = crate::tree_issues::tests::one_read();
         assert_eq!(task_of_seven(&app), "ANB-41 title");
+    }
+
+    /// A turn ended with a command of its own still running is neither done
+    /// nor idle: its row is at work and says what on, until that ends.
+    #[test]
+    fn a_session_waiting_on_its_background_command_says_on_what() {
+        let mut app = app();
+        let at = app.trees.iter().position(|t| t.name == "2").unwrap();
+        app.trees[at].agents[0].active_at = Some(1);
+        for (status, on, line) in [
+            (Some(Status::Idle), "CI", "waits on CI"),
+            (Some(Status::Idle), "Mergify", "waits on Mergify"),
+            (
+                Some(Status::Idle),
+                crate::reports::LOCAL_RUN,
+                "waits on a local run",
+            ),
+            (None, "CI", "waits on CI"),
+        ] {
+            let mut waiting = report("j2", "/pool/2/app", State::Working, "", 1);
+            waiting.waits_on = Some(on);
+            app.reports = vec![waiting];
+            app.trees[at].agents[0].status = status;
+            let row = row(&app, &app.trees[at]);
+            assert_eq!((row.mark, row.line.as_deref()), (Mark::Working, Some(line)));
+            assert_eq!(said(&app, &app.trees[at]), Some(Said::Other), "not done");
+        }
+        app.trees[at].agents[0].status = Some(Status::Idle);
+        app.reports[0].waits_on = None;
+        assert_eq!(said(&app, &app.trees[at]), Some(Said::Done), "it ended");
+        assert_eq!(row(&app, &app.trees[at]).mark, Mark::Idle);
     }
 
     /// An action treetop runs on a tree is the newest word on it: at work

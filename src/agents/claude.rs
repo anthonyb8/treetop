@@ -232,9 +232,9 @@ fn live_session(home: &Path, session: &Session, start: Option<u64>, dir: PathBuf
 }
 
 /// A session's status in the plugin protocol's words. Claude Code sets
-/// `shell` as a background turn ends, waiting on nobody, so it reads idle;
-/// any other word goes through as it is, and treetop reads one it does not
-/// know as no status, never as asking.
+/// `shell` as a background turn ends, waiting on nobody, so it reads idle, and
+/// its job's report says what it waits on; any other word goes through as it
+/// is, and treetop reads one it does not know as no status, never as asking.
 fn protocol_status(status: &str) -> String {
     match status {
         "shell" => "idle",
