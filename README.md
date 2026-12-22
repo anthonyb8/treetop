@@ -64,7 +64,7 @@ In flight lists each tree on an issue grouped by the issue's Linear project, A t
 It is drawn from the trees and the issue read above, so it asks no model, and an issue picked up from Ranked shows there at once.
 Enter, `l` or `P` on one gives [2] the keys, its cursor on that tree; a click on one shows the issue in the window, as on Ranked, where the same keys change it.
 The bottom bar lists those keys whenever an issue has them.
-Ranked lists the issues assigned to you and those assigned to no one that nobody has started, in triage, the backlog or to do, in the order a model would start them: each with its rank, its priority, the tree on it or `unassigned`, and a few words on why.
+Ranked lists the issues assigned to you and those assigned to no one that nobody has started, in triage, the backlog or to do, in the order a model would start them: each with its rank, its project in a column (`–` for none, and no column when none of them is in one), its priority, the tree on it or `unassigned`, and a few words on why.
 One that waits on an issue not done is marked `⊘` and says which in place of why, with the blocker's status when it is in hand, begun or in a tree here, such as `waits on ANB-205 (In Development)`.
 The order comes from `claude -p` with Sonnet, with no tools and none of your settings, given each issue's title, status, priority, labels, project, cycle, assignee and what blocks it, but not its description; when it cannot answer, the issues are listed by priority and the panel says why.
 Whatever it answers, yours come before the unassigned ones of their priority, bugs included, the blocked ones go last, each after what blocks it, and one it leaves out goes in by its priority.

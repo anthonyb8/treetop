@@ -1212,8 +1212,8 @@ fn flight_list(
 
 /// [3] Ranked's lines, and the line of each that is an issue's, by its
 /// place: what to start next, in the model's order, each with its rank,
-/// priority, the tree on it or `unassigned`, its title and why, or what
-/// blocks it.
+/// its project in a column, priority, the tree on it or `unassigned`, its
+/// title and why, or what blocks it.
 fn ranked_list(
     app: &App,
     width: usize,
@@ -1232,14 +1232,29 @@ fn ranked_list(
         ));
     }
     let mut places = vec![None; lines.len()];
-    for (at, ranked) in ranking.issues.iter().enumerate() {
-        // As a change made here left it, until it is ranked again.
-        let issue = app
-            .tree_issues
-            .issue(&ranked.key())
-            .unwrap_or(&ranked.issue);
+    // As a change made here left it, until it is ranked again.
+    let issues: Vec<&linear::Issue> = ranking
+        .issues
+        .iter()
+        .map(|r| app.tree_issues.issue(&r.key()).unwrap_or(&r.issue))
+        .collect();
+    // The projects in a column as wide as the longest, up to a sixth of the
+    // panel; none where no issue is in one.
+    let project_width = issues
+        .iter()
+        .filter_map(|issue| issue.project.as_deref())
+        .map(|name| Line::raw(name).width())
+        .max()
+        .map(|longest| longest.min((width / 6).max(8)));
+    for (at, (ranked, issue)) in ranking.issues.iter().zip(issues).enumerate() {
         let is_blocked = !ranked.blocked_by.is_empty();
         let mut spans = vec![Span::styled(format!(" {:>2} ", at + 1), fg(t.muted))];
+        if let Some(column) = project_width {
+            let name = fit(issue.project.as_deref().unwrap_or("–"), column);
+            let pad = column.saturating_sub(Line::raw(name.as_str()).width()) + 1;
+            spans.push(Span::styled(name, fg(t.special)));
+            spans.push(Span::raw(" ".repeat(pad)));
+        }
         if is_blocked {
             spans.push(Span::styled("⊘ ", fg(t.danger)));
         }
@@ -9467,12 +9482,12 @@ mod panels_tests {
         assert!(shown.contains("│ Ranked 3 · ranked 0s ago"), "{shown}");
         let rows = panel_rows(&screen(&app, 300, 46), "[3] In flight");
         assert!(
-            rows[0].contains(" 1 ANB-41") && rows[0].contains("tree 4"),
+            rows[0].contains(" 1 Inbox ANB-41") && rows[0].contains("tree 4"),
             "{shown}"
         );
         // A blocker in a tree here says its status.
         assert!(
-            rows[1].contains(" 2 ⊘ ANB-77") && rows[1].contains("waits on ANB-41 (In Development)"),
+            rows[1].contains(" 2 Inbox ⊘ ANB-77") && rows[1].contains("waits on ANB-41 (In Dev"),
             "{shown}"
         );
         // One no one has begun is named alone.
@@ -9487,6 +9502,50 @@ mod panels_tests {
                 .contains("[3] In flight 1 │ Ranked 3 ")
         );
         assert_eq!(app.shown_issue().unwrap().id, "ANB-41");
+    }
+
+    #[test]
+    fn ranked_has_its_issues_projects_in_a_column() {
+        let mut app = ranked();
+        // Read with no tree's issue, so each shows its project as ranked.
+        app.tree_issues = Default::default();
+        let names = [Some("Auth"), None, Some("Notifications and reminders")];
+        for (ranked, name) in app.ranking.issues.iter_mut().zip(names) {
+            ranked.issue.project = name.map(Into::into);
+        }
+        let lines = |app: &App| -> Vec<String> {
+            super::ranked_list(app, 80, false)
+                .0
+                .iter()
+                .map(ToString::to_string)
+                .collect()
+        };
+        let shown = lines(&app);
+        assert!(
+            shown[0].starts_with("  1 Auth          ANB-41 "),
+            "{shown:?}"
+        );
+        assert!(
+            shown[1].starts_with("  2 –             ⊘ ANB-77 "),
+            "{shown:?}"
+        );
+        assert!(shown[2].starts_with("  3 Notificatio"), "{shown:?}");
+        assert!(
+            shown[2].contains("… ⊘ ANB-78 "),
+            "a long name is cut: {shown:?}"
+        );
+        for ranked in &mut app.ranking.issues {
+            ranked.issue.project = None;
+        }
+        assert!(
+            lines(&app)[0].starts_with("  1 ANB-41 "),
+            "no column for none"
+        );
+        // One moved to a project here shows it, in a column that fits it.
+        app.tree_issues = crate::tree_issues::tests::one_read();
+        let shown = lines(&app);
+        assert!(shown[0].starts_with("  1 Inbox ANB-41 "), "{shown:?}");
+        assert!(shown[1].starts_with("  2 –     ⊘ ANB-77 "), "{shown:?}");
     }
 
     /// [3] In flight groups the trees under their issues' projects, A to Z,
