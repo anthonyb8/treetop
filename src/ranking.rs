@@ -9,6 +9,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::process::Command;
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::time::{Duration, Instant};
 
 use issues::{Backend, Filters};
@@ -60,6 +61,9 @@ pub struct Read {
 }
 
 /// What [3] shows: the last ranking, its cursor, and how its reads go.
+/// A workspace left keeps it, a read under way included, whose answer
+/// waits here for the switch back, so no read is thrown away and asked
+/// again.
 #[derive(Debug, Default)]
 pub struct Ranking {
     pub issues: Vec<Ranked>,
@@ -70,29 +74,35 @@ pub struct Ranking {
     pub read_at: Option<Instant>,
     pub is_reading: bool,
     is_asked: bool,
+    /// Where the read under way sends its answer.
+    answer: Option<Receiver<Result<Read, String>>>,
 }
 
 impl Ranking {
-    /// Whether a read is due: none yet, or asked for; marks it under way
-    /// when it is.
-    pub fn wanted(&mut self) -> bool {
+    /// Where to send a read that is due, none yet or asked for, marking it
+    /// under way; None when none is due.
+    pub fn wanted(&mut self) -> Option<Sender<Result<Read, String>>> {
         let is_due = self.is_asked || self.read_at.is_none();
         if self.is_reading || !is_due {
-            return false;
+            return None;
         }
         self.is_reading = true;
         self.is_asked = false;
-        true
+        let (send, answer) = mpsc::channel();
+        self.answer = Some(answer);
+        Some(send)
     }
 
-    /// What to keep while another workspace shows: all of it, and a read
-    /// under way, whose answer goes to the screen left behind, asked again
-    /// on coming back.
-    pub fn kept(mut self) -> Self {
-        if std::mem::take(&mut self.is_reading) {
-            self.is_asked = true;
-        }
-        self
+    /// Takes the answer of the read under way once it is in; whether one
+    /// was.
+    pub fn take_answer(&mut self) -> bool {
+        let read = match self.answer.as_ref().map(Receiver::try_recv) {
+            None | Some(Err(TryRecvError::Empty)) => return false,
+            Some(Ok(read)) => read,
+            Some(Err(TryRecvError::Disconnected)) => Err("ranking stopped".into()),
+        };
+        self.apply(read);
+        true
     }
 
     /// `R`: reads and ranks them again now.
@@ -103,6 +113,7 @@ impl Ranking {
     /// Takes a read, keeping the cursor on its issue where it is still there.
     pub fn apply(&mut self, read: Result<Read, String>) {
         self.is_reading = false;
+        self.answer = None;
         self.read_at = Some(Instant::now());
         match read {
             Ok(read) => {
@@ -515,8 +526,8 @@ pub mod tests {
     #[test]
     fn a_ranking_is_read_once_due_or_asked_and_keeps_its_cursor_on_its_issue() {
         let mut ranking = Ranking::default();
-        assert!(ranking.wanted(), "none read yet");
-        assert!(!ranking.wanted(), "one under way");
+        assert!(ranking.wanted().is_some(), "none read yet");
+        assert!(!ranking.wanted().is_some(), "one under way");
         let read = |ids: &[&str]| Read {
             issues: ids
                 .iter()
@@ -528,17 +539,46 @@ pub mod tests {
             ..Read::default()
         };
         ranking.apply(Ok(read(&["END-1", "END-2", "END-3"])));
-        assert!(!ranking.wanted(), "read once, it waits for R");
+        assert!(!ranking.wanted().is_some(), "read once, it waits for R");
         ranking.step(5);
         assert_eq!(ranking.selected().unwrap().issue.id, "END-3");
         ranking.ask();
-        assert!(ranking.wanted());
+        assert!(ranking.wanted().is_some());
         ranking.apply(Ok(read(&["END-3", "END-1"])));
         assert_eq!(ranking.at, 0, "END-3 moved to the top");
         ranking.ask();
-        assert!(ranking.wanted());
+        assert!(ranking.wanted().is_some());
         ranking.apply(Err("no source".into()));
         assert_eq!(ranking.issues.len(), 2, "a failed read keeps the last");
         assert_eq!(ranking.note.as_deref(), Some("no source"));
+    }
+
+    /// A read under way when its workspace is left still lands in that
+    /// workspace's ranking, and none is asked for again on coming back.
+    #[test]
+    fn a_read_under_way_is_kept_through_a_workspace_switch() {
+        let mut shown = Ranking::default();
+        let send = shown.wanted().expect("none read yet");
+        assert!(!shown.take_answer(), "no answer yet");
+        // The workspace is left: its ranking is put aside as it is.
+        let mut left = std::mem::take(&mut shown);
+        let read = Read {
+            issues: vec![Ranked {
+                issue: issue("END-1", 1, "1"),
+                ..Ranked::default()
+            }],
+            ..Read::default()
+        };
+        send.send(Ok(read)).unwrap();
+        // Back again, the answer is taken and nothing more is asked.
+        assert!(left.take_answer());
+        assert_eq!(left.selected().unwrap().issue.id, "END-1");
+        assert!(left.wanted().is_none(), "read once, it waits for R");
+        // A read that died without answering ends the wait.
+        left.ask();
+        drop(left.wanted());
+        assert!(left.take_answer());
+        assert_eq!(left.note.as_deref(), Some("ranking stopped"));
+        assert!(!left.is_reading);
     }
 }

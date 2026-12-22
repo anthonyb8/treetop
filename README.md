@@ -53,21 +53,21 @@ Its top row has the two screens, Trees and Issues.
 When the window's agent shows a question with choices, its bottom border offers them on the number keys, and pressing one answers it; a question that has just opened by itself takes no number for a moment.
 [3] Issues shows two tabs in its title, such as `[3] In flight 4 │ Ranked 6`: In flight, what the trees are working on, then Ranked, what to start next across the repository.
 A tree's issue is its [keel run](#keel-runs)'s first, else the one the tree was picked up from or given with `I`; a tree with neither is on none.
-While [2] has the keys, [3] shows In flight with the line of the tree under [2]'s cursor in grey, following it as it moves; `3` puts [3]'s cursor on that line.
+While [2] has the keys and [3] shows In flight, it marks the line of the tree under [2]'s cursor in grey, following it as it moves; `3` puts [3]'s cursor on that line.
 When [3] has the keys, `j` and `k` move its cursor, `g` and `G` go to the first and last, and the list scrolls to keep the cursor in sight.
 `1`, with [3]'s issue in the window's issue tab, gives the window the keys, where `l` goes on to the issue's project and `h` back; `s` (`issue_status`) changes its status, `c` (`issue_comment`) comments on it and `O` (`open_issue`) opens it in the browser.
 A change shows at once, and one refused is put back and says why.
 Every issue of every tree is read together, with the one under [3]'s cursor and what blocks each open issue of their projects, on opening a workspace, after a change here and every five minutes; one that could not be read says so, and why.
-`r` (`ranked`) on [3] switches between In flight and Ranked by hand, until the keys move to another panel, which brings back In flight; a click on a tab in the title shows that list.
+`r` (`ranked`) on [3] switches between In flight and Ranked and a click on a tab in the title shows that list; [3] keeps the one picked last, whichever panel has the keys.
 While [3] has the keys, [1] shows the issue under its cursor and follows it, as it follows [2]'s trees, and goes back to the tab it had when they leave.
-In flight lists each tree on an issue, in the order the trees are listed: the tree first, then the issue's ID, its status and title, and the PR column's label when the tree has a PR, such as `tree 2 ANB-198 In Review Show the PR checks in [4] Info · #106`.
+In flight lists each tree on an issue grouped by the issue's Linear project, A to Z, with issues in no project (or not read yet) last under `No project`. Each project's name heads its trees, drawn as branches under it (`├─`, `└─`): the tree first, then the issue's ID, its status and title, and the PR column's label when the tree has a PR, such as `└─ tree 2 ANB-198 In Review Show the PR checks in [4] Info · #106`. Within a project the trees keep the order they are listed in; the cursor steps over the project names.
 It is drawn from the trees and the issue read above, so it asks no model, and an issue picked up from Ranked shows there at once.
 Enter, `l`, `p` or a click on one gives [2] the keys, its cursor on that tree.
 Ranked lists the issues assigned to you and those assigned to no one that nobody has started, in triage, the backlog or to do, in the order a model would start them: each with its rank, its priority, the tree on it or `unassigned`, and a few words on why.
 One that waits on an issue not done is marked `⊘` and says which in place of why, with the blocker's status when it is in hand, begun or in a tree here, such as `waits on ANB-205 (In Development)`.
 The order comes from `claude -p` with Sonnet, with no tools and none of your settings, given each issue's title, status, priority, labels, project, cycle, assignee and what blocks it, but not its description; when it cannot answer, the issues are listed by priority and the panel says why.
 Whatever it answers, yours come before the unassigned ones of their priority, bugs included, the blocked ones go last, each after what blocks it, and one it leaves out goes in by its priority.
-They are read and ranked when Ranked is first shown in a workspace, and again only on `R` (`rank_again`); switching to another workspace and back keeps the ranking, and while [3] shows In flight no model is asked.
+They are read and ranked when Ranked is first shown in a workspace, and again only on `R` (`rank_again`); switching to another workspace and back keeps the ranking, and one still being ranked when you switch away finishes for its workspace in the background rather than being asked for again on coming back; and while [3] shows In flight no model is asked.
 `p` (`pick_up`) picks the issue under its cursor up into a fresh tree, and the rest of [3]'s keys act on it as on a tree's issue.
 One that waits on another is not picked up and says on what, unless every blocker is in hand: then the first `p` says `p again to pick it up anyway`, and a second `p` straight after picks it up.
 `N` (`issue_chat`) on [3], on any of its lists, opens a box titled "New issue from what you found" for a line about what you found or are looking for; `N` on [2] still starts an agent in a fresh tree.

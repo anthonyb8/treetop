@@ -2307,13 +2307,25 @@ impl App {
         format!("waits on {}", named.join(", "))
     }
 
-    /// [3] In flight: each tree working on an issue, in the order the trees
-    /// are listed, with the issue it is on.
+    /// [3] In flight: each tree working on an issue, with the issue it is
+    /// on, grouped by the issue's project, A to Z, those in none or not yet
+    /// read last; within a project in the order the trees are listed.
     pub fn in_flight(&self) -> Vec<(&Tree, Key)> {
-        self.trees
+        let mut flight: Vec<(&Tree, Key)> = self
+            .trees
             .iter()
             .filter_map(|tree| Some((tree, self.issue_on(tree)?)))
-            .collect()
+            .collect();
+        flight.sort_by_cached_key(|(_, key)| {
+            let project = self.project_of(key);
+            (project.is_none(), project)
+        });
+        flight
+    }
+
+    /// The name of the project `key`'s issue is in, once read.
+    pub fn project_of(&self, key: &Key) -> Option<String> {
+        self.tree_issues.issue(key)?.project.clone()
     }
 
     /// [3] In flight's cursor, within the list as it is now.
@@ -2515,14 +2527,13 @@ impl App {
         self.message = None;
     }
 
-    /// Gives `panel` the keys, and [3] In flight, the issue each tree is
-    /// on, its cursor on the line of the tree under [2]'s where it has one.
-    /// `ranked` goes on to Ranked by hand until the keys move again. While
+    /// Gives `panel` the keys, [3]'s In flight cursor on the line of the tree
+    /// under [2]'s where it has one. [3] keeps the list `ranked` or a click
+    /// on its title last picked, In flight or Ranked, as the keys move. While
     /// [3] has them, [1] shows the issue under its cursor, as it shows [2]'s
     /// tree, and goes back to the tab it had once they leave.
     pub fn focus_panel(&mut self, panel: Panel) {
         if panel != self.panel {
-            self.listing = Listing::InFlight;
             if panel == Panel::Issues {
                 if let Some(at) = self.flight_of_window_tree() {
                     self.flight_at = at;
@@ -9422,7 +9433,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn three_opens_in_flight_r_goes_between_the_lists_and_two_shows_in_flight() {
+    fn three_opens_in_flight_r_goes_between_the_lists_and_the_list_stays_as_picked() {
         let mut app = on_linear();
         press(&mut app, KeyCode::Char('2'));
         assert_eq!(app.listing, Listing::InFlight, "[2] shows In flight");
@@ -9435,14 +9446,9 @@ pub(crate) mod tests {
         press(&mut app, KeyCode::Char('r'));
         press(&mut app, KeyCode::Char('4'));
         press(&mut app, KeyCode::Char('3'));
-        assert_eq!(
-            app.listing,
-            Listing::InFlight,
-            "back on [3], In flight first"
-        );
-        press(&mut app, KeyCode::Char('r'));
+        assert_eq!(app.listing, Listing::Ranked, "back on [3], Ranked kept");
         press(&mut app, KeyCode::Char('2'));
-        assert_eq!(app.listing, Listing::InFlight);
+        assert_eq!(app.listing, Listing::Ranked, "[2] keeps it too");
     }
 
     /// While [3] has the keys, [1] shows the issue under its cursor and
