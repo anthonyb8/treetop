@@ -53,12 +53,12 @@ Its top row has the two screens, Trees and Issues.
 When the window's agent shows a question with choices, its bottom border offers them on the number keys, and pressing one answers it; a question that has just opened by itself takes no number for a moment.
 [3] Issues shows two tabs in its title, such as `[3] In flight 4 │ Ranked 6`: In flight, what the trees are working on, then Ranked, what to start next across the repository.
 A tree's issue is its [keel run](#keel-runs)'s first, else the one the tree was picked up from or given with `I`; a tree with neither is on none.
-While [2] has the keys, [3] shows In flight with the line of the tree under [2]'s cursor in grey, following it as it moves; `3` puts [3]'s cursor on that line.
+While [2] has the keys and [3] shows In flight, it marks the line of the tree under [2]'s cursor in grey, following it as it moves; `3` puts [3]'s cursor on that line.
 When [3] has the keys, `j` and `k` move its cursor, `g` and `G` go to the first and last, and the list scrolls to keep the cursor in sight.
 `1`, with [3]'s issue in the window's issue tab, gives the window the keys, where `l` goes on to the issue's project and `h` back; `s` (`issue_status`) changes its status, `c` (`issue_comment`) comments on it and `O` (`open_issue`) opens it in the browser.
 A change shows at once, and one refused is put back and says why.
 Every issue of every tree is read together, with the one under [3]'s cursor and what blocks each open issue of their projects, on opening a workspace, after a change here and every five minutes; one that could not be read says so, and why.
-`r` (`ranked`) on [3] switches between In flight and Ranked by hand, until the keys move to another panel, which brings back In flight; a click on a tab in the title shows that list.
+`r` (`ranked`) on [3] switches between In flight and Ranked and a click on a tab in the title shows that list; [3] keeps the one picked last, whichever panel has the keys.
 While [3] has the keys, [1] shows the issue under its cursor and follows it, as it follows [2]'s trees, and goes back to the tab it had when they leave.
 In flight lists each tree on an issue grouped by the issue's Linear project, A to Z, with issues in no project (or not read yet) last under `No project`. Each project's name heads its trees, drawn as branches under it (`├─`, `└─`): the tree first, then the issue's ID, its status and title, and the PR column's label when the tree has a PR, such as `└─ tree 2 ANB-198 In Review Show the PR checks in [4] Info · #106`. Within a project the trees keep the order they are listed in; the cursor steps over the project names.
 It is drawn from the trees and the issue read above, so it asks no model, and an issue picked up from Ranked shows there at once.
