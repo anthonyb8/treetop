@@ -101,8 +101,8 @@ fn judge(reports: &[&Report], tree: &Tree, live: &[Tree]) -> Option<Said> {
 }
 
 /// What a tree's row marks it as: it asks you, it failed, it is ready to
-/// merge or merged, its agent works or plans, or it sits idle. Which wins
-/// is [`state`]'s to say.
+/// merge or merged, its agent works or plans, or finished its turn, or it
+/// sits idle. Which wins is [`state`]'s to say.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Mark {
@@ -111,6 +111,9 @@ pub enum Mark {
     Ready,
     Working,
     Planning,
+    /// Its PR is open, on its checks or its review, and its agent at rest.
+    Review,
+    Done,
     Idle,
 }
 
@@ -122,6 +125,8 @@ impl Mark {
             Mark::Ready => "✓",
             Mark::Working => "◐",
             Mark::Planning => "◌",
+            Mark::Review => "◎",
+            Mark::Done => "✓",
             Mark::Idle => "○",
         }
     }
@@ -135,6 +140,8 @@ impl Mark {
             Mark::Ready => "merged",
             Mark::Working => "working",
             Mark::Planning => "planning",
+            Mark::Review => "review",
+            Mark::Done => "done",
             Mark::Idle => "idle",
         }
     }
@@ -142,13 +149,14 @@ impl Mark {
 
 /// A tree's row in [2] Trees and on the phone: its mark, the task it works
 /// on in words, and a line for [4] Info and the phone only while it needs
-/// you, saying exactly what for, or while its agent waits on CI, a merge or a local run.
+/// you, saying exactly what for, or while its PR is in review or its agent
+/// waits on CI, a merge or a local run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Row {
     pub mark: Mark,
     pub task: String,
     /// `asks: <its question>`, `failed: <what failed>`, `ready to merge ·
-    /// <why>` or `waits on <what>`.
+    /// <why>`, `in review · <its PR>` or `waits on <what>`.
     pub line: Option<String>,
 }
 
@@ -187,12 +195,7 @@ pub fn row(app: &App, tree: &Tree) -> Row {
 }
 
 /// `tree`'s mark and second line. An action treetop runs on it is the
-/// newest word on it; then an ask, by an agent or its PR; a failure, of its
-/// checks or of its agent's process; a merged PR; a lead agent waiting on a
-/// background command of its own, though its turn ended; a busy one working
-/// or, while its keel run is still understanding the task, planning; a PR
-/// approved; else idle, whether its agent finished its turn, stopped or
-/// there is none.
+/// newest word on it; then what [`standing`] says.
 fn state(app: &App, tree: &Tree) -> (Mark, Option<String>) {
     match app.jobs.get(&tree.path) {
         Some(JobState::Queued(_) | JobState::Running(_)) => return (Mark::Working, None),
@@ -204,6 +207,17 @@ fn state(app: &App, tree: &Tree) -> (Mark, Option<String>) {
     if app.is_handing_off(&tree.path) {
         return (Mark::Working, None);
     }
+    standing(app, tree)
+}
+
+/// `tree`'s mark and second line, whatever treetop is running on it: an ask,
+/// by an agent or its PR; a failure, of its checks or of its agent's
+/// process; a merged PR; a lead agent waiting on a background command of its
+/// own, though its turn ended; a busy one working or, while its keel run is
+/// still understanding the task, planning; a PR approved, or still open; its
+/// agent's turn finished; else idle, its agent stopped or there is none. [2]
+/// groups by it, so a row holds still while an action of treetop's own runs.
+pub fn standing(app: &App, tree: &Tree) -> (Mark, Option<String>) {
     let said = said(app, tree);
     if said == Some(Said::NeedsYou) {
         return (Mark::Asks, Some(format!("asks: {}", question(app, tree))));
@@ -255,6 +269,12 @@ fn state(app: &App, tree: &Tree) -> (Mark, Option<String>) {
             Mark::Ready,
             Some("ready to merge · approved, checks green".into()),
         );
+    }
+    if let Some(ship) = ship.filter(|s| s.stage.is_open()) {
+        return (Mark::Review, Some(format!("in review · {}", ship.label)));
+    }
+    if said == Some(Said::Done) {
+        return (Mark::Done, None);
     }
     (Mark::Idle, None)
 }
@@ -736,11 +756,12 @@ pub mod tests {
             row(&app, &app.trees[0]).line.as_deref(),
             Some("asks: Extend the cookie TTL, or refresh on a 401?")
         );
-        // Under the working tree's row is the next tree's, or nothing.
+        // Under the working tree's row is the next tree's or heading, or
+        // nothing.
         let under = &lines[at("◐ working  fix-login") + 1];
         let under = under.split('│').nth(1).unwrap_or("").trim();
         assert!(
-            under.is_empty() || under.starts_with(|c: char| c.is_ascii_digit()),
+            under.is_empty() || under.starts_with(|c: char| c == '▾' || c.is_ascii_digit()),
             "{}",
             lines.join("\n")
         );
@@ -802,9 +823,12 @@ pub mod tests {
     /// nor idle: its row is at work and says what on, until that ends.
     #[test]
     fn a_session_waiting_on_its_background_command_says_on_what() {
+        use crate::app::Group;
         let mut app = app();
         let at = app.trees.iter().position(|t| t.name == "2").unwrap();
         app.trees[at].agents[0].active_at = Some(1);
+        let mut open = app.trees.iter().find_map(|t| t.ship.clone()).unwrap();
+        open.stage = Stage::Draft;
         for (status, on, line) in [
             (Some(Status::Idle), "CI", "waits on CI"),
             (Some(Status::Idle), "Mergify", "waits on Mergify"),
@@ -821,12 +845,24 @@ pub mod tests {
             app.trees[at].agents[0].status = status;
             let row = row(&app, &app.trees[at]);
             assert_eq!((row.mark, row.line.as_deref()), (Mark::Working, Some(line)));
+            let is_local = on == crate::reports::LOCAL_RUN;
+            assert_eq!(row.status(), if is_local { "running" } else { "waits" });
+            // With its PR open, waiting on CI or the merge is its review.
+            let mut tree = app.trees[at].clone();
+            assert_eq!(app.group_of(&tree), Some(Group::Working));
+            tree.ship = Some(open.clone());
+            let group = if is_local {
+                Group::Working
+            } else {
+                Group::Reviewing
+            };
+            assert_eq!(app.group_of(&tree), Some(group), "{line}");
             assert_eq!(said(&app, &app.trees[at]), Some(Said::Other), "not done");
         }
         app.trees[at].agents[0].status = Some(Status::Idle);
         app.reports[0].waits_on = None;
         assert_eq!(said(&app, &app.trees[at]), Some(Said::Done), "it ended");
-        assert_eq!(row(&app, &app.trees[at]).mark, Mark::Idle);
+        assert_eq!(row(&app, &app.trees[at]).mark, Mark::Done);
     }
 
     /// An action treetop runs on a tree is the newest word on it: at work

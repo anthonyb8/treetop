@@ -32,7 +32,7 @@ pub struct Key {
 }
 
 /// `ticket` then `title`, without the words of the title that only say the
-/// ticket again, as `start END-1604` and `Start 1604` do.
+/// ticket again, as `start ANB-41` and `Start 41` do.
 pub fn titled(ticket: &str, title: &str) -> String {
     let number = ticket.rsplit('-').next().unwrap_or(ticket);
     let says_it = |word: &str| {
