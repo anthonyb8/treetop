@@ -23,7 +23,7 @@ use crate::tree_issues::Key;
 const LIMIT: Duration = Duration::from_secs(120);
 
 /// The most of a title the model is shown.
-const SHOWN: usize = 200;
+pub(crate) const SHOWN: usize = 200;
 
 const ASK: &str = "Rank these software issues, none started yet, in the order a developer \
 should start them, the most important first. Weigh priority, bugs, the current cycle, and what unblocks other work. One with any blocked_by cannot start yet: rank it after \
@@ -139,11 +139,12 @@ impl Ranking {
     }
 }
 
+/// An issue as a model's answer names it, with why it is there.
 #[derive(Deserialize)]
-struct Place {
-    id: String,
+pub(crate) struct Place {
+    pub(crate) id: String,
     #[serde(default)]
-    why: String,
+    pub(crate) why: String,
 }
 
 /// Reads your open issues and the unassigned ones from `backend`, then
@@ -283,6 +284,12 @@ fn shown(issues: &[Issue], blockers: &HashMap<String, Vec<Link>>) -> String {
 }
 
 fn ask(lines: &str) -> Result<String, String> {
+    answer(&format!("{ASK}{lines}</issues>"))
+}
+
+/// The model's answer to `prompt`, with no tools, no saved session and no
+/// user settings.
+pub(crate) fn answer(prompt: &str) -> Result<String, String> {
     let mut command = Command::new("claude");
     command
         .args([
@@ -298,12 +305,8 @@ fn ask(lines: &str) -> Result<String, String> {
         ])
         // Outside every repository, so it lands on no tree.
         .current_dir(std::env::temp_dir());
-    let ran = child::run(
-        &mut command,
-        Some(format!("{ASK}{lines}</issues>").into_bytes()),
-        LIMIT,
-    )
-    .map_err(|err| format!("could not run claude: {err}"))?;
+    let ran = child::run(&mut command, Some(prompt.as_bytes().to_vec()), LIMIT)
+        .map_err(|err| format!("could not run claude: {err}"))?;
     match ran.end {
         End::Exited(status) if status.success() => {
             Ok(String::from_utf8_lossy(&ran.stdout).into_owned())
@@ -313,12 +316,18 @@ fn ask(lines: &str) -> Result<String, String> {
     }
 }
 
+/// The issues `answer` names, which may wrap its JSON in prose or a code
+/// fence.
+pub(crate) fn places(answer: &str) -> Option<Vec<Place>> {
+    let json = answer.get(answer.find('[')?..=answer.rfind(']')?)?;
+    serde_json::from_str(json).ok()
+}
+
 /// `issues` in the order `answer` gives, which may wrap its JSON in prose
 /// or a code fence; any it left out go before the first of a lower priority.
 /// None when the answer names none of them.
 fn order(mut issues: Vec<Issue>, answer: &str) -> Option<Vec<Ranked>> {
-    let json = answer.get(answer.find('[')?..=answer.rfind(']')?)?;
-    let places: Vec<Place> = serde_json::from_str(json).ok()?;
+    let places = places(answer)?;
     let mut ranked = Vec::new();
     for place in places {
         if let Some(at) = issues.iter().position(|i| i.id == place.id) {

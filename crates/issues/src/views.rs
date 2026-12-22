@@ -1,6 +1,8 @@
 //! Views: a named filter line and how the list is grouped, one number key
 //! each. Five are built in; the config adds its own after them.
 
+use std::cmp::Reverse;
+
 use linear::{Issue, Team};
 
 use crate::{Filters, parse};
@@ -14,6 +16,8 @@ pub enum Group {
     Project,
     /// By status, in the team's workflow order.
     Status,
+    /// By what is happening to each: in progress, in review, to do, and over.
+    Progress,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,6 +69,37 @@ pub fn builtin() -> Vec<View> {
     .collect()
 }
 
+/// What is happening to an issue whose status is `state`, of Linear's type
+/// `kind`: its group's place, and its heading.
+pub(crate) fn progress(kind: &str, state: &str) -> (usize, &'static str) {
+    match kind {
+        // Linear has no type for review, so the status's name says it.
+        "started" if state.to_lowercase().contains("review") => (1, "In review"),
+        "started" => (0, "In progress"),
+        "completed" => (3, "Done"),
+        "canceled" | "duplicate" => (4, "Canceled"),
+        _ => (2, "To do"),
+    }
+}
+
+/// The groups of `progress` whose work is over, which come folded.
+pub(crate) const OVER: [&str; 2] = ["Done", "Canceled"];
+
+/// Where an issue sorts by `progress`: under its heading, to do before the
+/// backlog, the most urgent first, then those moved last.
+pub(crate) fn urgency_order(
+    kind: &str,
+    state: &str,
+    priority: u8,
+    updated_at: &str,
+) -> (usize, bool, u8, Reverse<String>) {
+    let (at, _) = progress(kind, state);
+    let is_later = matches!(kind, "backlog" | "triage");
+    // No priority is 0, and goes after low.
+    let urgency = priority.wrapping_sub(1);
+    (at, is_later, urgency, Reverse(updated_at.to_string()))
+}
+
 /// Where an issue sorts under `group`: its group's place, then the group's
 /// heading. Issues keep their own order within a group.
 pub fn place(issue: &Issue, group: Group, team: Option<&Team>) -> (usize, String) {
@@ -83,6 +118,14 @@ pub fn place(issue: &Issue, group: Group, team: Option<&Team>) -> (usize, String
                 })
                 .unwrap_or(usize::MAX);
             (at, issue.state.clone())
+        }
+        Group::Progress => {
+            let states = team.map_or(&[][..], |team| &team.states);
+            let state = states
+                .iter()
+                .find(|s| Some(&s.id) == issue.state_id.as_ref());
+            let (at, heading) = progress(state.map_or("", |s| &s.kind), &issue.state);
+            (at, heading.to_string())
         }
     }
 }

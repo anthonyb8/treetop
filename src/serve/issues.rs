@@ -70,6 +70,7 @@ fn group_name(group: Group) -> &'static str {
         Group::None => "none",
         Group::Project => "project",
         Group::Status => "status",
+        Group::Progress => "progress",
     }
 }
 
@@ -103,6 +104,7 @@ fn answer(
             let line = asked.query.get("line").map_or("", String::as_str);
             let group = match asked.query.get("group").map(String::as_str) {
                 Some("status") => Group::Status,
+                Some("progress") => Group::Progress,
                 Some("project") => Group::Project,
                 _ => Group::None,
             };

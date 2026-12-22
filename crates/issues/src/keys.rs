@@ -19,6 +19,7 @@ pub enum Command {
     Help,
     Quit,
     Status,
+    Priority,
     Comment,
     Labels,
     Assignee,
@@ -44,7 +45,7 @@ pub enum Command {
 
 impl Command {
     /// Every command.
-    pub const ALL: [Command; 23] = [
+    pub const ALL: [Command; 24] = [
         Command::Ask,
         Command::Filter,
         Command::NextTab,
@@ -52,6 +53,7 @@ impl Command {
         Command::Help,
         Command::Quit,
         Command::Status,
+        Command::Priority,
         Command::Comment,
         Command::Labels,
         Command::Assignee,
@@ -80,10 +82,11 @@ impl Command {
             Command::Help => '?',
             Command::Quit => 'q',
             Command::Status => 's',
+            Command::Priority => 'p',
             Command::Comment => 'c',
             Command::Labels => 'l',
             Command::Assignee => 'a',
-            Command::Project => 'P',
+            Command::Project => 'v',
             Command::Edit => 'e',
             Command::New => 'n',
             Command::Browser => 'o',
@@ -95,7 +98,7 @@ impl Command {
             Command::Mine => 'm',
             Command::Reload => 'r',
             Command::Source => 'w',
-            Command::PickUp => 'p',
+            Command::PickUp => 'P',
         }
     }
 }

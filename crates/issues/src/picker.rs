@@ -95,6 +95,10 @@ impl Picker {
                 PRIORITIES
                     .iter()
                     .enumerate()
+                    // None last, so 1 to 4 pick what Linear numbers 1 to 4.
+                    .cycle()
+                    .skip(1)
+                    .take(PRIORITIES.len())
                     .map(|(n, name)| Choice {
                         id: Some(n.to_string()),
                         name: (*name).to_string(),
@@ -276,8 +280,25 @@ impl Picker {
         Some((change, after))
     }
 
+    /// The first nine choices are on the number keys: those of a change that
+    /// takes one, until typing narrows them.
+    pub(crate) fn has_numbers(&self) -> bool {
+        !matches!(self.kind, Kind::Labels | Kind::Choice) && self.query.is_empty()
+    }
+
     pub fn handle_key(&mut self, key: KeyEvent, issue: &Issue) -> Picked {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        if let KeyCode::Char(c @ '1'..='9') = key.code
+            && !ctrl
+            && self.has_numbers()
+        {
+            let at = usize::from(c as u8 - b'1');
+            if at >= self.choices.len() {
+                return Picked::Continue;
+            }
+            self.cursor = at;
+            return self.handle_key(KeyEvent::from(KeyCode::Enter), issue);
+        }
         match key.code {
             KeyCode::Esc => return Picked::Cancel,
             KeyCode::Char('c') if ctrl => return Picked::Cancel,
@@ -386,7 +407,7 @@ mod tests {
             ..issue()
         };
         let mut picker = Picker::new(Kind::Priority, &urgent, &team());
-        assert_eq!(picker.cursor, 1);
+        assert_eq!(picker.cursor, 0, "urgent leads, as 1");
         typed(&mut picker, "low");
         let Picked::Apply(change, after) =
             picker.handle_key(KeyEvent::from(KeyCode::Enter), &urgent)

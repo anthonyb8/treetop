@@ -32,6 +32,7 @@ mod markdown;
 mod panel;
 mod picker;
 mod picture;
+mod roadmap;
 mod screen;
 mod targets;
 mod views;
@@ -50,6 +51,7 @@ pub use picture::{Gallery, decode};
 pub use screen::{Action, Screen};
 pub use targets::image_urls;
 pub use views::{Group, Section, View, builtin, is_closed, sections};
+pub use worker::Finder;
 
 /// The colours the screen draws in, given by the program it runs in so the
 /// two look like one.
@@ -116,6 +118,9 @@ pub struct Filters {
     pub state: Option<String>,
     #[serde(default)]
     pub project: Option<String>,
+    /// One project by its source's id, with its name in `project`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
     /// `current` for the active cycle, else a cycle number.
     #[serde(default)]
     pub cycle: Option<String>,

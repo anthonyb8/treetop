@@ -22,6 +22,7 @@ use crate::markdown::{self, Piece};
 use crate::panel::{self, ROWS};
 use crate::picker::{Kind, Picker};
 use crate::picture::Picture;
+use crate::roadmap::days_from_civil;
 use crate::screen::{Focus, Screen, issues_said};
 use crate::targets::Target;
 use crate::views::Group;
@@ -37,53 +38,62 @@ const KEYS: [(Hint, &str); 6] = [
 ];
 
 /// The bar's keys on the list while issues are marked.
-const MARKED_KEYS: [(Hint, &str); 6] = [
+const MARKED_KEYS: [(Hint, &str); 7] = [
     (Bound(Command::Status), "status"),
     (Bound(Command::Assignee), "assignee"),
     (Bound(Command::Project), "project"),
+    (Bound(Command::Priority), "priority"),
     (Fixed("Esc"), "unmark"),
     (Bound(Command::Mark), "mark"),
     (Bound(Command::MarkAll), "all"),
 ];
 
-/// The bar's keys on the panels, with [2] the list's.
-const PANEL_LIST_KEYS: [(Hint, &str); 11] = [
-    (Fixed("j/k"), "move"),
+/// The bar's keys on the panels, with [1] the list's.
+const PANEL_LIST_KEYS: [(Hint, &str); 12] = [
+    (Bound(Command::Status), "status"),
+    (Bound(Command::Assignee), "assignee"),
+    (Bound(Command::Project), "project"),
+    (Bound(Command::Priority), "priority"),
     (Fixed("Enter"), "read it"),
     (Bound(Command::PickUp), "pick up"),
+    (Bound(Command::Filter), "find"),
+    (Fixed("Esc"), "projects"),
     (Bound(Command::Filters), "filters"),
-    (Bound(Command::Filter), "search"),
-    (Bound(Command::Status), "status"),
     (Bound(Command::Mark), "mark"),
-    (Fixed("1"), "issue"),
-    (Fixed("3"), "project"),
     (Fixed("Tab"), "Trees"),
     (Bound(Command::Help), "help"),
 ];
 
-/// The bar's keys on the panels, with [3] the project's.
-const PANEL_PROJECT_KEYS: [(Hint, &str); 8] = [
+/// The bar's keys on the panels, with [2] whose issues to list.
+const PANEL_SIDE_KEYS: [(Hint, &str); 5] = [
     (Fixed("j/k"), "move"),
-    (Fixed("Enter"), "show it"),
-    (Bound(Command::PickUp), "pick up"),
-    (Fixed("1"), "issue"),
-    (Fixed("2"), "list"),
-    (Fixed("Esc"), "back"),
+    (Fixed("Enter"), "list its issues"),
+    (Fixed("1"), "issues"),
     (Fixed("Tab"), "Trees"),
     (Bound(Command::Help), "help"),
 ];
 
-/// The bar's keys on the panels, with [1] the issue's.
-const PANEL_ISSUE_KEYS: [(Hint, &str); 10] = [
+/// The bar's keys on the roadmap: the three to start with, the rest being
+/// in the help.
+const ROADMAP_KEYS: [(Hint, &str); 3] = [
+    (Fixed("Enter"), "shows its issues"),
+    (Bound(Command::Filter), "finds an issue"),
+    (Bound(Command::Help), "all keys"),
+];
+
+/// The bar's keys on the panels, with an issue in [1].
+const PANEL_ISSUE_KEYS: [(Hint, &str); 12] = [
     (Fixed("j/k"), "scroll"),
-    (Fixed("Tab"), "links"),
+    (Fixed("Esc"), "back"),
+    (Bound(Command::Status), "status"),
+    (Bound(Command::Assignee), "assignee"),
+    (Bound(Command::Project), "project"),
+    (Bound(Command::Priority), "priority"),
     (Bound(Command::PickUp), "pick up"),
     (Bound(Command::Comment), "comment"),
     (Bound(Command::Edit), "edit"),
     (Bound(Command::Browser), "browser"),
-    (Fixed("Esc"), "back"),
-    (Fixed("2"), "list"),
-    (Fixed("3"), "project"),
+    (Fixed("Tab"), "links"),
     (Bound(Command::Help), "help"),
 ];
 
@@ -131,12 +141,19 @@ fn form_keys(field: Field) -> &'static [(&'static str, &'static str)] {
 }
 
 /// Every key, for the `?` overlay.
-const HELP: [(&[Hint], &str); 28] = [
+const HELP: [(&[Hint], &str); 31] = [
     (
         &[Fixed("Enter →")],
         "read it: the whole issue, its description and comments",
     ),
-    (&[Fixed("← h Esc")], "back to the list"),
+    (
+        &[Fixed("← h Esc")],
+        "back to the list, and from there to the roadmap",
+    ),
+    (
+        &[Fixed("1 2")],
+        "on the roadmap: the projects, or the sprint and its people",
+    ),
     (
         &[Fixed("J K PgDn PgUp")],
         "scroll the preview below the list, a line or a page",
@@ -147,7 +164,11 @@ const HELP: [(&[Hint], &str); 28] = [
     ),
     (
         &[Bound(Command::Status)],
-        "status: pick one, typing narrows the list; marked, every one's",
+        "status: its number picks one, typing narrows them; marked, every one's",
+    ),
+    (
+        &[Bound(Command::Priority)],
+        "priority: urgent to none; marked, every one's",
     ),
     (
         &[Bound(Command::Labels)],
@@ -184,6 +205,10 @@ const HELP: [(&[Hint], &str); 28] = [
     (
         &[Bound(Command::Filter)],
         "search: narrows the list as you type, ids and titles; Esc clears it",
+    ),
+    (
+        &[Fixed("Tab")],
+        "in the search: AI finds the issues about it, done ones too",
     ),
     (
         &[Bound(Command::Filters)],
@@ -270,14 +295,7 @@ fn seconds(iso: &str) -> Option<u64> {
     let number = |range: std::ops::Range<usize>| iso.get(range)?.parse::<i64>().ok();
     let (y, m, d) = (number(0..4)?, number(5..7)?, number(8..10)?);
     let (h, min, s) = (number(11..13)?, number(14..16)?, number(17..19)?);
-    // Days from the civil date, after Howard Hinnant's days_from_civil.
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let mp = (m + 9) % 12;
-    let doy = (153 * mp + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146_097 + doe - 719_468;
+    let days = days_from_civil(y, m, d);
     u64::try_from(days * 86_400 + h * 3_600 + min * 60 + s).ok()
 }
 
@@ -357,6 +375,21 @@ fn work_style(work: &Work, p: &Palette) -> Style {
     }
 }
 
+/// `text`, cut with an ellipsis when it is wider than `room`.
+fn cut_to(text: &str, room: usize) -> String {
+    if Span::raw(text).width() <= room {
+        return text.to_string();
+    }
+    let mut cut = String::new();
+    for c in text.chars() {
+        if Span::raw(format!("{cut}{c}")).width() + 1 > room {
+            break;
+        }
+        cut.push(c);
+    }
+    format!("{}…", cut.trim_end())
+}
+
 fn key_bar(keys: &[(&str, &str)], width: u16, p: &Palette) -> Vec<Span<'static>> {
     let mut spans = Vec::new();
     let mut used = 0;
@@ -398,6 +431,11 @@ impl Screen {
                 Some(at) => self.draw_viewer(frame, issue, at, p),
                 None => self.draw_reading(frame, issue, p),
             }
+            self.draw_footer(frame, footer, p);
+        } else if self.is_roadmap() {
+            let [body, footer] =
+                Layout::vertical([Constraint::Fill(1), Constraint::Length(1)]).areas(area);
+            self.draw_roadmap(frame, body, p);
             self.draw_footer(frame, footer, p);
         } else {
             let [list, detail, footer] = Layout::vertical([
@@ -453,13 +491,32 @@ impl Screen {
         })
     }
 
-    /// [2]'s body on the panels: the filter line, and the list in the
-    /// columns that fit beside [1].
+    /// [1]'s body on the panels: the filter line, and the list in the
+    /// columns that fit beside [2].
     pub fn draw_list_panel(&self, frame: &mut Frame, area: Rect, p: &Palette, host: &dyn Host) {
-        self.draw_list(frame, area, p, host, true);
+        if self.is_grouped_beside() {
+            self.draw_grouped(frame, area, p, host);
+        } else {
+            self.draw_list(frame, area, p, host, true);
+        }
     }
 
-    /// [2]'s title after its tabs of sources: how many issues it lists,
+    /// [3]'s title beside the roadmap: the project listed, or how many
+    /// issues are.
+    pub fn beside_title(&self, p: &Palette) -> Vec<Span<'static>> {
+        let Some(name) = self.listed_project().map(|project| project.name.clone()) else {
+            let mut spans = vec![Span::raw(" [3] Issues ")];
+            spans.extend(self.list_title(p));
+            return spans;
+        };
+        let mut spans = vec![Span::raw(format!(" [3] {name} "))];
+        // The count is in the panel, by group.
+        spans.extend(self.list_title(p).into_iter().skip(1));
+        spans.retain(|span| !span.content.contains("loading"));
+        spans
+    }
+
+    /// [1]'s title after its tabs of sources: how many issues it lists,
     /// how many are marked, and whether it is reading them, each its own
     /// span so a narrow title can give up the last.
     pub fn list_title(&self, p: &Palette) -> Vec<Span<'static>> {
@@ -515,11 +572,11 @@ impl Screen {
     /// error there is in their place.
     pub fn bar(&self) -> Bar<'_> {
         if self.search.is_some() {
-            return Bar::Keys(vec![
-                ("Enter", "keep it"),
-                ("Esc", "clear it"),
-                ("↑ ↓", "move"),
-            ]);
+            let mut keys = vec![("Enter", "keep it"), ("Esc", "clear it"), ("↑ ↓", "move")];
+            if self.has_finder() {
+                keys.insert(1, ("Tab", "AI finds what is about it"));
+            }
+            return Bar::Keys(keys);
         }
         // A picker on the panels takes every key, so the bar says its own;
         // the screen of its own keeps them on the picker's border alone.
@@ -529,6 +586,12 @@ impl Screen {
                     ("type", "narrow"),
                     ("Tab", "mark"),
                     ("Enter", "apply"),
+                    ("Esc", "cancel"),
+                ],
+                _ if picker.has_numbers() => vec![
+                    ("1-9", "pick"),
+                    ("type", "narrow"),
+                    ("Enter", "pick"),
                     ("Esc", "cancel"),
                 ],
                 _ => vec![("type", "narrow"), ("Enter", "pick"), ("Esc", "cancel")],
@@ -554,6 +617,9 @@ impl Screen {
         if let Some(message) = &self.message {
             return Bar::Message(message);
         }
+        if self.is_roadmap() {
+            return Bar::Keys(self.bar_keys(&ROADMAP_KEYS));
+        }
         if let (Some(err), false) = (&self.error, self.issues.is_empty()) {
             return Bar::Error(err);
         }
@@ -568,7 +634,7 @@ impl Screen {
                 self.bar_keys(&PANEL_ISSUE_KEYS)
             }
             None if self.focus == Focus::Issue => self.bar_keys(&ISSUE_KEYS),
-            None if self.focus == Focus::Project => self.bar_keys(&PANEL_PROJECT_KEYS),
+            None if self.focus == Focus::Side => self.bar_keys(&PANEL_SIDE_KEYS),
             None if !self.marked.is_empty() => self.bar_keys(&MARKED_KEYS),
             None if self.is_panels => self.bar_keys(&PANEL_LIST_KEYS),
             None => self.bar_keys(&KEYS),
@@ -584,7 +650,7 @@ impl Screen {
     }
 
     /// The list, the filter line above it: every column on the screen of
-    /// its own, or, `is_compact`, the four that fit beside [1] on the panels.
+    /// its own, or, `is_compact`, those that fit beside [2] on the panels.
     fn draw_list(
         &self,
         frame: &mut Frame,
@@ -636,20 +702,25 @@ impl Screen {
             return;
         }
         // Grouped by status, each heading already says it, so the column
-        // would only repeat it; the compact list keeps ID, PRI, TITLE and
-        // WORK, the issue's other fields being in [1] beside it.
+        // would only repeat it. The compact list leaves the labels out and
+        // puts what can be changed with a key after the title.
         let has_status = self.group != Group::Status;
-        let is_shown = |at: usize| match at {
-            _ if is_compact => matches!(at, 0 | 2 | 3 | 6),
-            1 => has_status,
-            _ => true,
+        // With a status column too, a screen under 110 has no room for the
+        // title beside every other column at its widest.
+        let is_compact = is_compact || (has_status && area.width < 110);
+        let order: Vec<usize> = if is_compact {
+            vec![0, 2, 3, 1, 5, 6]
+        } else {
+            (0..7).collect()
         };
+        let order: Vec<usize> = order
+            .into_iter()
+            .filter(|c| *c != 1 || has_status)
+            .collect();
         let columns = |cells: Vec<Cell<'static>>| -> Vec<Cell<'static>> {
-            cells
-                .into_iter()
-                .enumerate()
-                .filter(|(at, _)| is_shown(*at))
-                .map(|(_, cell)| cell)
+            order
+                .iter()
+                .map(|at| cells.get(*at).cloned().unwrap_or_default())
                 .collect()
         };
         let priority_heading = if is_compact { "PRI" } else { "PRIORITY" };
@@ -676,27 +747,24 @@ impl Screen {
             (false, false) => 12,
         };
         // The compact list cuts a long title with an ellipsis, as [1]'s
-        // title is, rather than mid-word at WORK: its room is what the box
-        // leaves after a column of air each side, ID, PRI, WORK and the
-        // spaces between them.
-        let title_room =
-            usize::from(area.width).saturating_sub(2 + usize::from(id_width) + 4 + 12 + 3);
+        // title is, rather than mid-word at the next column: its room is what
+        // the box leaves after a column of air each side, the other columns
+        // and the spaces between them.
+        let status_width = if has_status { 14 + 1 } else { 0 };
+        let title_room = usize::from(area.width)
+            .saturating_sub(2 + usize::from(id_width) + 4 + status_width + 14 + 14 + 4);
         let title_cell = |title: &str| -> Cell<'static> {
-            if !is_compact || Span::raw(title).width() <= title_room {
-                return Cell::from(title.to_string());
+            if is_compact {
+                Cell::from(cut_to(title, title_room))
+            } else {
+                Cell::from(title.to_string())
             }
-            let mut cut = String::new();
-            for c in title.chars() {
-                if Span::raw(format!("{cut}{c}")).width() + 1 > title_room {
-                    break;
-                }
-                cut.push(c);
-            }
-            Cell::from(format!("{}…", cut.trim_end()))
         };
         // A grouped list puts a heading row above each group, so the cursor's
         // row on screen counts the headings above it.
         let mut rows: Vec<Row> = Vec::new();
+        // Each row's issue, none for a heading, and how tall it is.
+        let mut places: Vec<(Option<usize>, u16)> = Vec::new();
         let mut cursor_row = 0;
         for (at, issue) in self.issues.iter().enumerate() {
             let is_folded = self.is_folded(at);
@@ -711,6 +779,7 @@ impl Screen {
                 if is_folded && self.group_of(self.selected).as_ref() == Some(&heading) {
                     cursor_row = rows.len();
                 }
+                places.push((None, 1));
                 let glyph = if is_folded { "▸" } else { "▾" };
                 rows.push(Row::new(columns(vec![
                     Cell::from(glyph).style(fg(p.accent)),
@@ -737,35 +806,45 @@ impl Screen {
                 ])),
                 (false, false) => Cell::from(format!("  {}", issue.id)).style(fg(p.accent)),
             };
-            rows.push(Row::new(columns(vec![
-                id,
-                Cell::from(issue.state.clone()).style(fg(p.info)),
-                priority(issue, p, is_compact),
-                title_cell(&issue.title),
-                Cell::from(issue.labels.join(", ")).style(fg(p.special)),
-                Cell::from(issue.assignee.clone().unwrap_or_default()).style(fg(p.muted)),
-                work_cell(host, &issue.id, p),
-            ])));
+            // An issue found about a subject says why under its title.
+            let why = self.related.as_ref().and_then(|r| r.why.get(&issue.id));
+            let title = match why {
+                None => title_cell(&issue.title),
+                Some(why) => Cell::from(vec![
+                    Line::raw(cut_to(&issue.title, title_room)),
+                    Line::styled(cut_to(why, title_room), fg(p.muted)),
+                ]),
+            };
+            let height = if why.is_some() { 2 } else { 1 };
+            places.push((Some(at), height));
+            rows.push(
+                Row::new(columns(vec![
+                    id,
+                    Cell::from(issue.state.clone()).style(fg(p.info)),
+                    priority(issue, p, is_compact),
+                    title,
+                    Cell::from(issue.labels.join(", ")).style(fg(p.special)),
+                    Cell::from(issue.assignee.clone().unwrap_or_default()).style(fg(p.muted)),
+                    work_cell(host, &issue.id, p),
+                ]))
+                .height(height),
+            );
         }
-        let widths: Vec<Constraint> = [
+        let widths = [
             Constraint::Length(id_width),
             Constraint::Length(14),
             Constraint::Length(if is_compact { 4 } else { 8 }),
             Constraint::Fill(1),
             Constraint::Length(18),
             Constraint::Length(14),
-            Constraint::Length(if is_compact { 12 } else { 14 }),
-        ]
-        .into_iter()
-        .enumerate()
-        .filter(|(at, _)| is_shown(*at))
-        .map(|(_, width)| width)
-        .collect();
+            Constraint::Length(14),
+        ];
+        let widths = order.iter().map(|at| widths[*at]);
         let table = Table::new(rows, widths)
             .header(header)
             .row_highlight_style(p.cursor);
         let mut state = TableState::default().with_selected(Some(cursor_row));
-        // In [2]'s box the table keeps a column of air each side, as the
+        // In [1]'s box the table keeps a column of air each side, as the
         // filter line above it and the other panels' text do.
         let area = if is_compact {
             Block::new().padding(Padding::horizontal(1)).inner(area)
@@ -773,12 +852,29 @@ impl Screen {
             area
         };
         frame.render_stateful_widget(table, area, &mut state);
+        // Only the panels take a click on the list, and clear these first.
+        if !self.is_panels {
+            return;
+        }
+        let mut hits = self.road_hits.borrow_mut();
+        // Under the header.
+        let mut y = area.y + 1;
+        for (at, height) in places.into_iter().skip(state.offset()) {
+            if y >= area.bottom() {
+                break;
+            }
+            if let Some(at) = at {
+                let row = Rect::new(area.x, y, area.width, height.min(area.bottom() - y));
+                hits.push((row, crate::roadmap::Hit::Listed(at)));
+            }
+            y += height;
+        }
     }
 
     /// The line above the list, saying what it shows: whose issues, which,
     /// whatever else narrows them, and the search, or the search box while
     /// it is typed in.
-    fn draw_bar(&self, frame: &mut Frame, area: Rect, p: &Palette) {
+    pub(crate) fn draw_bar(&self, frame: &mut Frame, area: Rect, p: &Palette) {
         if let Some(text) = &self.search {
             let line = Line::from(vec![
                 Span::styled(" Search › ", fg(p.accent).add_modifier(Modifier::BOLD)),
@@ -788,6 +884,12 @@ impl Screen {
                 .unwrap_or(0)
                 .min(area.width.saturating_sub(1));
             frame.render_widget(Paragraph::new(line), area);
+            let hint = Line::styled("Tab asks AI ", fg(p.muted));
+            let hint_width = u16::try_from(hint.width()).unwrap_or(0);
+            if self.has_finder() && x + hint_width + 2 < area.width {
+                let at = Rect::new(area.right() - hint_width, area.y, hint_width, 1);
+                frame.render_widget(Paragraph::new(hint), at);
+            }
             frame.set_cursor_position((area.x + x, area.y));
             return;
         }
@@ -807,6 +909,27 @@ impl Screen {
                 Paragraph::new(" no issue source for this repository").style(fg(p.muted)),
                 area,
             );
+            return;
+        }
+        if let Some(related) = &self.related {
+            let said = if related.is_reading {
+                " Looking for what is about "
+            } else {
+                " About "
+            };
+            let mut spans = vec![
+                Span::styled(said, fg(p.title).add_modifier(Modifier::BOLD)),
+                Span::styled(format!("“{}”", related.subject), fg(p.special)),
+            ];
+            spans.push(Span::styled(
+                if related.is_reading {
+                    "  ·  those with its words meanwhile, Esc stops"
+                } else {
+                    "  ·  closest first, done ones too, Esc goes back"
+                },
+                fg(p.muted),
+            ));
+            frame.render_widget(Paragraph::new(Line::from(spans)), area);
             return;
         }
         let mut hint = Line::default();
@@ -1038,9 +1161,7 @@ impl Screen {
         let mut trail: Vec<&str> = self
             .issues
             .get(self.selected)
-            .filter(|_| {
-                !self.is_from_outside && !self.is_from_project && !self.is_folded(self.selected)
-            })
+            .filter(|_| !self.is_from_outside && !self.is_folded(self.selected))
             .map(|i| i.id.as_str())
             .into_iter()
             .collect();
@@ -1105,7 +1226,6 @@ impl Screen {
     /// description with its images, and its comments, scrolled. With a
     /// `host` it is headed as [1] on the panels, whose box has its title.
     fn draw_text(&self, frame: &mut Frame, inner: Rect, p: &Palette, host: Option<&dyn Host>) {
-        self.issue_area.set(inner);
         self.hits.borrow_mut().clear();
         self.placed.borrow_mut().clear();
         let Some(issue) = self.current() else {
@@ -1297,8 +1417,8 @@ impl Screen {
             right.push(Span::styled("  loading...", fg(p.info)));
         }
         // The list's count and view say nothing about the issue in the
-        // form, and its keys need the room.
-        if self.form.is_some() {
+        // form, and the roadmap's titles say them; the keys need the room.
+        if self.form.is_some() || self.is_roadmap() {
             right.clear();
         }
         right.push(Span::raw(" "));
@@ -1819,6 +1939,11 @@ pub fn draw_picker(frame: &mut Frame, area: Rect, picker: &Picker, p: &Palette) 
             (_, true) => "● ",
             (_, false) => "  ",
         };
+        let number = match at {
+            _ if !picker.has_numbers() => String::new(),
+            0..9 => format!("{} ", at + 1),
+            _ => "  ".to_string(),
+        };
         let style = if at == picker.cursor {
             p.cursor
         } else {
@@ -1827,6 +1952,7 @@ pub fn draw_picker(frame: &mut Frame, area: Rect, picker: &Picker, p: &Palette) 
         lines.push(
             Line::from(vec![
                 Span::styled(mark, fg(p.accent)),
+                Span::styled(number, fg(p.warning)),
                 Span::raw(choice.name.clone()),
             ])
             .style(style),

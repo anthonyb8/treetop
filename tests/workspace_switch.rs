@@ -814,13 +814,12 @@ fn a_dialog_open_over_the_panels_has_a_bar_of_its_mode_alone() {
 /// ANB-122: on the panels Issues is drawn as Trees is, the list in
 /// [2] and the issue under the cursor whole in [1]; `1` gives [1] the keys
 /// and `2` gives them back, the other digits pick no view,
-/// and p still picks the issue up. ANB-123: [3] under [2] names the project
-/// of the issue in [1], and `3` gives it the keys. ANB-125: `?` shows
+/// and p still picks the issue up. ANB-125: `?` shows
 /// treetop's help with an Issues group, and the key that closes it does
 /// nothing else. On a terminal too small
 /// for the panels it is the screen it was, its digits picking views.
 #[test]
-fn issues_on_the_panels_read_the_issue_beside_the_list_and_digits_move_the_keys() {
+fn issues_on_the_panels_are_read_in_place_of_the_list_and_digits_move_the_keys() {
     let Workspaces {
         root, mut screen, ..
     } = two_workspaces_with("issues-panels", "", |root| {
@@ -852,49 +851,35 @@ esac
     // The row [2]'s and [1]'s titles share.
     let titles = |text: &str| -> String {
         text.lines()
-            .find(|l| l.contains("[2] Issues"))
+            .find(|l| l.contains("[2] Projects"))
             .unwrap_or("")
             .to_string()
     };
     screen.wait_for("the panels", |text| text.contains("[2] Trees"));
     screen.press("\t");
-    screen.wait_for("Issues on the panels, the first issue in [1]", |text| {
-        let row = titles(text);
-        text.starts_with("  Trees   Issues ")
-            && row.contains("┌ [2] Issues  tix  · 2 issues ")
-            && row.find("[1] ANB-90 Show the rail") > row.find("[2] Issues")
-            && text.contains("Draw it as a rail.")
-            && text.contains("labels    Bug")
-            && text.contains("project   Inbox")
-            && bar_is(" PANEL 2 ")(text)
+    // A plugin has no projects to show, so its list is what opens.
+    screen.wait_for("the list in [1], the projects in [2]", |text| {
+        text.starts_with("  Trees   Projects ")
+            && titles(text).contains("┌ [1] Issues  tix  · 2 issues ")
+            && text.contains("Show the rail")
+            && text.contains("My issues")
+            && bar_is(" PANEL 1 ")(text)
     });
     let list = screen.text();
     assert!(
         list.lines().any(|l| l.contains("ID")
             && l.contains("PRI")
             && l.contains("TITLE")
+            && l.contains("ASSIGNEE")
             && l.contains("WORK")),
         "{list}"
     );
-    // [3] under [2] names the issue's project; a plugin has no project ids,
-    // so it says it cannot read the project rather than reading forever.
-    let project = |text: &str| -> String {
-        text.lines()
-            .skip_while(|l| !l.contains("[3] Project"))
-            .take(2)
-            .collect::<Vec<_>>()
-            .join("\n")
-    };
-    screen.wait_for("[3] on ANB-90's project", |text| {
-        project(text).contains("┌ [3] Project · Inbox ")
-            && project(text).contains("this source's plugin cannot read projects")
-    });
     // ANB-125: `?` lists treetop's keys with an Issues group, and the key
     // that closes it does only that: j leaves the cursor where it was.
     screen.press("?");
     screen.wait_for("treetop's help with the Issues keys", |text| {
         text.contains(" n e c   new, edit, comment")
-            && text.contains(" s l a P status, labels, who, project")
+            && text.contains(" s l a v status, labels, who, project")
             && text.contains(" f       filters, in place of views")
     });
     screen.press("j");
@@ -903,62 +888,44 @@ esac
     });
     let shown = screen.text();
     assert!(
-        titles(&shown).contains("[1] ANB-90 Show the rail") && bar_is(" PANEL 2 ")(&shown),
+        titles(&shown).contains("[1] Issues") && bar_is(" PANEL 1 ")(&shown),
         "{shown}"
     );
-    // A search that keeps nothing leaves no issue under the cursor, and [3]
-    // goes with it rather than keep the last project for `p` to act on.
     screen.press("/");
     screen.press("qqzzxx\r");
-    screen.wait_for("no issue under the cursor and no project", |text| {
-        titles(text).contains("· 0 issues")
-            && text.contains("no issue under the cursor")
-            && text.contains("[3] Project")
-            && !project(text).contains("Inbox")
-    });
+    screen.wait_for("nothing found", |text| titles(text).contains("· 0 issues"));
     screen.press("/");
     screen.press("\x1b");
-    screen.wait_for(
-        "the search cleared, [3] on ANB-90's project again",
-        |text| {
-            titles(text).contains("· 2 issues") && project(text).contains("┌ [3] Project · Inbox ")
-        },
-    );
-    screen.press("j");
-    screen.wait_for("[1] on the next issue, in no project", |text| {
-        titles(text).contains("[1] ANB-91 Keep the rail")
-            && text.contains("Keep it drawn.")
-            && project(text).contains("┌ [3] Project · none ")
-            && project(text).contains("not in a project")
+    screen.wait_for("the search cleared", |text| {
+        titles(text).contains("· 2 issues")
     });
-    // `3` gives [3] the keys and its own on the bar; Esc gives them back.
-    screen.press("3");
-    screen.wait_for("[3] with the keys", |text| {
-        bar_is(" PANEL 3 ")(text) && text.lines().last().unwrap_or("").contains("show it")
+    // Enter reads the issue in the list's place, and Esc gives it back.
+    screen.press("\r");
+    screen.wait_for("ANB-90 whole in [1]", |text| {
+        titles(text).contains("[1] ANB-90 Show the rail")
+            && text.contains("Draw it as a rail.")
+            && text.contains("labels    Bug")
+            && text.contains("project   Inbox")
+            && bar_is(" PANEL 1 ")(text)
     });
     screen.press("\x1b");
-    screen.wait_for("[2] with the keys from [3]", bar_is(" PANEL 2 "));
-    // The digits past 3 pick no view on the panels.
+    screen.wait_for("the list again", |text| titles(text).contains("· 2 issues"));
+    screen.press("2");
+    screen.wait_for("[2] with the keys", bar_is(" PANEL 2 "));
+    screen.press("1");
+    screen.wait_for("[1] with the keys again", bar_is(" PANEL 1 "));
+    // The digits past 2 pick no view on the panels.
     screen.press("4");
     let shown = screen.text();
     assert!(
-        titles(&shown).contains("[1] ANB-91 Keep the rail")
-            && bar_is(" PANEL 2 ")(&shown)
-            && !shown.contains("by project"),
+        bar_is(" PANEL 1 ")(&shown) && !shown.contains("by project"),
         "{shown}"
     );
-    // Enter and Esc doing the same are the crate's own tests'.
-    screen.press("1");
-    screen.wait_for("[1] with the keys", |text| {
-        bar_is(" PANEL 1 ")(text) && text.lines().last().unwrap_or("").contains("2 list")
-    });
-    screen.press("2");
-    screen.wait_for("[2] with the keys again", bar_is(" PANEL 2 "));
     // Too small for the panels it is the screen of its own, and its digits
     // pick views again.
     screen.resize(100, 30);
     screen.wait_for("Issues on its own", |text| {
-        !text.contains("[2] Issues") && text.lines().last().unwrap_or("").contains("mine")
+        !text.contains("[2] Projects") && text.lines().last().unwrap_or("").contains("mine")
     });
     screen.press("3");
     screen.wait_for("the view by project", |text| {
@@ -966,16 +933,77 @@ esac
     });
     screen.resize(200, 50);
     screen.wait_for("the panels again", |text| {
-        titles(text).contains("[2] Issues")
+        titles(text).contains("[1] Issues")
     });
-    // p still picks the issue under the cursor up, on Trees: the stand-in
+    // P still picks the issue under the cursor up, on Trees: the stand-in
     // treehouse leases no tree, so the bar says so once it has tried.
-    screen.press("p");
+    screen.press("P");
     screen.wait_for("ANB-90 being picked up on Trees", |text| {
         let bar = text.lines().last().unwrap_or("");
         text.contains("[2] Trees")
             && (bar.contains("picking up ANB-90 in a new tree")
                 || bar.contains("start of tree new failed: lease"))
+    });
+    drop(screen);
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// A click or the wheel on the Projects screen is that screen's, though a
+/// terminal is open in the window Trees left behind it.
+#[test]
+fn a_click_on_an_issue_is_not_the_terminals_open_on_trees() {
+    let Workspaces {
+        root,
+        started,
+        mut screen,
+    } = two_workspaces_with("issues-click", "", |root| {
+        let plugins = root.join("config/treetop/plugins");
+        fs::create_dir_all(&plugins).unwrap();
+        write_script(
+            &plugins.join("tix"),
+            r#"read -r request
+case "$request" in
+*'"describe"'*) echo '{"ok":true,"result":{"protocol":1,"name":"tix","kind":"tickets","ops":["list","get"]}}' ;;
+*'"ANB-90"'*) echo '{"ok":true,"result":{"id":"ANB-90","title":"Show the rail","state":"Todo","description":"Draw it as a rail."}}' ;;
+*'"ANB-91"'*) echo '{"ok":true,"result":{"id":"ANB-91","title":"Keep the rail","state":"Todo","description":"Keep it drawn."}}' ;;
+*) echo '{"ok":true,"result":{"tickets":[{"id":"ANB-90","title":"Show the rail","state":"Todo"},{"id":"ANB-91","title":"Keep the rail","state":"Todo"}]}}' ;;
+esac
+"#,
+        );
+        let here = root.join("here").canonicalize().unwrap();
+        fs::write(
+            root.join("config/treetop/config.toml"),
+            format!(
+                "[issues.tix]\nplugin = \"tix\"\nteam = \"ANB\"\n[repos.\"{}\"]\nissues = \"tix\"\n",
+                here.display()
+            ),
+        )
+        .unwrap();
+    });
+    screen.wait_for("tree 1's window", |text| text.contains("here-work"));
+    let opened = Instant::now();
+    while shells(&started).is_empty() {
+        assert!(
+            opened.elapsed() < Duration::from_secs(20),
+            "{}",
+            screen.text()
+        );
+        screen.press("]");
+        std::thread::sleep(Duration::from_millis(700));
+    }
+    screen.press("\t");
+    screen.wait_for("the list", |text| text.contains("Keep the rail"));
+    let text = screen.text();
+    let row = 1 + text
+        .lines()
+        .position(|l| l.contains("Keep the rail"))
+        .unwrap();
+    // Where Trees has its window, on the row of the second issue.
+    let click = format!("\x1b[<0;120;{row}M\x1b[<0;120;{row}m");
+    screen.press(&click);
+    screen.press(&click);
+    screen.wait_for("ANB-91 read", |text| {
+        text.contains("ANB-91 Keep the rail") && text.contains("Keep it drawn.")
     });
     drop(screen);
     let _ = fs::remove_dir_all(&root);

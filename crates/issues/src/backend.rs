@@ -6,7 +6,8 @@
 use std::sync::Arc;
 
 use linear::{
-    Change, Client, Comment, Detail, ErrorKind, Issue, NewIssue, Project, Standing, Team,
+    ANY_STATE, Change, Client, Comment, Detail, ErrorKind, Issue, NewIssue, Project, Roadmap,
+    Standing, Team,
 };
 
 use crate::Filters;
@@ -19,6 +20,21 @@ pub trait Backend: Send + Sync {
     fn name(&self) -> &str;
 
     fn list(&self, filters: &Filters) -> Result<Vec<Issue>, String>;
+
+    /// Its issues in any state, done ones too, as many as it can list, to
+    /// look through for those about a subject.
+    fn every(&self) -> Result<Vec<Issue>, String> {
+        self.list(&Filters {
+            state: Some(ANY_STATE.to_string()),
+            ..Filters::default()
+        })
+    }
+
+    /// Its projects with their dates, and its sprint; None for a source
+    /// that has none to show.
+    fn roadmap(&self) -> Result<Option<Roadmap>, String> {
+        Ok(None)
+    }
 
     /// One issue with its description, comments and links.
     fn detail(&self, id: &str) -> Result<Detail, String>;
@@ -231,6 +247,7 @@ fn filter(filters: &Filters) -> Result<linear::Filter, String> {
         label: filters.label.clone(),
         state: filters.state.clone(),
         project: filters.project.clone(),
+        project_id: filters.project_id.clone(),
         cycle: filters.cycle.clone(),
         query: filters.query.clone(),
     })
@@ -244,6 +261,20 @@ impl Backend for Linear {
     fn list(&self, filters: &Filters) -> Result<Vec<Issue>, String> {
         self.client()?
             .issues(self.team.as_deref(), &filter(filters)?)
+            .map_err(|err| err.message)
+    }
+
+    fn every(&self) -> Result<Vec<Issue>, String> {
+        self.client()?
+            .every_issue(self.team.as_deref())
+            .map_err(|err| err.message)
+    }
+
+    fn roadmap(&self) -> Result<Option<Roadmap>, String> {
+        let key = self.team_key()?;
+        self.client()?
+            .roadmap(key)
+            .map(Some)
             .map_err(|err| err.message)
     }
 

@@ -64,7 +64,7 @@ pub fn dispatch(pool: &Pool, body: &[u8]) -> Reply {
 }
 
 /// Starts an agent on ticket `id` of issue source `source` in a fresh tree, as
-/// `p` does on the Issues screen, its task, name and branch from the ticket.
+/// `P` does on the Issues screen, its task, name and branch from the ticket.
 /// A ticket already in a tree is not picked up twice: the answer names that
 /// tree.
 pub fn pick(pool: &Pool, id: &str, source: Option<String>, body: &[u8]) -> Reply {

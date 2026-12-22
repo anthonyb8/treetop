@@ -2,7 +2,7 @@
 //! from a picker of what the team has, and the filters said in words for the
 //! bar above the list.
 
-use linear::{ANY_STATE, ME as CREATOR_ME, Team, UNASSIGNED};
+use linear::{ANY_STATE, ME as CREATOR_ME, NO_PROJECT, Team, UNASSIGNED};
 
 use crate::Filters;
 use crate::picker::Choice;
@@ -82,7 +82,10 @@ pub fn choices(row: Row, team: Option<&Team>) -> Vec<Choice> {
             choice(Some(ANY_STATE), "all, done and canceled too"),
         ],
         Row::Label => vec![choice(None, "any label")],
-        Row::Project => vec![choice(None, "any project")],
+        Row::Project => vec![
+            choice(None, "any project"),
+            choice(Some(NO_PROJECT), "no project"),
+        ],
         Row::Cycle => vec![
             choice(None, "any cycle"),
             choice(Some("current"), "the current cycle"),
@@ -91,6 +94,7 @@ pub fn choices(row: Row, team: Option<&Team>) -> Vec<Choice> {
             choice(None, "nothing"),
             choice(Some("project"), "project"),
             choice(Some("status"), "status"),
+            choice(Some("progress"), "progress"),
         ],
     };
     let Some(team) = team else {
@@ -141,6 +145,7 @@ pub fn current(row: Row, filters: &Filters, group: Group) -> Option<String> {
             Group::None => None,
             Group::Project => Some("project".into()),
             Group::Status => Some("status".into()),
+            Group::Progress => Some("progress".into()),
         },
     }
 }
@@ -156,12 +161,16 @@ pub fn set(row: Row, id: Option<String>, filters: &mut Filters, group: &mut Grou
         Row::Status => filters.state = id,
         Row::Priority => filters.priority = id,
         Row::Label => filters.label = id,
-        Row::Project => filters.project = id,
+        Row::Project => {
+            filters.project = id;
+            filters.project_id = None;
+        }
         Row::Cycle => filters.cycle = id,
         Row::Group => {
             *group = match id.as_deref() {
                 Some("project") => Group::Project,
                 Some("status") => Group::Status,
+                Some("progress") => Group::Progress,
                 _ => Group::None,
             }
         }
@@ -209,13 +218,20 @@ pub fn describe(filters: &Filters, group: Group) -> Vec<String> {
         p => format!("priority {p}"),
     }));
     pieces.extend(filters.label.as_ref().map(|l| format!("label {l}")));
-    pieces.extend(filters.project.as_ref().map(|p| format!("project {p}")));
+    pieces.extend(filters.project.as_ref().map(|p| {
+        if p.eq_ignore_ascii_case(NO_PROJECT) {
+            "no project".to_string()
+        } else {
+            format!("project {p}")
+        }
+    }));
     pieces.extend(filters.cycle.as_ref().map(|c| match c.as_str() {
         "current" => "this cycle".to_string(),
         n => format!("cycle {n}"),
     }));
     match group {
-        Group::None => {}
+        // Its headings say it.
+        Group::None | Group::Progress => {}
         Group::Project => pieces.push("by project".into()),
         Group::Status => pieces.push("by status".into()),
     }
