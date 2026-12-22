@@ -767,34 +767,28 @@ fn mark_colors(mark: Mark) -> (Style, Style) {
     (fg(color).add_modifier(Modifier::BOLD), fg(color))
 }
 
-/// A row's AGENT cell `room` wide: its mark and task, the task in bold on
-/// the cursor's row, then its second line, under the task, where it has
-/// one.
+/// A row's AGENT cell `room` wide, one line: its mark, its state in one
+/// word in a column of its own, and its task, in bold on the cursor's row.
+/// What its second line said is [4] Info's `status`.
 fn row_lines(row: &crate::marks::Row, room: usize, is_selected: bool) -> Text<'static> {
-    let (mark, line) = mark_colors(row.mark);
-    let left = room.saturating_sub(2);
+    let (mark, word) = mark_colors(row.mark);
+    let width = crate::marks::STATUS_WIDTH;
+    let left = room.saturating_sub(width + 3);
     let task = if is_selected {
         Style::new().add_modifier(Modifier::BOLD)
     } else {
         Style::new()
     };
-    let mut lines = vec![Line::from(vec![
+    Text::from(Line::from(vec![
         Span::styled(row.mark.glyph(), mark),
         Span::raw(" "),
+        Span::styled(format!("{:<width$} ", row.status()), word),
         Span::styled(fit(&row.task, left), task),
-    ])];
-    if let Some(said) = &row.line {
-        lines.push(Line::from(vec![
-            Span::raw("  "),
-            Span::styled(fit(said, left), line),
-        ]));
-    }
-    Text::from(lines)
+    ]))
 }
 
 /// A tree's row in [2] Trees: whether it is marked or where you are, its
-/// number, and its AGENT cell `room` wide, two lines tall while it needs
-/// you.
+/// number, and its AGENT cell `room` wide.
 fn panel_row(app: &App, tree: &Tree, room: usize, is_selected: bool) -> Row<'static> {
     let t = theme();
     let pin = if app.marked.contains(&tree.path) {
@@ -889,6 +883,7 @@ fn info_fields(app: &App, tree: &Tree, room: usize) -> Vec<(&'static str, Vec<Sp
         ("ports", info_ports(app, tree)),
         ("git", info_git(tree.work, behind)),
         ("agent", info_agent(app, tree)),
+        ("status", info_status(app, tree)),
         ("run", run),
     ]
 }
@@ -958,6 +953,15 @@ fn info_agent(app: &App, tree: &Tree) -> Vec<Span<'static>> {
         spans.push(Span::raw(format!(" · {}% of context", percent(context))));
     }
     spans
+}
+
+/// What [2]'s status word for the tree stands for: its row's second line,
+/// such as `asks: <its question>`, else the word itself.
+fn info_status(app: &App, tree: &Tree) -> Vec<Span<'static>> {
+    let row = crate::marks::row(app, tree);
+    let (_, style) = mark_colors(row.mark);
+    let said = row.line.clone().unwrap_or_else(|| row.status().into());
+    vec![Span::styled(said, style)]
 }
 
 /// The tree's keel run: its playbook, then how it ended, or, while it holds
@@ -1716,7 +1720,7 @@ fn draw_table(frame: &mut Frame, app: &App, area: Rect) {
 }
 
 /// A planning chat's row, as a tree's is: planning while it works, asking
-/// with what it asks under it, else idle, and its name for its task.
+/// you, else idle, and its name for its task.
 fn chat_row(
     app: &App,
     chat: &crate::scratch::Scratch,
@@ -2257,7 +2261,7 @@ const PANELS_MAX_COLUMNS: u16 = 72;
 const ISSUE_ROWS: u16 = 5;
 
 /// The rows [4] Info shows, a field each.
-const INFO_ROWS: u16 = 7;
+const INFO_ROWS: u16 = 8;
 
 /// The panels' columns down the left of `main` and their window's on the
 /// right.
@@ -8421,7 +8425,7 @@ mod panels_tests {
         assert!(trees < linear && linear < info);
         assert!(shown[trees].find("[1]").unwrap() > shown[trees].find("[2]").unwrap());
         // [2] holds the table, its trees between it and [3].
-        let branch = row("○ help-columns");
+        let branch = row("○ idle     help-columns");
         assert!(trees < branch && branch < linear, "{}", shown.join("\n"));
         assert!(shown[trees + 1].contains("AGENT"));
         assert!(shown.last().unwrap().starts_with(" PANEL 2 "));
@@ -9325,12 +9329,8 @@ mod panels_tests {
                 .unwrap_or_else(|| panic!("{text}:\n{all}"))
         };
         assert!(at("Understand · 2") < at("plan 1"), "{all}");
-        assert!(rows[at("plan 1")].contains("● plan 1"), "{all}");
-        assert!(
-            rows[at("plan 1") + 1].contains("asks: Split it in two?"),
-            "{all}"
-        );
-        assert!(rows[at("plan 2")].contains("○ plan 2"), "{all}");
+        assert!(rows[at("plan 1")].contains("● asks     plan 1"), "{all}");
+        assert!(rows[at("plan 2")].contains("○ idle     plan 2"), "{all}");
     }
 
     /// A folded group still says how many under it wait on you, so folding
@@ -9990,7 +9990,10 @@ mod panels_tests {
         // A tree's task and what waits on it.
         app.trees[0].agents[0].name = "a-task-name-far-too-long-for-the-column-it-is-in".into();
         let trees = panel_rows(&screen(&app, 120, 45), "[2] Trees").join("\n");
-        assert!(trees.contains("● a-task") && trees.contains('…'), "{trees}");
+        assert!(
+            trees.contains("● asks     ANB-41 a-task") && trees.contains('…'),
+            "{trees}"
+        );
     }
 
     #[test]
@@ -10275,38 +10278,53 @@ mod panels_tests {
         let rows = panel_rows(&screen(&app, 160, 46), "[2] Trees");
         // Tree 4's agent asks, 7's PR failed, 9's agent died; 2's finished
         // its turn and 10 has no agent, so both are idle on one line.
-        for (row, second) in [
-            ("● inbox-rail", Some("asks: Where should the inbox sit?")),
-            ("✗ fix-login", Some("failed: #212 ✗ e2e")),
-            ("✗ port-menu", Some("failed: agent died")),
-            ("○ help-columns", None),
-            ("○ me/quiet", None),
+        for (row, word) in [
+            ("● ANB-41 inbox-rail", "asks"),
+            ("✗ fix-login", "failed"),
+            ("✗ port-menu", "failed"),
+            ("○ help-columns", "idle"),
+            ("○ me/quiet", "idle"),
         ] {
-            assert_eq!(
-                row_and_line(&rows, row).1.as_deref(),
-                second,
-                "{row}: {rows:?}"
-            );
+            assert_eq!(row_and_line(&rows, row).1, word, "{row}: {rows:?}");
         }
+        // Each row is one line, what it waits on in [4] Info.
+        assert_eq!(rows.iter().filter(|r| r.contains("asks:")).count(), 0);
+        let said = |n: usize| crate::marks::row(&app, &app.trees[n]).line;
+        assert_eq!(
+            said(0).as_deref(),
+            Some("asks: Where should the inbox sit?")
+        );
+        assert_eq!(said(2).as_deref(), Some("failed: #212 ✗ e2e"));
         // Once nothing waits, what its agent is doing.
         app.trees[2].ship = None;
         app.reports.clear();
         let rows = panel_rows(&screen(&app, 160, 46), "[2] Trees");
-        assert_eq!(row_and_line(&rows, "◐ fix-login").1, None, "{rows:?}");
+        assert_eq!(row_and_line(&rows, "◐ fix-login").1, "working", "{rows:?}");
     }
 
-    /// The row in `rows` with `text` on it, and its second line, if it has
-    /// one: the line under it, indented past its number and mark.
-    fn row_and_line(rows: &[String], text: &str) -> (String, Option<String>) {
-        let at = rows
-            .iter()
-            .position(|l| l.contains(text))
-            .unwrap_or_else(|| panic!("{text}: {}", rows.join("\n")));
-        let line = rows
-            .get(at + 1)
-            .filter(|l| l.starts_with("│         ") && !l.trim_matches(['│', ' ']).is_empty())
-            .map(|l| l.trim_matches(['│', ' ']).to_string());
-        (rows[at].clone(), line)
+    /// `row` without its status column, so `● ANB-41 …` finds it, and the
+    /// word that column says.
+    fn without_status(row: &str) -> (String, String) {
+        let width = crate::marks::STATUS_WIDTH;
+        for glyph in ["●", "✗", "✓", "◐", "◌", "○"] {
+            if let Some(at) = row.find(&format!("{glyph} ")) {
+                let after = &row[at + glyph.len() + 1..];
+                let word: String = after.chars().take(width).collect();
+                let rest: String = after.chars().skip(width + 1).collect();
+                return (format!("{}{glyph} {rest}", &row[..at]), word.trim().into());
+            }
+        }
+        (row.to_string(), String::new())
+    }
+
+    /// The row in `rows` with `text` on it once its status column is taken
+    /// out, and the word that column says.
+    fn row_and_line(rows: &[String], text: &str) -> (String, String) {
+        rows.iter()
+            .map(|l| (l, without_status(l)))
+            .find(|(_, (bare, _))| bare.contains(text))
+            .map(|(l, (_, word))| (l.clone(), word))
+            .unwrap_or_else(|| panic!("{text}: {}", rows.join("\n")))
     }
 
     /// A row names its task, not its branch, yet `/` still finds a tree by
@@ -10379,26 +10397,16 @@ mod panels_tests {
         const MERGE: &str = "Merge the approved PR";
         const SEND: &str = "Send a failed check to the agent";
         // Tree 2's agent finished its turn and tree 10 has none: the PR
-        // says the same of both, on a second line only while it needs you.
-        for (stage, mark, line, offered) in [
-            (Stage::Merged, "✓", None, &PR[..]),
-            (Stage::Closed, "○", None, &PR),
-            (
-                Stage::Approved,
-                "✓",
-                Some("ready to merge · approved, checks green"),
-                &[PR[0], PR[1], MERGE],
-            ),
-            (
-                Stage::Changes,
-                "●",
-                Some("asks: changes requested"),
-                &[PR[0], PR[1], SEND],
-            ),
-            (Stage::Gate, "●", Some("asks: gate · #212 ✗ e2e"), &[]),
-            (Stage::Review, "○", None, &PR),
-            (Stage::Checks, "○", None, &PR),
-            (Stage::Idle, "○", None, &[]),
+        // says the same of both, in one word.
+        for (stage, mark, word, offered) in [
+            (Stage::Merged, "✓", "merged", &PR[..]),
+            (Stage::Closed, "○", "idle", &PR),
+            (Stage::Approved, "✓", "ready", &[PR[0], PR[1], MERGE]),
+            (Stage::Changes, "●", "asks", &[PR[0], PR[1], SEND]),
+            (Stage::Gate, "●", "asks", &[]),
+            (Stage::Review, "○", "idle", &PR),
+            (Stage::Checks, "○", "idle", &PR),
+            (Stage::Idle, "○", "idle", &[]),
         ] {
             for tree in &mut app.trees {
                 tree.ship = Some(Box::new(crate::ship::Ship {
@@ -10408,13 +10416,9 @@ mod panels_tests {
             }
             for task in ["help-columns", "me/quiet"] {
                 let (row, said) = row(&app, &format!("{mark} {task}"));
-                assert_eq!(said.as_deref(), line, "{stage:?}: {row}");
+                assert_eq!(said, word, "{stage:?}: {row}");
             }
-            assert_eq!(
-                row(&app, "● inbox-rail").1.as_deref(),
-                Some("asks: Where should the inbox sit?"),
-                "{stage:?}"
-            );
+            assert_eq!(row(&app, "● ANB-41 inbox-rail").1, "asks", "{stage:?}");
             app.select_tree("2");
             let labels: Vec<String> = app.commands().into_iter().map(|c| c.label).collect();
             for does in [PR[0], PR[1], MERGE, SEND] {
@@ -10424,9 +10428,9 @@ mod panels_tests {
         }
         // An agent at work is what its tree says, but for a merge.
         app.trees[2].ship.as_mut().unwrap().stage = Stage::Approved;
-        assert_eq!(row(&app, "◐ fix-login").1, None);
+        assert_eq!(row(&app, "◐ fix-login").1, "working");
         app.trees[2].ship.as_mut().unwrap().stage = Stage::Merged;
-        assert_eq!(row(&app, "✓ fix-login").1, None);
+        assert_eq!(row(&app, "✓ fix-login").1, "merged");
         app.trees[2].ship.as_mut().unwrap().stage = Stage::Approved;
         // Marked, the menu is of the marked trees, which merge one at a
         // time.
@@ -10456,7 +10460,7 @@ mod panels_tests {
             assert!(!rows[0].contains("PR "), "{width}: {rows:?}");
             let all = rows.join("\n");
             assert!(!all.contains("#57") && !all.contains("#1234"), "{all}");
-            assert!(all.contains("✓ help-columns"), "{width}: {all}");
+            assert!(all.contains("✓ merged   help-columns"), "{width}: {all}");
         }
     }
 
@@ -10547,7 +10551,10 @@ mod panels_tests {
                 assert!(info.contains(line), "{width}: {line}\n{info}");
             }
             let rows = panel_rows(&shown, "[2] Trees").join("\n");
-            assert!(rows.contains("● inbox-rail"), "{width}:\n{rows}");
+            assert!(
+                rows.contains("● asks     ANB-41 inbox-rail"),
+                "{width}:\n{rows}"
+            );
             for gone in ["#81", "3000", "phone", "⇡2", "2 unpushed"] {
                 assert!(!rows.contains(gone), "{width}: {gone}\n{rows}");
             }

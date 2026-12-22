@@ -141,8 +141,8 @@ impl Mark {
 }
 
 /// A tree's row in [2] Trees and on the phone: its mark, the task it works
-/// on in words, and a second line only while it needs you, saying exactly
-/// what for, or while its agent waits on CI, a merge or a local run.
+/// on in words, and a line for [4] Info and the phone only while it needs
+/// you, saying exactly what for, or while its agent waits on CI, a merge or a local run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Row {
     pub mark: Mark,
@@ -150,6 +150,30 @@ pub struct Row {
     /// `asks: <its question>`, `failed: <what failed>`, `ready to merge ·
     /// <why>` or `waits on <what>`.
     pub line: Option<String>,
+}
+
+/// How wide [2]'s status column is: its longest word.
+pub const STATUS_WIDTH: usize = 8;
+
+impl Row {
+    /// Its state in one word, for [2]'s status column: what its second line
+    /// is about where it has one, else its mark. [4] Info says the rest.
+    pub fn status(&self) -> &'static str {
+        let line = self.line.as_deref().unwrap_or_default();
+        let named = [
+            // Before the rest it waits on: the first that fits is taken.
+            ("waits on a local run", "running"),
+            ("waits on", "waits"),
+            ("ready to merge", "ready"),
+        ];
+        if let Some((_, word)) = named.iter().find(|(start, _)| line.starts_with(start)) {
+            return word;
+        }
+        match self.mark {
+            Mark::Asks => "asks",
+            mark => mark.word(),
+        }
+    }
 }
 
 /// `tree`'s row.
@@ -268,10 +292,24 @@ fn failing(ship: &Ship) -> String {
     }
 }
 
-/// The task `tree` works on, in words: its first issue's title once read,
-/// else the task its keel run or its agent was started with, else its lead
-/// agent's name where it was given one, else its branch.
+/// The task `tree` works on, in words, the same way on every row: where it
+/// works on a ticket, the ticket and its issue's title once read, such as
+/// `ANB-41 Show the PR checks`; else the task its keel run or its agent was
+/// started with, else its lead agent's name where it was given one, else
+/// its branch.
 pub fn task(app: &App, tree: &Tree) -> String {
+    let Some(key) = app.issue_on(tree) else {
+        return task_said(app, tree);
+    };
+    let title = match app.tree_issues.issue(&key) {
+        Some(issue) => one_line(&issue.title),
+        None => task_said(app, tree),
+    };
+    crate::tree_issues::titled(&key.id, &title)
+}
+
+/// The task as its issue, run, start or agent says it, else its branch.
+fn task_said(app: &App, tree: &Tree) -> String {
     let issue = app
         .issue_on(tree)
         .and_then(|key| app.tree_issues.issue(&key))
@@ -555,14 +593,17 @@ pub mod tests {
             "the header count and the phone count it"
         );
         let lines = crate::ui::tests::screen_lines(&app, 200, 40);
-        let at = lines
-            .iter()
-            .position(|l| l.starts_with('│') && l.contains("● inbox-rail"))
-            .unwrap_or_else(|| panic!("{}", lines.join("\n")));
         assert!(
-            lines[at + 1].contains("asks: Where should the inbox sit?"),
-            "{}",
-            lines[at + 1]
+            lines
+                .iter()
+                .any(|l| l.starts_with('│') && l.contains("● asks     ANB-41")),
+            "named by its ticket: {}",
+            lines.join("\n")
+        );
+        assert_eq!(
+            row(&app, four).line.as_deref(),
+            Some("asks: Where should the inbox sit?"),
+            "[4] Info's status"
         );
     }
 
@@ -589,18 +630,17 @@ pub mod tests {
     #[test]
     fn the_main_checkout_is_a_row_only_while_its_cold_agent_needs_you() {
         for (state, said) in [
-            (State::Failed, Some(("✗ main", "failed: agent died"))),
-            (State::Blocked, Some(("● main", "asks: Which?"))),
+            (State::Failed, Some("✗ failed   main")),
+            (State::Blocked, Some("● asks     main")),
             (State::Working, None),
             (State::Done, None),
         ] {
             let lines = with_cold_agent_in_the_checkout(state);
             let row = lines.iter().position(|l| l.starts_with("│  main "));
             match said {
-                Some((mark, why)) => {
+                Some(said) => {
                     let at = row.unwrap_or_else(|| panic!("{state:?}: {}", lines.join("\n")));
-                    assert!(lines[at].contains(mark), "{state:?}: {}", lines[at]);
-                    assert!(lines[at + 1].contains(why), "{state:?}: {}", lines[at + 1]);
+                    assert!(lines[at].contains(said), "{state:?}: {}", lines[at]);
                 }
                 None => assert!(row.is_none(), "{state:?}: {}", lines.join("\n")),
             }
@@ -672,10 +712,10 @@ pub mod tests {
         assert_eq!(listed(&app, "4"), (true, false));
     }
 
-    /// ANB-170's acceptance: an agent that asks says its question on a
-    /// second line, and a working agent's row is one line.
+    /// An agent that asks says so in [2]'s status column, on one line like
+    /// every row, its question in [4] Info.
     #[test]
-    fn an_asking_agent_says_its_question_under_its_task_and_a_working_one_is_one_line() {
+    fn an_asking_agent_says_asks_on_its_one_line_and_its_question_in_info() {
         let mut app = app();
         app.reports.clear();
         let mut asking = agent("cookie-ttl", "j4", Status::Waiting);
@@ -689,14 +729,15 @@ pub mod tests {
                 .position(|l| l.contains(text))
                 .unwrap_or_else(|| panic!("{text}:\n{}", lines.join("\n")))
         };
-        let asks = at("● cookie-ttl");
-        assert!(
-            lines[asks + 1].contains("asks: Extend the cookie TTL, or refresh on a 401?"),
-            "{}",
-            lines[asks + 1]
+        let asks = at("● asks     ANB-41");
+        let under = lines[asks + 1].split('│').nth(1).unwrap_or("").trim();
+        assert!(!under.contains("asks:"), "{}", lines.join("\n"));
+        assert_eq!(
+            row(&app, &app.trees[0]).line.as_deref(),
+            Some("asks: Extend the cookie TTL, or refresh on a 401?")
         );
         // Under the working tree's row is the next tree's, or nothing.
-        let under = &lines[at("◐ fix-login") + 1];
+        let under = &lines[at("◐ working  fix-login") + 1];
         let under = under.split('│').nth(1).unwrap_or("").trim();
         assert!(
             under.is_empty() || under.starts_with(|c: char| c.is_ascii_digit()),
@@ -750,8 +791,8 @@ pub mod tests {
         );
         assert_eq!(
             task_of_seven(&app),
-            "Stop the loop",
-            "its issue not read yet"
+            "ANB-41 Stop the loop",
+            "its ticket, then its task until its issue is read"
         );
         app.tree_issues = crate::tree_issues::tests::one_read();
         assert_eq!(task_of_seven(&app), "ANB-41 title");
