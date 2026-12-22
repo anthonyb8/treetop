@@ -2314,13 +2314,25 @@ impl App {
         format!("waits on {}", named.join(", "))
     }
 
-    /// [3] In flight: each tree working on an issue, in the order the trees
-    /// are listed, with the issue it is on.
+    /// [3] In flight: each tree working on an issue, with the issue it is
+    /// on, grouped by the issue's project, A to Z, those in none or not yet
+    /// read last; within a project in the order the trees are listed.
     pub fn in_flight(&self) -> Vec<(&Tree, Key)> {
-        self.trees
+        let mut flight: Vec<(&Tree, Key)> = self
+            .trees
             .iter()
             .filter_map(|tree| Some((tree, self.issue_on(tree)?)))
-            .collect()
+            .collect();
+        flight.sort_by_cached_key(|(_, key)| {
+            let project = self.project_of(key);
+            (project.is_none(), project)
+        });
+        flight
+    }
+
+    /// The name of the project `key`'s issue is in, once read.
+    pub fn project_of(&self, key: &Key) -> Option<String> {
+        self.tree_issues.issue(key)?.project.clone()
     }
 
     /// [3] In flight's cursor, within the list as it is now.
