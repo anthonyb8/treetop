@@ -2024,12 +2024,12 @@ mod tests {
         let answered = r#"{"type":"user","origin":{"kind":"human"},"cwd":"/pool/4/app","timestamp":"2026-11-06T16:58:00.000Z","message":{"content":"Beside the list"}}
 {"type":"assistant","cwd":"/pool/4/app","timestamp":"2026-11-06T16:58:05.000Z","message":{"model":"claude-opus-5-5","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"cargo test"}}]}}
 "#;
-        // Claude Code's `shell`, set as a background turn ends, is idle. A
-        // status it has yet to invent is no status, so its tree reads idle,
-        // never as asking.
+        // Claude Code's `shell`, set as a background turn ends, is a turn
+        // done. A status it has yet to invent is no status, so its tree never
+        // reads as asking.
         for (status, mark) in [
-            ("shell", Mark::Idle),
-            ("idle", Mark::Idle),
+            ("shell", Mark::Done),
+            ("idle", Mark::Done),
             ("compacting", Mark::Idle),
             ("busy", Mark::Working),
         ] {

@@ -652,6 +652,7 @@ mod tests {
             app.apply_reports(reports);
             let four = app.trees.iter_mut().find(|t| t.name == "4").unwrap();
             four.agents[0].status = Some(status);
+            app.select_tree("4");
             let four = app.trees.iter().find(|t| t.name == "4").unwrap();
             assert!(!app.needs_you(four), "{status:?}");
             app.tab = crate::app::WindowTab::Info;

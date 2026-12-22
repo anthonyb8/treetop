@@ -57,6 +57,15 @@ pub enum Stage {
 }
 
 impl Stage {
+    /// The PR is on its way in: a draft, on its checks, in review, approved
+    /// or queued, with nothing for you to fix.
+    pub fn is_open(self) -> bool {
+        matches!(
+            self,
+            Stage::Draft | Stage::Checks | Stage::Review | Stage::Approved | Stage::Queued
+        )
+    }
+
     /// The work waits on you: a gate to answer, or a failure to fix.
     pub fn needs_you(self) -> bool {
         matches!(

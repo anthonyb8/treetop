@@ -623,38 +623,33 @@ fn the_info_panel_follows_the_cursor_from_tree_to_tree() {
     let _ = fs::remove_dir_all(&root);
 }
 
-/// ANB-171: a tree shows under the stage its run is at, and when the run
-/// moves on, the tree moves group on the next read with the cursor still on
-/// it, though the row it moves to was another tree's.
+/// A tree shows under what its agent is doing, and when that changes the
+/// tree moves group on the next read with the cursor still on it, though the
+/// row it moves to was another tree's.
 #[test]
-fn a_tree_moves_from_check_to_ship_as_its_run_does_with_the_cursor_on_it() {
-    let runs = |root: &Path, stage: &str| {
-        let run = |tree: &str, stage: &str| {
-            serde_json::json!({ "tree": root.join(tree), "playbook": "issue",
-                "state": "active", "steps": [{ "title": "Step", "state": "doing" }],
-                "current": 1, "stage": stage })
-        };
-        let runs = serde_json::json!([run("here-trees/1", stage), run("here-trees/0", "shipping")]);
-        let file = root.join("runs.json");
-        let new = file.with_extension("new");
-        fs::write(&new, runs.to_string()).unwrap();
-        fs::rename(&new, &file).unwrap();
-    };
+fn a_tree_moves_from_working_to_done_as_its_agent_finishes_with_the_cursor_on_it() {
+    let mut jobs = Vec::new();
     let Workspaces {
         root, mut screen, ..
-    } = two_workspaces_with("stages", "", |root| {
-        // Tree 0 goes before tree 1 in the pool, so it leads Ship once tree
-        // 1 joins it, on the row the cursor was on.
+    } = two_workspaces_with("groups", "", |root| {
         add_tree(root, "here", "0", Some("here-zero"));
-        runs(root, "checking");
-        write_script(
-            &root.join("bin/keel"),
-            &format!(
-                "case \"$1\" in\nconfig) echo '{{\"value\":{{}},\"sources\":{{}}}}' ;;\n\
-                 status) cat {} ;;\n*) exit 1 ;;\nesac\n",
-                root.join("runs.json").display()
-            ),
-        );
+        // Tree 0's agent wrote last, so it leads Done once tree 1 joins it,
+        // on the row the cursor was on.
+        for (job, tree, status, ago) in [
+            ("a1b2c3d4", "here-trees/1", "busy", 60),
+            ("e5f6a7b8", "here-trees/0", "idle", 30),
+        ] {
+            let (tree, wrote) = (root.join(tree), now() - ago);
+            let said = "Moving the inbox.";
+            let state = serde_json::json!({"state": "working", "detail": "at it", "name": job,
+                "output": null, "worktreePath": tree});
+            let reply = serde_json::json!({"type": "assistant", "cwd": tree,
+                "timestamp": timestamp(wrote), "message": {"model": "claude-opus-5-5",
+                    "content": [{"type": "text", "text": said}]}});
+            let claude = root.join("home/.claude");
+            let wrote = (state, wrote, "");
+            jobs.push(Job::start(&claude, job, &tree, status, wrote, &[reply]));
+        }
     });
     // The board's rows, heading or tree, from the top of [2] down.
     let board = |text: &str| -> Vec<String> {
@@ -677,13 +672,13 @@ fn a_tree_moves_from_check_to_ship_as_its_run_does_with_the_cursor_on_it() {
             })
             .collect()
     };
-    screen.wait_for("tree 1 under Check, tree 0 under Ship", |text| {
+    screen.wait_for("tree 1 under Working, tree 0 under Done", |text| {
         groups(text)
             == [
-                "Check · 1",
-                "here-work",
-                "Ship · 1",
-                "here-zero",
+                "Working · 1",
+                "a1b2c3d4",
+                "Done · 1",
+                "e5f6a7b8",
                 "Free · 0",
             ]
     });
@@ -696,9 +691,9 @@ fn a_tree_moves_from_check_to_ship_as_its_run_does_with_the_cursor_on_it() {
     screen.wait_for("the cursor on tree 1", |text| {
         text.contains("[1] Tree 1 · here-work")
     });
-    runs(&root, "shipping");
-    screen.wait_for("tree 1 under Ship, below tree 0", |text| {
-        groups(text) == ["Ship · 2", "here-zero", "here-work", "Free · 0"]
+    jobs[0].set_status("idle");
+    screen.wait_for("tree 1 under Done, below tree 0", |text| {
+        groups(text) == ["Done · 2", "e5f6a7b8", "a1b2c3d4", "Free · 0"]
     });
     let shown = screen.text();
     assert!(
@@ -706,6 +701,7 @@ fn a_tree_moves_from_check_to_ship_as_its_run_does_with_the_cursor_on_it() {
         "the cursor left it:\n{shown}"
     );
     drop(screen);
+    drop(jobs);
     let _ = fs::remove_dir_all(&root);
 }
 
@@ -1038,11 +1034,11 @@ fn the_palette_opens_the_planning_chat_it_started_not_the_one_under_the_cursor()
     );
     screen.wait_for("the panels", |text| text.contains("[2] Trees"));
     screen.wait_for("the planning chats", |text| {
-        text.contains("plan 1") && text.contains("Understand · 3")
+        text.contains("plan 1") && text.contains("Idle · ")
     });
-    // Down to the last of them, the oldest, under Understand's heading at
-    // the top.
-    screen.press("gjjj");
+    // Up from the free trees' line to the last of them, the oldest, after
+    // the idle trees.
+    screen.press("Gk");
     screen.press("\x10");
     screen.wait_for("the menu", |text| text.contains("┌ Menu"));
     screen.press("new planning\r");
@@ -1262,7 +1258,7 @@ fn an_issue_chat_that_cannot_start_says_why_until_esc() {
 }
 
 /// ANB-106, ANB-166: a planning chat left starting with Esc is on the board
-/// under Understand once it is up, to open from there.
+/// under Idle once it is up, to open from there.
 #[test]
 fn a_planning_chat_left_starting_joins_the_board() {
     let Workspaces {
@@ -1283,15 +1279,15 @@ fn a_planning_chat_left_starting_joins_the_board() {
     });
     screen.press("\x1b");
     screen.wait_for("it on the board, said so", |text| {
-        text.contains("Understand · 1")
+        text.contains("Idle · ")
             && text.contains("plan 1")
             && text
                 .lines()
                 .last()
                 .is_some_and(|bar| bar.contains("plan 1 is ready; it is on the board"))
     });
-    // Under Understand's heading at the top.
-    screen.press("gj");
+    // The last row above the free trees' line.
+    screen.press("Gk");
     screen.press("\r");
     screen.wait_for("its chat", |text| text.contains("chat new1 is open"));
     drop(screen);
@@ -1713,9 +1709,9 @@ impl Drop for Job {
 /// ANB-161: a tree asks you only while its agent waits on you, and says
 /// what it asked in its own words. A job Claude Code marks blocked as your
 /// message arrives, with no question, is at work and never echoes your words
-/// back; a job that asked reads `asks:` with its question under its row
-/// (ANB-170), and stops once a tool call of its own shows it was answered,
-/// reading idle when its session ends the turn at Claude Code's `shell`.
+/// back; a job that asked reads `asks`, its question in [4] Info, and stops
+/// once a tool call of its own shows it was answered, reading done when its
+/// session ends the turn at Claude Code's `shell`.
 #[test]
 fn a_tree_asks_you_only_while_its_agent_waits_on_your_answer() {
     let mut jobs = Vec::new();
@@ -1816,21 +1812,23 @@ fn a_tree_asks_you_only_while_its_agent_waits_on_your_answer() {
         format!("{row}{}", second.unwrap_or_default())
     };
     let yours = "Put the inbox beside the list";
-    // ANB-170: the asking tree is two lines, its mark and task, here its
-    // session's name, then its question; the working one is a single line.
+    // Each is one line: its mark, its state and its task, here its session's
+    // name. What the one under the cursor asks is in [4] Info.
     screen.wait_for("tree 2 asking and tree 1 at work", |text| {
-        let (asking, question) = lines(text, "2");
+        let (asking, over) = lines(text, "2");
         let (working, under) = lines(text, "1");
-        asking.contains("● e5f6a7b8")
-            && question.as_deref() == Some("asks: Clerk or Supabase?")
-            && working.contains("◐ a1b2c3d4")
+        asking.contains("● asks     e5f6a7b8")
+            && working.contains("◐ working  a1b2c3d4")
+            && over.is_none()
             && under.is_none()
+            && text.contains("status   asks: Clerk or Supabase?")
     });
     // Its ask opens its chat, which the stand-in `claude` leaves at once.
     screen.wait_for("back from its chat", |text| {
         text.contains("back from e5f6a7b8")
     });
-    screen.press("j");
+    // Past Working's heading.
+    screen.press("jj");
     screen.wait_for("the cursor on tree 1", |text| {
         text.contains("[1] Tree 1 · here-work")
     });
@@ -1844,7 +1842,7 @@ fn a_tree_asks_you_only_while_its_agent_waits_on_your_answer() {
     assert!(!row(&shown, "1").contains("asks:"), "{shown}");
     screen.press("\x1b");
     screen.press("2");
-    screen.press("k");
+    screen.press("kk");
     screen.wait_for("the cursor on tree 2", |text| {
         text.contains("[1] Tree 2 · here-asks")
     });
@@ -1869,7 +1867,7 @@ fn a_tree_asks_you_only_while_its_agent_waits_on_your_answer() {
     });
     // Its turn ends at Claude Code's `shell`, waiting on nobody.
     asks.set_status("shell");
-    screen.wait_for("tree 2 idle", |text| row(text, "2").contains("○ "));
+    screen.wait_for("tree 2 done", |text| row(text, "2").contains("✓ "));
     let shown = screen.text();
     assert!(
         trees(&shown).iter().all(|r| !r.contains("asks:")),
@@ -2042,7 +2040,8 @@ fn a_session_that_enters_another_tree_is_on_the_tree_it_entered() {
     });
     // The tree it left is idle, its report gone with it.
     screen.wait_for("the session on tree 3 and not on tree 2", |text| {
-        tree_row(text, "3").contains("◐ c0ffee12") && tree_row(text, "2").contains("○ here-started")
+        tree_row(text, "3").contains("◐ working  c0ffee12")
+            && tree_row(text, "2").contains("○ idle     here-started")
     });
     for _ in 0..4 {
         if screen.text().contains("[1] Tree 3 · here-entered") {

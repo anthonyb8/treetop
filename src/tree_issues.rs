@@ -31,6 +31,20 @@ pub struct Key {
     pub id: String,
 }
 
+/// `ticket` then `title`, without the words of the title that only say the
+/// ticket again, as `start ANB-41` and `Start 41` do.
+pub fn titled(ticket: &str, title: &str) -> String {
+    let number = ticket.rsplit('-').next().unwrap_or(ticket);
+    let says_it = |word: &str| {
+        let word = word.trim_matches(|c: char| !c.is_alphanumeric());
+        word.eq_ignore_ascii_case(ticket) || word == number
+    };
+    std::iter::once(ticket)
+        .chain(title.split_whitespace().filter(|word| !says_it(word)))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// `id` as its source writes it: a team's key and a number, such as
 /// `anb-41`, in capitals, and any other as it is.
 fn tidy(id: &str) -> String {
@@ -997,6 +1011,19 @@ pub mod tests {
                 issues::READ_ONLY
             )]
         );
+    }
+
+    #[test]
+    fn a_title_follows_its_ticket_without_saying_it_twice() {
+        for (title, want) in [
+            ("Evaluate caching", "ANB-16 Evaluate caching"),
+            ("start ANB-16", "ANB-16 start"),
+            ("anb-16: fix login", "ANB-16 fix login"),
+            ("ANB-16", "ANB-16"),
+            ("Fix ANB-160", "ANB-16 Fix ANB-160"),
+        ] {
+            assert_eq!(titled("ANB-16", title), want);
+        }
     }
 
     #[test]
