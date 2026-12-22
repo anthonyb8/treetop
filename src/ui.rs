@@ -1119,8 +1119,9 @@ pub fn listing_title(app: &App) -> Vec<(Option<Listing>, Span<'static>)> {
 }
 
 /// [3] In flight's lines, and the line of each that is a tree's, by its
-/// place: each tree on an issue as the trees are listed, then the issue's
-/// id, status and title, and the PR column's label where it has a PR.
+/// place: under each project's name, a branch for each tree on one of its
+/// issues, as [`App::in_flight`] orders them, then the issue's id, status
+/// and title, and the PR column's label where it has a PR.
 fn flight_list(
     app: &App,
     width: usize,
@@ -1144,10 +1145,27 @@ fn flight_list(
     // under [2]'s.
     let at = flight_line(app);
     let has_keys = has_keys && app.panel == Panel::Issues;
+    let projects: Vec<Option<String>> = flight.iter().map(|(_, key)| app.project_of(key)).collect();
     let mut lines = Vec::new();
+    let mut places = Vec::new();
     for (n, (tree, key)) in flight.iter().enumerate() {
+        let project = &projects[n];
+        // A project's name heads its issues, each a branch under it.
+        if n == 0 || projects[n - 1] != *project {
+            let name = project.as_deref().unwrap_or("No project");
+            lines.push(Line::styled(
+                fit(&format!(" {name}"), width),
+                fg(t.text).add_modifier(Modifier::BOLD),
+            ));
+            places.push(None);
+        }
+        let branch = match projects.get(n + 1) == Some(project) {
+            true => " ├─",
+            false => " └─",
+        };
         let issue = app.tree_issues.issue(key);
         let mut spans = vec![
+            Span::styled(branch, fg(t.border)),
             Span::styled(format!(" tree {:<named$} ", tree.name), fg(t.success)),
             Span::styled(format!("{} ", key.id), fg(t.info)),
         ];
@@ -1181,8 +1199,8 @@ fn flight_list(
             Some(at) if n == at => line.style(Style::new().bg(t.header.bg.unwrap_or(Color::Reset))),
             _ => line,
         });
+        places.push(Some(n));
     }
-    let places = (0..lines.len()).map(Some).collect();
     (lines, places)
 }
 
@@ -9727,7 +9745,11 @@ mod panels_tests {
         assert!(shown.contains("[3] In flight 1 │ Ranked 3 "), "{shown}");
         let rows = panel_rows(&screen(&app, 160, 46), "[3] In flight");
         assert!(
-            rows[0].starts_with("│ tree 4 ANB-41 In Progress ANB-41 title · #106 draft"),
+            rows[0].starts_with("│ Inbox "),
+            "its project heads it: {shown}"
+        );
+        assert!(
+            rows[1].starts_with("│ └─ tree 4 ANB-41 In Progress ANB-41 title · #106 draft"),
             "{shown}"
         );
         // r goes on to Ranked, its age in the title; wide, so the blockers
@@ -9756,6 +9778,56 @@ mod panels_tests {
                 .join("\n")
                 .contains("[3] In flight 1 │ Ranked 3 ")
         );
+        assert_eq!(app.shown_issue().unwrap().id, "ANB-41");
+    }
+
+    /// [3] In flight groups the trees under their issues' projects, A to Z,
+    /// each tree a branch of its project, those in no project last; its
+    /// cursor steps over the projects' names.
+    #[test]
+    fn in_flight_shows_each_project_with_its_trees_under_it() {
+        let mut app = with_issue();
+        let held: Vec<usize> = (1..app.trees.len())
+            .filter(|&n| app.trees[n].is_held() && !app.trees[n].is_main)
+            .take(2)
+            .collect();
+        let [auth, unread] = held[..] else {
+            panic!("two more held trees")
+        };
+        for (n, ticket) in [(auth, "ANB-42"), (unread, "ANB-43")] {
+            app.trees[n].sidecar = Some(Box::new(crate::sidecar::Sidecar {
+                ticket: Some(ticket.into()),
+                ..crate::sidecar::Sidecar::leased_now()
+            }));
+        }
+        let mut in_auth = crate::tree_issues::tests::issue("ANB-42", "Todo");
+        in_auth.project = Some("Auth".into());
+        let inbox = crate::tree_issues::tests::issue("ANB-41", "In Progress");
+        app.tree_issues.apply(crate::tree_issues::tests::found(
+            &["ANB-41", "ANB-42"],
+            vec![inbox, in_auth],
+            std::time::Instant::now(),
+        ));
+        press(&mut app, KeyCode::Char('3'));
+        let shown = screen(&app, 160, 46);
+        let rows = panel_rows(&shown, "[3] In flight");
+        let name = |n: usize| format!("tree {}", app.trees[n].name);
+        let all = shown.join("\n");
+        assert!(rows[0].starts_with("│ Auth "), "{all}");
+        assert!(
+            rows[1].starts_with("│ └─ ") && rows[1].contains(&name(auth)),
+            "{all}"
+        );
+        assert!(rows[2].starts_with("│ Inbox "), "{all}");
+        assert!(rows[3].starts_with("│ └─ tree 4 "), "{all}");
+        assert!(rows[4].starts_with("│ No project "), "{all}");
+        assert!(
+            rows[5].starts_with("│ └─ ") && rows[5].contains(&name(unread)),
+            "{all}"
+        );
+        // Its cursor goes from Auth's tree to tree 4, past Inbox's name.
+        app.put_issue_cursor(0);
+        press(&mut app, KeyCode::Char('j'));
         assert_eq!(app.shown_issue().unwrap().id, "ANB-41");
     }
 
