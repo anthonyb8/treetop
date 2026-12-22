@@ -144,7 +144,7 @@ impl Answered {
         let at = crate::workspaces::name(&self.checkout);
         let id = &self.asked.key.id;
         match &self.said {
-            Said::Changed(Err(why)) => Some(format!("{at}: status of {id} not changed: {why}")),
+            Said::Changed(Err(why)) => Some(format!("{at}: {id} not changed: {why}")),
             Said::Commented(Err(why)) => Some(format!("{at}: not commented on {id}: {why}")),
             _ => None,
         }

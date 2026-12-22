@@ -264,9 +264,12 @@ const PORT_COMMANDS: [(&str, Action); 4] = [
 
 /// The commands on the issue under [3] Issues' cursor, whose keys are
 /// read there.
-const ISSUE_COMMANDS: [(&str, Action); 3] = [
+const ISSUE_COMMANDS: [(&str, Action); 6] = [
     ("Open it in Linear", Action::OpenIssue),
     ("Change its status", Action::IssueStatus),
+    ("Change who it is assigned to", Action::IssueAssignee),
+    ("Change its project", Action::IssueProject),
+    ("Change its priority", Action::IssuePriority),
     ("Comment on it", Action::IssueComment),
 ];
 
@@ -615,54 +618,10 @@ pub enum Outcome {
     Editor,
 }
 
-/// How long a project [3] on the Issues screen shows is kept before it is
-/// read again.
-const PROJECT_READ: Duration = Duration::from_secs(60);
-
-/// A project, by the issue source it is read from and its id.
-pub type ProjectKey = (String, String);
-
-/// The project [3] on the Issues screen follows: that of the issue [1]
-/// shows.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub enum IssuesProject {
-    /// [1] has shown no issue yet.
-    #[default]
-    Unknown,
-    /// The issue is in no project.
-    None,
-    /// By name, and by key where its source can read projects.
-    Named {
-        name: String,
-        key: Option<ProjectKey>,
-    },
-}
-
-/// A project as [3] last read it, why its last read failed, and when it
-/// was asked for.
-#[derive(Debug, Clone)]
-pub struct ProjectKept {
-    read: Option<crate::planned::ProjectRead>,
-    error: Option<String>,
-    asked_at: Instant,
-    is_reading: bool,
-}
-
-/// [3]'s project as best known, for drawing it.
-pub struct ShownProject<'a> {
-    pub project: &'a linear::Project,
-    /// Its open issues, in its order.
-    pub open: Vec<crate::planned::Planned>,
-    /// What blocks each of them is as [3] read it, not only as a tree's
-    /// issue last read it.
-    pub is_read: bool,
-    /// Why the last read failed, the project being as read before.
-    pub error: Option<&'a str>,
-}
-
-/// The status list, over the issue it is of, whatever the cursor does.
+/// The list a change to an issue is picked from, its status, assignee,
+/// project or priority, over the issue it is of, whatever the cursor does.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Statuses {
+pub struct IssuePick {
     pub key: Key,
     pub issue: linear::Issue,
     pub picker: issues::Picker,
@@ -919,13 +878,13 @@ pub struct App {
     flight_at: usize,
     /// [3] Ranked's issues and cursor.
     pub ranking: crate::ranking::Ranking,
-    /// The blocked issue a first `p` on Ranked warned of, which the next
-    /// key, if it is `p` again, picks up all the same.
+    /// The blocked issue a first `P` on Ranked warned of, which the next
+    /// key, if it is `P` again, picks up all the same.
     armed_pick: Option<String>,
     /// When a comment refused was last put back in its box by itself.
     comment_reopened: Option<Instant>,
     /// The status list open over the panels, and whose it is.
-    pub statuses: Option<Statuses>,
+    pub issue_pick: Option<IssuePick>,
     /// What the issue tab shows of the issue it was last on.
     issue_view: Option<(Key, IssueView)>,
     /// The furthest the issue tab scrolls, as last drawn.
@@ -948,13 +907,9 @@ pub struct App {
     /// The cursor was put on its tree, so it stays on it as the list is
     /// first sorted by what its reads find.
     pub is_cursor_held: bool,
-    /// The issue `p` in [3] on Issues picked up, whose tree the cursor goes
-    /// to once it is listed, and the tree the cursor was on.
+    /// The issue `P` on [3] Ranked picked up, whose tree the cursor goes to
+    /// once it is listed, and the tree the cursor was on.
     pub picked: Option<(String, Option<PathBuf>)>,
-    /// The project [3] on the Issues screen follows, and each it has
-    /// shown, as last read; the trees' issues stay in `tree_issues`.
-    pub issues_project: IssuesProject,
-    projects: HashMap<ProjectKey, ProjectKept>,
 }
 
 /// How long a started agent may take to show up before treetop stops
@@ -2095,9 +2050,9 @@ impl App {
         self.show_tab(WindowTab::Issue);
     }
 
-    /// `s` on [3] Issues or the issue tab: the statuses of its issue, for
-    /// one to be picked.
-    pub fn open_statuses(&mut self) {
+    /// `s`, `a`, `v` and `p` on [3] Issues or the issue tab: what its issue's
+    /// status, assignee, project or priority can be, for one to be picked.
+    pub fn open_issue_pick(&mut self, kind: issues::PickerKind) {
         let Some((key, issue)) = self.issue_to_edit() else {
             return;
         };
@@ -2106,18 +2061,18 @@ impl App {
                 let why = self.tree_issues.team_error(&key.source).map(str::to_string);
                 self.tree_issues.read_again();
                 Some(match why {
-                    Some(why) => format!("its statuses could not be read: {why}"),
-                    None => "reading the team's statuses; try again in a moment".into(),
+                    Some(why) => format!("its team could not be read: {why}"),
+                    None => "reading the issue's team; try again in a moment".into(),
                 })
             }
             Some(None) => Some(issues::READ_ONLY.into()),
             Some(Some(team)) if issue.team_id.as_ref() != Some(&team.id) => Some(format!(
-                "{} is not in {}, whose statuses this source has",
+                "{} is not in {}, the team this source reads",
                 issue.id, team.key
             )),
             Some(Some(team)) => {
-                let picker = issues::Picker::new(issues::PickerKind::Status, &issue, team);
-                self.statuses = Some(Statuses { key, issue, picker });
+                let picker = issues::Picker::new(kind, &issue, team);
+                self.issue_pick = Some(IssuePick { key, issue, picker });
                 None
             }
         };
@@ -2150,35 +2105,57 @@ impl App {
         }
     }
 
-    /// The keys of the status list: a status picked shows at once, and goes
-    /// to the issue the list was opened on.
-    fn handle_statuses_key(&mut self, key: KeyEvent) -> Outcome {
-        let Some(statuses) = self.statuses.as_mut() else {
+    /// The keys of the list a change is picked from: what is picked shows at
+    /// once, and goes to the issue the list was opened on.
+    fn handle_issue_pick_key(&mut self, key: KeyEvent) -> Outcome {
+        let Some(pick) = self.issue_pick.as_mut() else {
             return Outcome::Continue;
         };
-        match statuses.picker.handle_key(key, &statuses.issue) {
+        match pick.picker.handle_key(key, &pick.issue) {
             issues::Picked::Continue => Outcome::Continue,
             issues::Picked::Cancel => {
-                self.statuses = None;
+                self.issue_pick = None;
                 Outcome::Continue
             }
             issues::Picked::Apply(change, after) => {
-                let Some(statuses) = self.statuses.take() else {
+                let Some(pick) = self.issue_pick.take() else {
                     return Outcome::Continue;
                 };
-                if after.state_id == statuses.issue.state_id {
+                // As it stands now, with what was picked alone changed.
+                let now = self.tree_issues.issue(&pick.key);
+                let mut issue = now.cloned().unwrap_or_else(|| pick.issue.clone());
+                let is_same = match pick.picker.kind {
+                    issues::PickerKind::Assignee => {
+                        issue.assignee = after.assignee;
+                        issue.assignee_id = after.assignee_id;
+                        issue.assignee_id == pick.issue.assignee_id
+                    }
+                    issues::PickerKind::Project => {
+                        issue.project = after.project;
+                        issue.project_id = after.project_id;
+                        issue.project_id == pick.issue.project_id
+                    }
+                    issues::PickerKind::Priority => {
+                        issue.priority = after.priority;
+                        issue.priority == pick.issue.priority
+                    }
+                    // Labels are changed on the Issues screen alone.
+                    issues::PickerKind::Status
+                    | issues::PickerKind::Labels
+                    | issues::PickerKind::Choice => {
+                        issue.state = after.state;
+                        issue.state_id = after.state_id;
+                        issue.state_id == pick.issue.state_id
+                    }
+                };
+                if is_same {
                     return Outcome::Continue;
                 }
-                // As it stands now, with its status alone changed.
-                let now = self.tree_issues.issue(&statuses.key);
-                let mut issue = now.cloned().unwrap_or(statuses.issue);
-                issue.state = after.state;
-                issue.state_id = after.state_id;
-                let Some(before) = self.tree_issues.change(&statuses.key, issue) else {
+                let Some(before) = self.tree_issues.change(&pick.key, issue) else {
                     return Outcome::Continue;
                 };
                 Outcome::Edit(Asked {
-                    key: statuses.key,
+                    key: pick.key,
                     issue: Box::new(before),
                     what: crate::tree_issues::Edit::Change(change),
                 })
@@ -2194,7 +2171,7 @@ impl App {
             Said::Changed(said) => {
                 self.tree_issues.changed(&asked.key, &said);
                 if let Err(why) = said {
-                    self.message = Some(format!("status of {id} not changed: {why}"));
+                    self.message = Some(format!("{id} not changed: {why}"));
                 }
             }
             Said::Commented(Ok(comment)) => {
@@ -2252,7 +2229,10 @@ impl App {
     /// there or the menu. None for any other action.
     fn edit_issue(&mut self, action: Action) -> Option<Outcome> {
         match action {
-            Action::IssueStatus => self.open_statuses(),
+            Action::IssueStatus => self.open_issue_pick(issues::PickerKind::Status),
+            Action::IssueAssignee => self.open_issue_pick(issues::PickerKind::Assignee),
+            Action::IssueProject => self.open_issue_pick(issues::PickerKind::Project),
+            Action::IssuePriority => self.open_issue_pick(issues::PickerKind::Priority),
             Action::IssueComment => self.open_comment(),
             Action::OpenIssue => return Some(self.open_issue_url()),
             _ => return None,
@@ -2260,9 +2240,9 @@ impl App {
         Some(Outcome::Continue)
     }
 
-    /// `p` on [3] Ranked: picks the issue under its cursor up into a fresh
+    /// `P` on [3] Ranked: picks the issue under its cursor up into a fresh
     /// tree, or says what it waits on. One whose every blocker is in hand,
-    /// begun or in a tree here, is picked up on a second `p`, `armed` the
+    /// begun or in a tree here, is picked up on a second `P`, `armed` the
     /// one the first warned of.
     fn pick_ranked(&mut self, armed: Option<String>) -> Outcome {
         let (Some(ranked), Some(source)) = (self.ranking.selected(), self.tree_issues.own.clone())
@@ -2279,7 +2259,7 @@ impl App {
                 return Outcome::Continue;
             }
             if armed.as_deref() != Some(id.as_str()) {
-                self.message = Some(format!("{id} {waits}: p again to pick it up anyway"));
+                self.message = Some(format!("{id} {waits}: P again to pick it up anyway"));
                 self.armed_pick = Some(id);
                 return Outcome::Continue;
             }
@@ -2348,7 +2328,7 @@ impl App {
         self.in_flight().into_iter().nth(self.flight_at())
     }
 
-    /// Enter, `l` or `p` on [3] In flight: [2] gets the keys, its cursor on
+    /// Enter, `l` or `P` on [3] In flight: [2] gets the keys, its cursor on
     /// the tree under [3]'s.
     fn land_on_flight(&mut self) {
         let Some(path) = self.flight_selected().map(|(tree, _)| tree.path.clone()) else {
@@ -2359,8 +2339,8 @@ impl App {
         self.focus_panel(Panel::Trees);
     }
 
-    /// Enter or a click on a line of [3]: In flight's goes to its tree, any
-    /// other shows its issue in the window.
+    /// Enter on a line of [3]: In flight's goes to its tree, any other shows
+    /// its issue in the window.
     pub fn open_issue_line(&mut self) {
         match self.listing {
             Listing::InFlight => self.land_on_flight(),
@@ -2371,7 +2351,7 @@ impl App {
     /// [3]'s own actions: `ranked` goes on to the next list, `issue_chat`
     /// opens the box for an issue chat, on Ranked `rank_again` and
     /// `pick_up`, and on In flight `pick_up` goes to the tree. None for any
-    /// other. `armed` is the issue a first `p` warned of.
+    /// other. `armed` is the issue a first `P` warned of.
     fn rank_by(&mut self, key: &KeyEvent, armed: Option<String>) -> Option<Outcome> {
         match (self.keymap.action(Context::Linear, key)?, self.listing) {
             (Action::Ranked, listing) => self.listing = listing.next(),
@@ -2612,27 +2592,6 @@ impl App {
         }
     }
 
-    /// An issue can be picked up: not started, in no tree, and
-    /// nothing blocking it that is not done.
-    pub fn is_ready(&self, issue: &crate::planned::Planned) -> bool {
-        issue.stage == crate::planned::Stage::NotStarted
-            && issue.blocked_by.is_empty()
-            && !self.picking.contains(&issue.id)
-            && self.tree_of_ticket(&issue.id).is_none()
-    }
-
-    /// Why an issue cannot be picked up: what it waits on, or its
-    /// status; None when it is ready, or in a tree, which picking goes to.
-    fn unpickable(&self, issue: &crate::planned::Planned) -> Option<String> {
-        if self.tree_of_ticket(&issue.id).is_some() || self.is_ready(issue) {
-            return None;
-        }
-        Some(match issue.blocked_by.first() {
-            Some(by) => format!("{} waits on {by}; pick that up first", issue.id),
-            None => format!("{} is {}", issue.id, issue.state.to_lowercase()),
-        })
-    }
-
     /// Picks issue `id` of `source` up, the cursor going to its new tree
     /// once it is listed.
     fn pick_and_land(&mut self, id: String, source: String) -> Outcome {
@@ -2643,143 +2602,7 @@ impl App {
         self.pick(id, source)
     }
 
-    /// [3] on the Issues screen follows `issue`, the one [1] shows, of
-    /// issue source `source`; while [1]'s issue is not read yet it stays
-    /// on the project it was on.
-    pub fn follow_project(&mut self, source: &str, issue: Option<&linear::Issue>) {
-        let Some(issue) = issue else {
-            return;
-        };
-        self.issues_project = match &issue.project {
-            None => IssuesProject::None,
-            Some(name) => IssuesProject::Named {
-                name: name.clone(),
-                key: issue.project_id.clone().map(|id| (source.to_string(), id)),
-            },
-        };
-    }
-
-    /// [3] on the Issues screen follows no project: no issue is under the
-    /// cursor, so it shows nothing for `3` or `p` to act on.
-    pub fn lose_project(&mut self) {
-        self.issues_project = IssuesProject::Unknown;
-    }
-
-    /// The project [3] wants read: never read, or read PROJECT_READ ago
-    /// and not on its way again.
-    pub fn wanted_project(&mut self) -> Option<ProjectKey> {
-        let IssuesProject::Named { key: Some(key), .. } = &self.issues_project else {
-            return None;
-        };
-        let is_due = self
-            .projects
-            .get(key)
-            .is_none_or(|kept| !kept.is_reading && kept.asked_at.elapsed() >= PROJECT_READ);
-        if !is_due {
-            return None;
-        }
-        let key = key.clone();
-        let asked = ProjectKept {
-            read: None,
-            error: None,
-            asked_at: Instant::now(),
-            is_reading: true,
-        };
-        let kept = self.projects.entry(key.clone()).or_insert(asked);
-        kept.asked_at = Instant::now();
-        kept.is_reading = true;
-        Some(key)
-    }
-
-    /// What a read of project `key` for [3] found; a failed one keeps what
-    /// was read before, with why it is old.
-    pub fn apply_project_read(
-        &mut self,
-        key: ProjectKey,
-        read: Result<crate::planned::ProjectRead, String>,
-    ) {
-        let Some(kept) = self.projects.get_mut(&key) else {
-            return;
-        };
-        kept.is_reading = false;
-        match read {
-            Ok(read) => {
-                kept.read = Some(read);
-                kept.error = None;
-            }
-            Err(why) => kept.error = Some(why),
-        }
-    }
-
-    /// [3]'s project as best known: as a tree's issue in it last read it,
-    /// which counts changes made here, else as read for [3]; with its open
-    /// issues, what blocks each as read for [3]. None until either has it.
-    pub fn shown_project(&self) -> Option<ShownProject<'_>> {
-        let IssuesProject::Named { key: Some(key), .. } = &self.issues_project else {
-            return None;
-        };
-        let kept = self.projects.get(key);
-        let read = kept.and_then(|k| k.read.as_ref());
-        let project = self
-            .tree_issues
-            .project_by_id(&key.1)
-            .or(read.map(|(project, _)| project))?;
-        let open = project
-            .issues
-            .iter()
-            .map(|standing| crate::planned::Planned::from(standing.clone()))
-            .filter(|issue| crate::planned::is_open(issue.stage))
-            .map(|mut issue| {
-                if let Some(planned) =
-                    read.and_then(|(_, open)| open.iter().find(|p| p.id == issue.id))
-                {
-                    issue.blocked_by.clone_from(&planned.blocked_by);
-                }
-                issue
-            })
-            .collect();
-        Some(ShownProject {
-            project,
-            open,
-            is_read: read.is_some(),
-            error: kept.and_then(|k| k.error.as_deref()),
-        })
-    }
-
-    /// Why [3]'s project is not shown: its last read failed, or None while
-    /// it is read.
-    pub fn project_unread(&self) -> Option<&str> {
-        let IssuesProject::Named { key: Some(key), .. } = &self.issues_project else {
-            return None;
-        };
-        self.projects.get(key)?.error.as_deref()
-    }
-
-    /// [3]'s rows, by issue id, for the Issues screen to move its cursor
-    /// through.
-    pub fn project_ids(&self) -> Vec<String> {
-        self.shown_project()
-            .map(|shown| shown.open.into_iter().map(|i| i.id).collect())
-            .unwrap_or_default()
-    }
-
-    /// `p` in [3] on the Issues screen: picks issue `id` of `source` up,
-    /// or says why not, for the Issues screen's bar.
-    pub fn pick_from_project(&mut self, id: &str, source: String) -> Result<Outcome, String> {
-        // Only [3]'s own read, fresher than a tree's copy of the project,
-        // says an issue is free to pick up.
-        let issue = self
-            .shown_project()
-            .filter(|shown| shown.is_read)
-            .and_then(|shown| shown.open.into_iter().find(|i| i.id == id))
-            .ok_or_else(|| format!("{id} is not read yet"))?;
-        if let Some(why) = self.unpickable(&issue) {
-            return Err(why);
-        }
-        Ok(self.pick_and_land(issue.id, source))
-    }
-
-    /// The tree of the issue [3] picked up, once it is listed, gets the
+    /// The tree of the issue `p` picked up, once it is listed, gets the
     /// cursor, unless you have moved it meanwhile.
     pub fn land_pick(&mut self) {
         let Some((id, at)) = &self.picked else {
@@ -2855,7 +2678,7 @@ impl App {
     pub fn is_typing(&self) -> bool {
         self.prompt.is_some()
             || self.picker.is_some()
-            || self.statuses.is_some()
+            || self.issue_pick.is_some()
             || self.port_menu.is_some()
             || self.phone.is_some()
             || self.scratch_menu.is_some()
@@ -3955,7 +3778,7 @@ impl App {
         // What is typed for an issue, its status or a comment, never goes to
         // a chat opened under it.
         let is_commenting = |p: &Prompt| matches!(p.purpose, Purpose::Comment { .. });
-        if self.statuses.is_some() || self.prompt.as_ref().is_some_and(is_commenting) {
+        if self.issue_pick.is_some() || self.prompt.as_ref().is_some_and(is_commenting) {
             return None;
         }
         // A tree's chat opens in the window, on its tree, so
@@ -4052,7 +3875,7 @@ impl App {
             && self.prompt.is_none()
             && self.palette.is_none()
             && self.picker.is_none()
-            && self.statuses.is_none()
+            && self.issue_pick.is_none()
             && self.port_menu.is_none()
             && self.phone.is_none()
             && self.scratch_menu.is_none()
@@ -4140,7 +3963,7 @@ impl App {
             && !self.has_keys_on(WindowTab::Pr)
             && self.prompt.is_none()
             && self.picker.is_none()
-            && self.statuses.is_none()
+            && self.issue_pick.is_none()
             && self.port_menu.is_none()
             && self.phone.is_none()
             && self.scratch_menu.is_none()
@@ -5821,8 +5644,8 @@ impl App {
         if let Some(outcome) = self.answer_by_number(key) {
             return outcome;
         }
-        if self.statuses.is_some() {
-            return self.handle_statuses_key(key);
+        if self.issue_pick.is_some() {
+            return self.handle_issue_pick_key(key);
         }
         if self.focus_by_number(key) {
             return Outcome::Continue;
@@ -6482,180 +6305,6 @@ pub(crate) mod tests {
         assert!(app.palette.is_none(), "no palette to start another from");
     }
 
-    fn planned(
-        id: &str,
-        stage: crate::planned::Stage,
-        blocked_by: &[&str],
-    ) -> crate::planned::Planned {
-        crate::planned::Planned {
-            id: id.into(),
-            title: format!("{id}'s title"),
-            project: Some("treetop panels".into()),
-            state: "Backlog".into(),
-            stage,
-            blocked_by: blocked_by.iter().map(|b| b.to_string()).collect(),
-        }
-    }
-
-    /// An issue of the Issues screen in project `project`, by its id.
-    pub(crate) fn in_project(id: &str, project: &str) -> linear::Issue {
-        linear::Issue {
-            id: id.into(),
-            project: Some(format!("project {project}")),
-            project_id: Some(project.into()),
-            ..linear::Issue::default()
-        }
-    }
-
-    /// Project `id` as a read of it for [3] has it: `issues`, each by id
-    /// and status type, and those open as `planned` read them.
-    fn project_read(
-        id: &str,
-        issues: &[(&str, &str)],
-        open: Vec<crate::planned::Planned>,
-    ) -> crate::planned::ProjectRead {
-        let issues = issues
-            .iter()
-            .map(|(id, kind)| linear::Standing {
-                id: (*id).into(),
-                title: format!("{id}'s title"),
-                project: None,
-                state: (*kind).into(),
-                kind: Some((*kind).into()),
-                blocked_by: Vec::new(),
-            })
-            .collect();
-        let project = linear::Project {
-            id: id.into(),
-            name: format!("project {id}"),
-            issues,
-            ..linear::Project::default()
-        };
-        (project, open)
-    }
-
-    /// ANB-123: `p` in [3] on Issues refuses an issue waiting on another,
-    /// and picks a ready one up into a fresh tree.
-    #[test]
-    fn p_in_the_project_panel_picks_a_ready_issue_up_and_says_what_a_held_up_one_waits_on() {
-        use crate::planned::Stage;
-        let mut app = crate::marks::tests::in_panels();
-        app.is_issues = true;
-        app.follow_project("work", Some(&in_project("ANB-90", "p1")));
-        let key = app.wanted_project().expect("[3] wants p1 read");
-        assert_eq!(
-            app.pick_from_project("ANB-90", "work".into()),
-            Err("ANB-90 is not read yet".into())
-        );
-        app.apply_project_read(
-            key,
-            Ok(project_read(
-                "p1",
-                &[
-                    ("ANB-90", "backlog"),
-                    ("ANB-91", "backlog"),
-                    ("ANB-92", "completed"),
-                ],
-                vec![
-                    planned("ANB-90", Stage::NotStarted, &[]),
-                    planned("ANB-91", Stage::NotStarted, &["ANB-90"]),
-                ],
-            )),
-        );
-        assert_eq!(
-            app.pick_from_project("ANB-91", "work".into()),
-            Err("ANB-91 waits on ANB-90; pick that up first".into())
-        );
-        let Ok(Outcome::Queue(jobs)) = app.pick_from_project("ANB-90", "work".into()) else {
-            panic!("p picks ANB-90 up");
-        };
-        assert_eq!(jobs[0].kind, Kind::Start);
-        let launch = jobs[0].launch.as_ref().unwrap();
-        assert!(launch.is_new_tree);
-        let ticket = launch.ticket.as_ref().unwrap();
-        assert_eq!(
-            (ticket.id.as_str(), ticket.source.as_deref()),
-            ("ANB-90", Some("work"))
-        );
-        assert_eq!(
-            app.picked.as_ref().map(|(id, _)| id.as_str()),
-            Some("ANB-90"),
-            "the cursor goes to its tree once it lands"
-        );
-    }
-
-    /// ANB-123: a tree's read of the project carries no blockers, so until
-    /// [3]'s own read lands `p` must not take an issue it shows for ready.
-    #[test]
-    fn p_in_the_project_panel_waits_for_its_own_read_even_when_a_tree_knows_the_project() {
-        let mut app = crate::marks::tests::in_panels();
-        app.is_issues = true;
-        app.tree_issues.apply(crate::tree_issues::Read {
-            asked: std::time::Instant::now(),
-            sources: vec![crate::tree_issues::SourceRead {
-                source: None,
-                ids: Vec::new(),
-                issues: Ok(Vec::new()),
-                team: Ok(None),
-                projects: HashMap::from([(
-                    "p".to_string(),
-                    Ok(crate::tree_issues::tests::project()),
-                )]),
-            }],
-        });
-        app.follow_project("work", Some(&in_project("ANB-42", "p")));
-        assert!(
-            app.shown_project().is_some_and(|shown| !shown.is_read),
-            "[3] shows the tree's copy while its own read is out"
-        );
-        assert_eq!(
-            app.pick_from_project("ANB-42", "work".into()),
-            Err("ANB-42 is not read yet".into())
-        );
-    }
-
-    /// ANB-123: [3] reads the project of [1]'s issue once, again a minute on
-    /// and not before, never twice at once, and a new project at once.
-    #[test]
-    fn the_project_panel_reads_a_project_once_a_minute_and_a_new_one_at_once() {
-        let mut app = crate::marks::tests::in_panels();
-        let p1: ProjectKey = ("work".into(), "p1".into());
-        assert_eq!(app.wanted_project(), None, "no issue shown yet");
-        app.follow_project("work", Some(&in_project("ANB-90", "p1")));
-        assert_eq!(app.wanted_project(), Some(p1.clone()));
-        assert_eq!(app.wanted_project(), None, "asked just now");
-        app.apply_project_read(p1.clone(), Ok(project_read("p1", &[], Vec::new())));
-        assert_eq!(app.wanted_project(), None, "read just now");
-        // Another project's issue is read at once, and back on p1 it is kept.
-        app.follow_project("work", Some(&in_project("ANB-50", "p2")));
-        assert_eq!(app.wanted_project(), Some(("work".into(), "p2".into())));
-        app.follow_project("work", Some(&in_project("ANB-91", "p1")));
-        assert_eq!(app.wanted_project(), None, "p1 is still fresh");
-        let asked = app.projects.get_mut(&p1).unwrap();
-        asked.asked_at = Instant::now()
-            .checked_sub(PROJECT_READ - Duration::from_secs(1))
-            .unwrap();
-        assert_eq!(app.wanted_project(), None, "a second short of a minute");
-        let asked = app.projects.get_mut(&p1).unwrap();
-        asked.asked_at = Instant::now().checked_sub(PROJECT_READ).unwrap();
-        assert_eq!(app.wanted_project(), Some(p1.clone()), "a minute on");
-        // That read still on its way is not asked for again, however long
-        // it takes.
-        let asked = app.projects.get_mut(&p1).unwrap();
-        asked.asked_at = Instant::now().checked_sub(PROJECT_READ).unwrap();
-        assert_eq!(app.wanted_project(), None, "not while it is read");
-        // An issue in no project, or from a plugin that has no project ids,
-        // reads nothing.
-        app.follow_project("work", Some(&linear::Issue::default()));
-        assert_eq!(app.wanted_project(), None);
-        let plugged = linear::Issue {
-            project: Some("Inbox".into()),
-            ..linear::Issue::default()
-        };
-        app.follow_project("tix", Some(&plugged));
-        assert_eq!(app.wanted_project(), None);
-    }
-
     #[test]
     fn the_next_key_clears_a_message_in_every_panel_and_the_window() {
         for key in ['1', '2', '3', '4', 'j', 'k', ']'] {
@@ -6706,6 +6355,10 @@ pub(crate) mod tests {
     fn a_tree_key_on_linear_or_info_acts_on_no_tree() {
         for panel in [Panel::Issues, Panel::Info] {
             for key in ['r', 'x', 'z', 'n', 'm', 't', 'D', 'P', 'F', 'M', 'S', ' '] {
+                // On [3] it picks its issue up.
+                if panel == Panel::Issues && key == 'P' {
+                    continue;
+                }
                 let mut app = crate::marks::tests::in_panels();
                 app.reselect(Some(app.trees[0].path.clone()));
                 app.marked.insert(app.trees[1].path.clone());
@@ -6728,13 +6381,11 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn an_issue_being_picked_up_is_neither_ready_nor_picked_up_again() {
+    fn an_issue_being_picked_up_is_not_picked_up_again() {
         let mut app = crate::marks::tests::in_panels();
         let Outcome::Queue(jobs) = app.pick("ANB-90".into(), "work".into()) else {
             panic!("p picks it up");
         };
-        let issue = planned("ANB-90", crate::planned::Stage::NotStarted, &[]);
-        assert!(!app.is_ready(&issue));
         assert_eq!(app.pick("ANB-90".into(), "work".into()), Outcome::Continue);
         assert!(
             app.message
@@ -9180,7 +8831,7 @@ pub(crate) mod tests {
     fn s_on_linear_changes_the_status_of_the_issue_shown_though_the_cursor_moves_on() {
         let mut app = on_linear();
         press(&mut app, KeyCode::Char('s'));
-        assert!(app.statuses.is_some());
+        assert!(app.issue_pick.is_some());
         // The list moves under it: a read puts the cursor on another tree,
         // with an issue of its own.
         app.trees[1].branch = Some("me/anb-42-next".into());
@@ -9191,7 +8842,7 @@ pub(crate) mod tests {
         let Outcome::Edit(asked) = press(&mut app, KeyCode::Enter) else {
             panic!("it goes to Linear");
         };
-        assert!(app.statuses.is_none());
+        assert!(app.issue_pick.is_none());
         assert_eq!(asked.key.id, "ANB-41");
         assert_eq!(asked.issue.uuid, "u-ANB-41");
         let crate::tree_issues::Edit::Change(change) = &asked.what else {
@@ -9208,8 +8859,66 @@ pub(crate) mod tests {
         assert_eq!(state_of_41(&app), "In Progress");
         assert_eq!(
             app.message.as_deref(),
-            Some("status of ANB-41 not changed: not allowed")
+            Some("ANB-41 not changed: not allowed")
         );
+    }
+
+    #[test]
+    fn who_an_issue_is_on_its_priority_and_its_project_change_from_linear_too() {
+        let key = crate::tree_issues::tests::key("ANB-41");
+        for (opens, picks, change) in [
+            (
+                'p',
+                "1",
+                linear::Change {
+                    priority: Some(1),
+                    ..linear::Change::default()
+                },
+            ),
+            (
+                'a',
+                "you\n",
+                linear::Change {
+                    assignee_id: Some(Some("me".into())),
+                    ..linear::Change::default()
+                },
+            ),
+            (
+                'v',
+                "no project\n",
+                linear::Change {
+                    project_id: Some(None),
+                    ..linear::Change::default()
+                },
+            ),
+        ] {
+            let mut app = on_linear();
+            let mut issue = app.tree_issues.issue(&key).unwrap().clone();
+            issue.assignee_id = None;
+            issue.project_id = Some("p".into());
+            app.tree_issues.change(&key, issue.clone());
+            press(&mut app, KeyCode::Char(opens));
+            assert!(app.issue_pick.is_some(), "{opens}");
+            let mut outcome = Outcome::Continue;
+            for c in picks.chars() {
+                let code = if c == '\n' {
+                    KeyCode::Enter
+                } else {
+                    KeyCode::Char(c)
+                };
+                outcome = press(&mut app, code);
+            }
+            let Outcome::Edit(asked) = outcome else {
+                panic!("{opens} goes to Linear: {outcome:?}");
+            };
+            assert_eq!(
+                asked.what,
+                crate::tree_issues::Edit::Change(Box::new(change))
+            );
+            let now = app.tree_issues.issue(&key).unwrap();
+            assert_ne!(*now, issue, "{opens} shows at once");
+            assert_eq!(now.state, issue.state, "and nothing else changes");
+        }
     }
 
     #[test]
@@ -9224,7 +8933,7 @@ pub(crate) mod tests {
         });
         for key in ['s', 'c'] {
             press(&mut app, KeyCode::Char(key));
-            assert!(app.statuses.is_none() && app.prompt.is_none(), "{key}");
+            assert!(app.issue_pick.is_none() && app.prompt.is_none(), "{key}");
         }
     }
 
@@ -9232,13 +8941,14 @@ pub(crate) mod tests {
     fn the_status_list_takes_every_key_and_the_one_it_has_already_changes_nothing() {
         let mut app = on_linear();
         press(&mut app, KeyCode::Char('s'));
-        for key in ['1', 'q', 'W', 'r'] {
+        // A number past the last status picks none, and moves to no panel.
+        for key in ['9', 'q', 'W', 'r'] {
             press(&mut app, KeyCode::Char(key));
         }
-        assert!(app.statuses.is_some() && app.panel == Panel::Issues);
+        assert!(app.issue_pick.is_some() && app.panel == Panel::Issues);
         assert!(app.pending.is_none());
         press(&mut app, KeyCode::Esc);
-        assert!(app.statuses.is_none());
+        assert!(app.issue_pick.is_none());
         press(&mut app, KeyCode::Char('s'));
         assert_eq!(press(&mut app, KeyCode::Enter), Outcome::Continue);
         assert_eq!(state_of_41(&app), "In Progress");
@@ -9248,7 +8958,7 @@ pub(crate) mod tests {
     fn an_issue_that_cannot_be_changed_says_why() {
         let says = |app: &mut App, key: char| {
             press(app, KeyCode::Char(key));
-            assert!(app.statuses.is_none() && app.prompt.is_none());
+            assert!(app.issue_pick.is_none() && app.prompt.is_none());
             app.message.clone().unwrap_or_default()
         };
         // Another team's, whose statuses are its own.
@@ -9316,7 +9026,7 @@ pub(crate) mod tests {
             assert_eq!(view(&app), want, "{pressed}");
         }
         press(&mut app, KeyCode::Char('s'));
-        assert!(app.statuses.is_some(), "its status from here too");
+        assert!(app.issue_pick.is_some(), "its status from here too");
         press(&mut app, KeyCode::Esc);
         assert!(app.is_window_focused);
         press(&mut app, KeyCode::Esc);
@@ -9623,7 +9333,7 @@ pub(crate) mod tests {
         );
         // ANB-77 is not read yet, so s says so rather than changing ANB-41.
         press(&mut app, KeyCode::Char('s'));
-        assert!(app.statuses.is_none());
+        assert!(app.issue_pick.is_none());
         assert_eq!(app.message.as_deref(), Some("ANB-77 is not read yet"));
     }
 
@@ -9723,7 +9433,7 @@ pub(crate) mod tests {
         assert_eq!(status.unwrap().key, "s on [3]");
         app.palette = None;
         run_command(&mut app, "change its status");
-        assert!(app.statuses.is_some());
+        assert!(app.issue_pick.is_some());
         let mut app = with();
         run_command(&mut app, "open its description");
         assert!(app.is_window_focused && app.shown_tab() == WindowTab::Issue);

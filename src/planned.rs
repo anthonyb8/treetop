@@ -1,6 +1,5 @@
 //! Where Linear issues stand: an issue's stage from its status, and a
-//! project read with where each of its open issues stands, for [3] on the
-//! Issues screen and the issue tab.
+//! project read with what blocks each of its open issues.
 
 use issues::Backend;
 
@@ -11,51 +10,6 @@ pub enum Stage {
     Going,
     Done,
     Canceled,
-}
-
-/// An issue as Linear has it, with where it stands.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Planned {
-    pub id: String,
-    pub title: String,
-    pub project: Option<String>,
-    pub state: String,
-    pub stage: Stage,
-    /// The issues blocking it that are not done yet.
-    pub blocked_by: Vec<String>,
-}
-
-impl From<linear::Standing> for Planned {
-    fn from(s: linear::Standing) -> Self {
-        Planned {
-            stage: stage(s.kind.as_deref(), &s.state),
-            blocked_by: s
-                .blocked_by
-                .into_iter()
-                .filter(|l| !l.is_done)
-                .map(|l| l.id)
-                .collect(),
-            id: s.id,
-            title: s.title,
-            project: s.project,
-            state: s.state,
-        }
-    }
-}
-
-/// The project `id` as `backend` has it, and where each of its open
-/// issues stands, what blocks it included, in the project's order: open
-/// being neither done nor canceled.
-pub fn project(backend: &dyn Backend, id: &str) -> Result<ProjectRead, String> {
-    let project = with_blockers(backend, id)?;
-    let open = project
-        .issues
-        .iter()
-        .cloned()
-        .map(Planned::from)
-        .filter(|issue| is_open(issue.stage))
-        .collect();
-    Ok((project, open))
 }
 
 /// The project `id` as `backend` has it, with what blocks each of its open
@@ -79,9 +33,6 @@ pub fn with_blockers(backend: &dyn Backend, id: &str) -> Result<linear::Project,
     }
     Ok(project)
 }
-
-/// A project as read for the Issues screen's [3]: it, and its open issues.
-pub type ProjectRead = (linear::Project, Vec<Planned>);
 
 /// An issue at `stage` is still to be done: neither done nor canceled.
 pub fn is_open(stage: Stage) -> bool {
@@ -223,10 +174,12 @@ mod tests {
                 has_kinds,
                 is_down: false,
             };
-            let (project, _) = project(&fake, "p1").unwrap();
-            let read: Vec<Planned> = project.issues.into_iter().map(Planned::from).collect();
-            let stages: Vec<(&str, Stage)> =
-                read.iter().map(|p| (p.id.as_str(), p.stage)).collect();
+            let read = with_blockers(&fake, "p1").unwrap();
+            let stages: Vec<(&str, Stage)> = read
+                .issues
+                .iter()
+                .map(|i| (i.id.as_str(), stage(i.kind.as_deref(), &i.state)))
+                .collect();
             assert_eq!(
                 stages,
                 [
@@ -237,7 +190,6 @@ mod tests {
                 ],
                 "types: {has_kinds}"
             );
-            assert_eq!(read[0].project.as_deref(), Some("treetop panels"));
         }
     }
 
@@ -247,27 +199,28 @@ mod tests {
             has_kinds: true,
             is_down: true,
         };
-        assert_eq!(project(&fake, "p1").err(), Some("work: unavailable".into()));
+        assert_eq!(
+            with_blockers(&fake, "p1").err(),
+            Some("work: unavailable".into())
+        );
     }
 
-    /// ANB-123: [3] on Issues lists a project's open issues in its order,
-    /// with what blocks each, which a project's own read leaves out.
+    /// A project's own read leaves out what blocks its issues.
     #[test]
-    fn a_project_is_read_with_where_each_open_issue_stands() {
+    fn a_project_is_read_with_what_blocks_each_open_issue() {
         let fake = Fake {
             has_kinds: true,
             is_down: false,
         };
-        let (project, open) = project(&fake, "p1").unwrap();
-        assert_eq!(project.issues.len(), 4, "the bar counts them all");
-        let open: Vec<(&str, &[String])> = open
+        let project = with_blockers(&fake, "p1").unwrap();
+        let blocked: Vec<(&str, usize)> = project
+            .issues
             .iter()
-            .map(|p| (p.id.as_str(), p.blocked_by.as_slice()))
+            .map(|i| (i.id.as_str(), i.blocked_by.len()))
             .collect();
         assert_eq!(
-            open,
-            [("ANB-4", &["ANB-2".to_string()][..]), ("ANB-2", &[][..])],
-            "ANB-1 done and ANB-3 canceled are left out"
+            blocked,
+            [("ANB-4", 2), ("ANB-3", 0), ("ANB-2", 0), ("ANB-1", 0)]
         );
     }
 }

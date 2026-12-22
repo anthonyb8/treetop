@@ -43,6 +43,7 @@ mod popup;
 mod pr_view;
 mod ranking;
 mod refresh;
+mod related;
 mod reports;
 mod scratch;
 mod serve;
@@ -442,11 +443,6 @@ enum IssueRead {
         tree_issues::Key,
         std::result::Result<Box<linear::Detail>, String>,
     ),
-    /// The project [3] on the Issues screen shows.
-    Project(
-        app::ProjectKey,
-        std::result::Result<planned::ProjectRead, String>,
-    ),
 }
 
 fn run(
@@ -632,7 +628,6 @@ fn run(
             match read {
                 IssueRead::All(read) => app.tree_issues.apply(read),
                 IssueRead::One(key, read) => app.tree_issues.apply_detail(key, read),
-                IssueRead::Project(key, read) => app.apply_project_read(key, read),
             }
         }
         while let Some(answered) = editor.answered() {
@@ -727,6 +722,10 @@ fn run(
                             app.message = Some(err);
                         }
                     }
+                    issues = issues.map(|mut screen| {
+                        screen.show_roadmap();
+                        screen.with_finder(std::sync::Arc::new(related::find))
+                    });
                     // The screen is made once, so this is said once: the
                     // issues listed are treetop's own, not the team keel
                     // names.
@@ -751,22 +750,6 @@ fn run(
                     screen.choose_issue(format!("the issue tree {tree} works on"));
                 }
                 is_stale |= screen.poll();
-                // [3] follows the issue in [1], its project read behind
-                // the screen so the cursor never waits on it.
-                match screen.current() {
-                    None if !screen.is_issue_unread() => app.lose_project(),
-                    issue => app.follow_project(screen.source_name(), issue),
-                }
-                screen.set_project(app.project_ids());
-                if is_panels && let Some(key) = app.wanted_project() {
-                    let done = issue_reads_done.clone();
-                    let here = checkout.to_path_buf();
-                    std::thread::spawn(move || {
-                        let read = tickets::named(Some(&key.0), &here)
-                            .and_then(|backend| planned::project(&*backend, &key.1));
-                        let _ = done.send(IssueRead::Project(key, read));
-                    });
-                }
                 // Asked only once an image is wanted, since a terminal that
                 // never answers holds the screen up while it is asked.
                 if screen.wants_terminal_asked() {
@@ -1227,15 +1210,6 @@ fn run(
                     issues::Action::Quit => app.quit(),
                     issues::Action::Pick(issue) => {
                         app.pick(issue.id, screen.source_name().to_string())
-                    }
-                    issues::Action::PickFromProject(id) => {
-                        match app.pick_from_project(&id, screen.source_name().to_string()) {
-                            Ok(outcome) => outcome,
-                            Err(why) => {
-                                screen.say(why);
-                                Outcome::Continue
-                            }
-                        }
                     }
                     issues::Action::Ask(context) => {
                         app.open_ask(Some(context));

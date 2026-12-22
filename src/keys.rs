@@ -180,9 +180,10 @@ actions! {
     PrSendAll "pr_send_all" [Pr] ["F"] "Send every open CodeRabbit comment to the tree's agent";
     Nitpicks "nitpicks" [Pr] ["z"] "Show CodeRabbit's nitpicks, or hide them";
 
+    IssuePriority "issue_priority" [Linear, Issues] ["p"] "Set the issue's priority";
     IssueLabels "issue_labels" [Issues] ["l"] "Set the issue's labels";
-    IssueAssignee "issue_assignee" [Issues] ["a"] "Set who the issue is assigned to";
-    IssueProject "issue_project" [Issues] ["P"] "Set the issue's project";
+    IssueAssignee "issue_assignee" [Linear, Issues] ["a"] "Set who the issue is assigned to";
+    IssueProject "issue_project" [Linear, Issues] ["v"] "Set the issue's project";
     IssueEdit "issue_edit" [Issues] ["e"] "Edit the issue";
     IssueNew "issue_new" [Issues] ["n"] "New issue";
     IssueBrowser "issue_browser" [Issues] ["o"] "Open the issue in the browser";
@@ -194,7 +195,7 @@ actions! {
     IssueMine "issue_mine" [Issues] ["m"] "Mine, or everyone's";
     IssueReload "issue_reload" [Issues] ["r"] "Read the issues again";
     IssueSource "issue_source" [Issues] ["w"] "The next issue source";
-    PickUp "pick_up" [Linear, Issues] ["p"] "Pick the issue up: an agent on it in a fresh tree";
+    PickUp "pick_up" [Linear, Issues] ["P"] "Pick the issue up: an agent on it in a fresh tree";
 }
 
 /// Keys no action can take, with what they do and where. Every screen
@@ -752,6 +753,7 @@ fn of_issues(command: issues::Command) -> Action {
         Command::Help => Action::Help,
         Command::Quit => Action::Quit,
         Command::Status => Action::IssueStatus,
+        Command::Priority => Action::IssuePriority,
         Command::Comment => Action::IssueComment,
         Command::Labels => Action::IssueLabels,
         Command::Assignee => Action::IssueAssignee,

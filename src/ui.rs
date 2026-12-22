@@ -15,8 +15,7 @@ use ratatui::layout::{Constraint, Layout, Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{
-    Block, Borders, Cell, Clear, List, ListItem, ListState, Padding, Paragraph, Row, Table,
-    TableState, Wrap,
+    Block, Borders, Cell, Clear, Padding, Paragraph, Row, Table, TableState, Wrap,
 };
 
 use crate::agents::{Agent, Status};
@@ -85,8 +84,14 @@ const HELP: [(&str, &[HelpRow]); 8] = [
             (&[Fixed("Tab")], "Issues"),
             (&[Bound(Action::Issue)], "tree's issue"),
             (
-                &[Bound(Action::IssueStatus), Bound(Action::IssueComment)],
-                "status, comment, in [3]",
+                &[
+                    Bound(Action::IssueStatus),
+                    Bound(Action::IssueAssignee),
+                    Bound(Action::IssueProject),
+                    Bound(Action::IssuePriority),
+                    Bound(Action::IssueComment),
+                ],
+                "edit issue, in [3]",
             ),
             (
                 &[Bound(Action::Ranked), Bound(Action::RankAgain)],
@@ -176,6 +181,7 @@ const HELP: [(&str, &[HelpRow]); 8] = [
                 ],
                 "status, labels, who, project",
             ),
+            (&[Bound(Action::IssuePriority)], "priority"),
             (
                 &[
                     Bound(Action::IssueNew),
@@ -337,7 +343,7 @@ pub fn draw(frame: &mut Frame, app: &App, chat: Option<&Chat>, issues: Option<&i
         || app.prompt.is_some() && form.is_none()
         || popup_opening.is_some()
         || app.picker.is_some()
-        || app.statuses.is_some()
+        || app.issue_pick.is_some()
         || app.port_menu.is_some()
         || app.palette.is_some()
         || app.phone.is_some()
@@ -363,9 +369,9 @@ pub fn draw(frame: &mut Frame, app: &App, chat: Option<&Chat>, issues: Option<&i
         );
     } else if let Some(picker) = &app.picker {
         draw_picker(frame, app, picker);
-    } else if let Some(statuses) = &app.statuses {
+    } else if let Some(pick) = &app.issue_pick {
         let area = screen_rows(app, frame.area()).main;
-        issues::draw_picker(frame, area, &statuses.picker, &palette());
+        issues::draw_picker(frame, area, &pick.picker, &palette());
     } else if let Some(menu) = &app.port_menu {
         draw_port_menu(frame, menu);
     } else if let Some(phone) = &app.phone {
@@ -1227,7 +1233,11 @@ fn ranked_list(
     }
     let mut places = vec![None; lines.len()];
     for (at, ranked) in ranking.issues.iter().enumerate() {
-        let issue = &ranked.issue;
+        // As a change made here left it, until it is ranked again.
+        let issue = app
+            .tree_issues
+            .issue(&ranked.key())
+            .unwrap_or(&ranked.issue);
         let is_blocked = !ranked.blocked_by.is_empty();
         let mut spans = vec![Span::styled(format!(" {:>2} ", at + 1), fg(t.muted))];
         if is_blocked {
@@ -2114,7 +2124,23 @@ fn panel_keys(app: &App) -> Vec<(String, &'static str)> {
     // A diff or a PR with the keys reads its own, `help` not among them.
     let is_help_read =
         !(app.is_window_focused && matches!(app.shown_tab(), WindowTab::Diff | WindowTab::Pr));
-    let keys: &[HelpRow] = if is_help_read {
+    // With an issue in hand, what changes it comes first.
+    let is_on_issue = if app.is_window_focused {
+        app.shown_tab() == WindowTab::Issue
+    } else {
+        app.panel == Panel::Issues
+    };
+    let keys: &[HelpRow] = if is_on_issue && app.shown_issue().is_some() {
+        &[
+            (&[Bound(Action::IssueStatus)], "status"),
+            (&[Bound(Action::IssueAssignee)], "assign"),
+            (&[Bound(Action::IssuePriority)], "priority"),
+            (&[Bound(Action::IssueProject)], "project"),
+            (&[Bound(Action::IssueComment)], "comment"),
+            (&[Bound(Action::Palette)], "menu"),
+            (&[Bound(Action::Help)], "keys"),
+        ]
+    } else if is_help_read {
         &[
             (&[Bound(Action::Palette)], "menu"),
             (&[Bound(Action::Help)], "keys"),
@@ -2234,7 +2260,7 @@ const ISSUE_ROWS: u16 = 5;
 const INFO_ROWS: u16 = 7;
 
 /// The panels' columns down the left of `main` and their window's on the
-/// right, the same on Trees and Issues.
+/// right.
 fn panel_columns(main: Rect) -> [Rect; 2] {
     let columns = (main.width * PANELS_SHARE / 100).clamp(PANELS_MIN_COLUMNS, PANELS_MAX_COLUMNS);
     Layout::horizontal([Constraint::Length(columns), Constraint::Fill(1)]).areas(main)
@@ -2385,74 +2411,94 @@ fn draw_folded(frame: &mut Frame, app: &App, panel: Panel, area: Rect) {
     frame.render_widget(Paragraph::new(line), area);
 }
 
-/// An issue's mark and colour by where it stands.
-fn planned_mark(app: &App, issue: &crate::planned::Planned) -> (&'static str, Color) {
-    use crate::planned::Stage;
-    let t = theme();
-    match issue.stage {
-        Stage::Done => ("●", t.success),
-        Stage::Canceled => ("×", t.muted),
-        Stage::Going => ("◑", t.warning),
-        Stage::NotStarted if app.tree_of_ticket(&issue.id).is_some() => ("◑", t.warning),
-        Stage::NotStarted => ("○", t.muted),
-    }
-}
-
 /// The widest of `texts`, in columns.
 fn widest<'a>(texts: impl Iterator<Item = &'a str>) -> usize {
     texts.map(|s| Span::raw(s).width()).max().unwrap_or(0)
 }
 
-/// A panel's rows, scrolled to keep the one at `cursor` on screen.
-fn draw_list(frame: &mut Frame, area: Rect, rows: Vec<ListItem>, cursor: Option<usize>) {
-    let mut state =
-        ListState::default().with_selected(cursor.map(|at| at.min(rows.len().saturating_sub(1))));
-    let list = List::new(rows).highlight_style(theme().cursor);
-    frame.render_stateful_widget(list, area, &mut state);
-}
+/// How wide the panel of whose issues to list is.
+const SIDE_COLUMNS: u16 = 40;
 
-/// The Issues screen on the panels: [2] the list down the left, in the
-/// columns Trees' panels take, [1] the issue under the cursor whole on the
-/// right, and treetop's bar with the keys of the one that has them. The
-/// screen draws inside the boxes. The form takes [1], in Insert as a new
+/// The Issues screen on the panels. It opens on the roadmap, the projects in
+/// [1] and the sprint in [2], which stay as the issues of what is under the
+/// cursor are listed in [3] beside them, or one is read in its place, over
+/// the sprint too; and treetop's bar has the keys of the panel that has them.
+/// For a source with no projects [1] is the list and [2] whose issues it
+/// lists. The screen draws inside the boxes. The form takes the list's place, in Insert as a new
 /// agent's does a tree's window, the comment box docks at its bottom, and
 /// a picker opens over it; the filters cover the whole screen.
 fn draw_issues(frame: &mut Frame, app: &App, main: Rect, footer: Rect, screen: &issues::Screen) {
     let p = palette();
-    let [left, window] = panel_columns(main);
-    // [2] keeps two thirds of the column whatever [3] shows, so its rows
-    // stay put as the cursor moves between projects.
-    let [list, project] = Layout::vertical([Constraint::Fill(2), Constraint::Fill(1)]).areas(left);
+    if screen.is_roadmap() {
+        screen.draw_roadmap(frame, main, &p);
+        let badge = " PROJECTS ".to_string();
+        draw_issues_bar(frame, app, footer, screen, badge, Mode::Panel.color());
+        screen.draw_over(frame, main.union(footer), main, &p);
+        return;
+    }
     let is_writing = screen.is_writing() && app.prompt.is_none();
     let has_keys = app.prompt.is_none() && !is_writing;
-    let on_issue = screen.is_reading();
-    let on_project = screen.project_cursor().is_some();
-    let title = issues_list_title(screen, &p, usize::from(list.width.saturating_sub(2)));
-    let block =
-        window_block((has_keys && !on_issue && !on_project).then_some(Mode::Normal)).title(title);
-    let body = block.inner(list);
-    frame.render_widget(block, list);
-    screen.draw_list_panel(frame, body, &p, app);
-    draw_project(
-        frame,
-        app,
-        project,
-        screen,
-        (has_keys && on_project).then_some(Mode::Normal),
-    );
+    let on_side = screen.is_beside();
+    let number = if screen.is_beside_roadmap() { 3 } else { 1 };
+    let window = if screen.is_beside_roadmap() {
+        screen.draw_beside(frame, main, &p)
+    } else {
+        let [side, window] =
+            Layout::horizontal([Constraint::Length(SIDE_COLUMNS), Constraint::Fill(1)]).areas(main);
+        let keys = (has_keys && on_side).then_some(Mode::Normal);
+        let block = window_block(keys).title(" [2] Projects ");
+        screen.draw_side(frame, block.inner(side), &p);
+        frame.render_widget(block, side);
+        window
+    };
+    // The comment box docks under the issue it is on, the list aside.
+    let is_list = !screen.is_reading() && !screen.is_writing();
+    let keys = if is_writing {
+        Some(Mode::Insert)
+    } else {
+        (has_keys && !on_side).then_some(Mode::Normal)
+    };
+    if is_list {
+        let title = issues_list_title(screen, &p, usize::from(window.width.saturating_sub(2)));
+        let block = window_block(keys).title(title);
+        screen.draw_list_panel(frame, block.inner(window), &p, app);
+        // Its bottom says what is under the last row, known once it is drawn.
+        let block = match screen.list_scrolled(&p) {
+            Some(line) => block.title_bottom(line),
+            None => block,
+        };
+        frame.render_widget(block, window);
+    } else {
+        draw_issue_window(frame, app, window, screen, (number, keys));
+    }
+    let (badge, color) = if is_writing {
+        (Mode::Insert.label().to_string(), Mode::Insert.color())
+    } else {
+        let panel = if on_side { 2 } else { number };
+        (format!(" PANEL {panel} "), Mode::Panel.color())
+    };
+    draw_issues_bar(frame, app, footer, screen, badge, color);
+    screen.draw_over(frame, main.union(footer), window, &p);
+}
+
+/// The panel `number` with an issue in it: read, being written, or commented
+/// on, in the mode its keys are in when it has them.
+fn draw_issue_window(
+    frame: &mut Frame,
+    app: &App,
+    window: Rect,
+    screen: &issues::Screen,
+    (number, keys): (u8, Option<Mode>),
+) {
+    let p = palette();
     let form = screen.form_title();
-    let mut title = vec![Span::raw(" [1] ")];
+    let mut title = vec![Span::raw(format!(" [{number}] "))];
     match &form {
         Some(form) => title.push(Span::raw(format!("{form} "))),
         None => title.extend(screen.issue_title(&p)),
     }
     // Both corners and a dash of border stay clear of it, as on every box.
     let title = cut_title(title, usize::from(window.width).saturating_sub(3));
-    let keys = if is_writing {
-        Some(Mode::Insert)
-    } else {
-        (has_keys && on_issue).then_some(Mode::Normal)
-    };
     let block = window_block(keys)
         .padding(Padding::horizontal(1))
         .title(Line::from(title));
@@ -2463,16 +2509,18 @@ fn draw_issues(frame: &mut Frame, app: &App, main: Rect, footer: Rect, screen: &
         None => block,
     };
     frame.render_widget(block, window);
-    let panel = match (on_issue, on_project) {
-        (true, _) => 1,
-        (_, true) => 3,
-        _ => 2,
-    };
-    let (badge, color) = if is_writing {
-        (Mode::Insert.label().to_string(), Mode::Insert.color())
-    } else {
-        (format!(" PANEL {panel} "), Mode::Panel.color())
-    };
+}
+
+/// treetop's bar on the Issues screen: `badge`, then the screen's keys, or
+/// the message or error in their place.
+fn draw_issues_bar(
+    frame: &mut Frame,
+    app: &App,
+    footer: Rect,
+    screen: &issues::Screen,
+    badge: String,
+    color: Color,
+) {
     let mode = badge.len();
     draw_bar(frame, app, footer, mode, |room| {
         let t = theme();
@@ -2493,10 +2541,9 @@ fn draw_issues(frame: &mut Frame, app: &App, main: Rect, footer: Rect, screen: &
         }
         Line::from(spans)
     });
-    screen.draw_over(frame, main.union(footer), window, &p);
 }
 
-/// [2]'s title on the Issues screen in `width` columns: its name, a tab for
+/// [1]'s title over the list on the Issues screen in `width` columns: its name, a tab for
 /// each issue source with the one shown marked as the top row marks its
 /// screen, then what the list counts. The shown tab always stays, cut if it
 /// has to be; the other tabs cut at the first that does not fit, and the
@@ -2504,7 +2551,12 @@ fn draw_issues(frame: &mut Frame, app: &App, main: Rect, footer: Rect, screen: &
 /// cut mid-count.
 fn issues_list_title(screen: &issues::Screen, p: &issues::Palette, width: usize) -> Line<'static> {
     let t = theme();
-    let head = " [2] Issues ";
+    // Beside the roadmap, whose title has the tabs.
+    if screen.is_beside_roadmap() {
+        let spans = cut_title(screen.beside_title(p), width);
+        return Line::from(spans);
+    }
+    let head = " [1] Issues ";
     // The tabs and the counts share what the name and the space between
     // them leave.
     let mut room = width.saturating_sub(Line::raw(head).width() + 1);
@@ -2552,141 +2604,8 @@ fn issues_list_title(screen: &issues::Screen, p: &issues::Palette, width: usize)
     Line::from(spans)
 }
 
-/// [3] Project on the Issues screen: the project of the issue in [1], named
-/// in its title, under a bar of its issues done, going and to start, then
-/// each open one with where it stands: its tree and
-/// agent as [2]'s WORK says them, ready, waiting on another, or not
-/// started. [1]'s issue is marked, and the cursor drawn while [3] has the
-/// keys.
-fn draw_project(
-    frame: &mut Frame,
-    app: &App,
-    area: Rect,
-    screen: &issues::Screen,
-    keys: Option<Mode>,
-) {
-    use crate::app::IssuesProject;
-    use crate::planned::Stage;
-    let t = theme();
-    let name = match &app.issues_project {
-        IssuesProject::Unknown => None,
-        IssuesProject::None => Some("none"),
-        IssuesProject::Named { name, .. } => Some(name.as_str()),
-    };
-    let mut title = vec![Span::raw(" [3] Project ")];
-    if let Some(name) = name {
-        title.push(Span::styled(format!("· {name} "), fg(t.muted)));
-    }
-    let block = window_block(keys).title(Line::from(title));
-    let body = block.inner(area);
-    frame.render_widget(block, area);
-    let say = |frame: &mut Frame, said: String, color: Color| {
-        frame.render_widget(
-            Paragraph::new(Line::styled(said, fg(color))).wrap(Wrap { trim: false }),
-            body,
-        );
-    };
-    let shown = match &app.issues_project {
-        IssuesProject::Unknown => return,
-        IssuesProject::None => return say(frame, " not in a project".into(), t.muted),
-        IssuesProject::Named { key: None, .. } => {
-            return say(
-                frame,
-                " this source's plugin cannot read projects".into(),
-                t.muted,
-            );
-        }
-        IssuesProject::Named { key: Some(_), .. } => match app.shown_project() {
-            Some(shown) => shown,
-            None => {
-                return match app.project_unread() {
-                    Some(why) => say(frame, format!(" {why}"), t.danger),
-                    None => say(frame, " reading…".into(), t.muted),
-                };
-            }
-        },
-    };
-    let (done, going, all) = TreeIssues::counts(shown.project);
-    let said = format!(
-        "  {done} done · {going} going · {} to start",
-        all - done - going
-    );
-    // The bar gives way before its words do, in a narrow column, with a
-    // space kept each side as on every other line.
-    let room = usize::from(body.width).saturating_sub(2 + Span::raw(said.as_str()).width());
-    let mut bar = vec![Span::raw(" ")];
-    bar.extend(bar_cells(done, going, all, room.min(16)));
-    bar.push(Span::styled(said, fg(t.muted)));
-    let mut head = vec![Line::from(bar)];
-    // What is old, above the rows so it is never scrolled off.
-    if let Some(why) = shown.error {
-        head.push(Line::styled(format!(" as last read: {why}"), fg(t.danger)));
-    }
-    if shown.open.is_empty() {
-        head.push(Line::styled(" nothing left open", fg(t.muted)));
-    }
-    let rows_at = u16::try_from(head.len()).unwrap_or(u16::MAX);
-    let [head_area, rows_area] =
-        Layout::vertical([Constraint::Length(rows_at), Constraint::Fill(1)]).areas(body);
-    frame.render_widget(Paragraph::new(head), head_area);
-    // Ids and titles padded to the longest that fit, so where each stands
-    // reads down one column.
-    let id_width = widest(shown.open.iter().map(|i| i.id.as_str()));
-    const WIDEST_SAID: usize = 12;
-    let room = usize::from(body.width).saturating_sub(3 + id_width + 2 + 2 + WIDEST_SAID);
-    let title_width = widest(shown.open.iter().map(|i| i.title.as_str())).min(room);
-    let p = palette();
-    let here = screen.viewed_id();
-    let rows: Vec<ListItem> = shown
-        .open
-        .iter()
-        .map(|issue| {
-            let (mark, color) = planned_mark(app, issue);
-            let title = fit(&issue.title, title_width);
-            let pad = " ".repeat(title_width.saturating_sub(Span::raw(title.as_str()).width()));
-            let bold = |color: Color| fg(color).add_modifier(Modifier::BOLD);
-            let said = match issues::Host::work_on(app, &issue.id) {
-                Some(work) => issues::work_span(&work, &p),
-                None if app.picking.contains(&issue.id) => Span::styled("starting", bold(t.info)),
-                // Readiness is known once what blocks it is read.
-                None if shown.is_read && app.is_ready(issue) => {
-                    Span::styled("ready", bold(t.success))
-                }
-                None => match issue.blocked_by.first() {
-                    Some(by) if issue.stage == Stage::NotStarted => {
-                        Span::styled(format!("⊘ {by}"), bold(t.danger))
-                    }
-                    _ if issue.stage == Stage::Going => {
-                        Span::styled(issue.state.clone(), fg(t.muted))
-                    }
-                    _ => Span::styled("not started", fg(t.muted)),
-                },
-            };
-            let is_here = here == Some(issue.id.as_str());
-            ListItem::new(Line::from(vec![
-                Span::styled(format!(" {mark} "), bold(color)),
-                Span::styled(format!("{:<id_width$}  ", issue.id), fg(t.muted)),
-                Span::styled(
-                    format!("{title}{pad}  "),
-                    if is_here {
-                        Style::new().add_modifier(Modifier::BOLD)
-                    } else {
-                        Style::new()
-                    },
-                ),
-                said,
-            ]))
-        })
-        .collect();
-    // Without the keys the cursor marks [1]'s issue, where [3] is on.
-    let cursor = screen
-        .project_cursor()
-        .or_else(|| shown.open.iter().position(|i| Some(i.id.as_str()) == here));
-    draw_list(frame, rows_area, rows, cursor);
-}
-
 /// The Issues screen is drawn on the panels on a screen of `size`, so its
-/// digits move between [2], [1] and [3]; smaller, it has a form of its own.
+/// digits move between [1] and [2]; smaller, it has a form of its own.
 pub fn issues_on_panels(size: Rect) -> bool {
     size.width >= PANELS_MIN_WIDTH && size.height >= PANELS_MIN_HEIGHT
 }
@@ -2719,9 +2638,9 @@ fn screen_rows(app: &App, screen: Rect) -> ScreenRows {
 /// The top row: the screens, the one shown marked.
 fn draw_top(frame: &mut Frame, app: &App, area: Rect) {
     let t = theme();
-    let shown = if app.is_issues { "Issues" } else { "Trees" };
+    let shown = if app.is_issues { "Projects" } else { "Trees" };
     let mut left = vec![Span::raw(" ")];
-    for name in ["Trees", "Issues"] {
+    for name in ["Trees", "Projects"] {
         let style = if name == shown {
             shown_tab_style()
         } else {
@@ -3305,8 +3224,8 @@ pub fn click(
             x = x.saturating_add(width);
         }
     }
-    // An issue's line in [3] Issues puts its cursor there and shows it, or
-    // on In flight goes to its tree.
+    // An issue's line in [3] Issues puts its cursor there and shows it in
+    // the window, which has the keys that change it.
     if !app.is_typing() && app.palette.is_none() {
         let inner = Block::bordered().inner(windows.linear);
         if inner.contains(at) {
@@ -3320,7 +3239,7 @@ pub fn click(
             let line = top + usize::from(at.y - inner.y);
             if let Some(Some(row)) = places.get(line) {
                 app.put_issue_cursor(*row);
-                app.open_issue_line();
+                app.open_issue_tab(false);
             }
             return Some(Outcome::Continue);
         }
@@ -8729,11 +8648,11 @@ mod panels_tests {
     #[test]
     fn a_rebound_pick_up_picks_the_issue_and_its_bar_says_so() {
         let mut app = panels();
-        app.keymap = crate::keys::tests::keymap_ok("pick_up = \"P\"");
+        app.keymap = crate::keys::tests::keymap_ok("pick_up = \"T\"");
         app.is_issues = true;
         let mut issues = issues_screen(&app, 160, 45).with_keys(app.keymap.issues());
         let shown = drawn_issues(&app, &issues, 160, 45);
-        assert!(shown.contains("P pick up"), "{shown}");
+        assert!(shown.contains("T pick up"), "{shown}");
         let key = |c: char| {
             let shift = if c.is_uppercase() {
                 ratatui::crossterm::event::KeyModifiers::SHIFT
@@ -8746,11 +8665,11 @@ mod panels_tests {
             )
         };
         assert!(!matches!(
-            issues.handle_key(key('p')),
+            issues.handle_key(key('P')),
             issues::Action::Pick(_)
         ));
         assert!(matches!(
-            issues.handle_key(key('P')),
+            issues.handle_key(key('T')),
             issues::Action::Pick(issue) if issue.id == "END-1"
         ));
     }
@@ -8785,62 +8704,54 @@ mod panels_tests {
     }
 
     #[test]
-    fn issues_on_the_panels_are_2_down_the_left_and_the_issue_in_1() {
+    fn issues_on_the_panels_are_in_1_with_the_projects_in_2_and_enter_reads_one_in_1() {
+        use ratatui::crossterm::event::{KeyCode, KeyEvent};
         let mut app = panels();
         app.is_issues = true;
         let mut issues = issues_screen(&app, 160, 45);
         let shown = drawn_issues(&app, &issues, 160, 45);
-        assert!(shown.starts_with("  Trees   Issues "), "{shown}");
-        let title = shown
-            .lines()
-            .find(|l| l.contains("[2] Issues"))
-            .unwrap_or_else(|| panic!("{shown}"));
-        assert!(title.contains("[2] Issues  work  · 2 issues"), "{title}");
-        assert!(title.contains("[1] END-1 END-1 title"), "{title}");
-        assert_eq!(
-            window_column(&shown),
-            usize::from(panel_columns(Rect::new(0, 0, 160, 45))[1].x),
-            "the panels' columns:\n{shown}"
-        );
-        assert!(shown.contains("END-1 text"), "{shown}");
-        let bar = shown.lines().last().unwrap();
-        assert!(
-            bar.starts_with(" PANEL 2 ") && bar.contains("1 issue"),
-            "{bar}"
-        );
-        // The green border follows the keys to [1], and the bar its keys:
-        // each box's corner, two columns before its number.
+        assert!(shown.starts_with("  Trees   Projects "), "{shown}");
         let row = shown
             .lines()
-            .position(|l| l.contains("[2] Issues"))
-            .unwrap();
-        let corners: Vec<(&str, u16)> = ["[2]", "[1]"]
-            .into_iter()
-            .map(|number| {
-                let at = title[..title.find(number).unwrap()].chars().count();
-                (number, u16::try_from(at - 2).unwrap())
-            })
-            .collect();
+            .position(|l| l.contains("[2] Projects"))
+            .unwrap_or_else(|| panic!("{shown}"));
+        let title = shown.lines().nth(row).unwrap();
+        assert!(title.contains("[1] Issues  work  · 2 issues"), "{title}");
+        assert_eq!(window_column(&shown), usize::from(SIDE_COLUMNS), "{shown}");
+        assert!(
+            shown.contains("My issues") && shown.contains("END-2 title"),
+            "{shown}"
+        );
+        assert!(!shown.contains("END-1 text"), "its text is on Enter");
+        // The green border follows the keys between the two, and the bar.
         let green = |issues: &issues::Screen| {
             let buffer = drawn_buffer(&app, issues, 160, 45);
             let row = u16::try_from(row).unwrap();
-            corners
-                .iter()
+            [("[2]", 0), ("[1]", SIDE_COLUMNS)]
+                .into_iter()
                 .filter(|(_, x)| buffer[(*x, row)].fg == Mode::Normal.color())
-                .map(|(number, _)| *number)
+                .map(|(number, _)| number)
                 .collect::<Vec<_>>()
         };
+        let bar = |issues: &issues::Screen| {
+            let shown = drawn_issues(&app, issues, 160, 45);
+            shown.lines().last().unwrap().to_string()
+        };
+        assert_eq!(green(&issues), ["[1]"]);
+        assert!(bar(&issues).starts_with(" PANEL 1 "), "{}", bar(&issues));
+        assert!(bar(&issues).contains("p priority"), "{}", bar(&issues));
+        issues.handle_key(KeyEvent::from(KeyCode::Char('2')));
         assert_eq!(green(&issues), ["[2]"]);
-        issues.handle_key(ratatui::crossterm::event::KeyEvent::from(
-            ratatui::crossterm::event::KeyCode::Enter,
-        ));
+        assert!(bar(&issues).starts_with(" PANEL 2 "), "{}", bar(&issues));
+        issues.handle_key(KeyEvent::from(KeyCode::Char('1')));
+        issues.handle_key(KeyEvent::from(KeyCode::Enter));
         assert_eq!(green(&issues), ["[1]"]);
         let shown = drawn_issues(&app, &issues, 160, 45);
-        let bar = shown.lines().last().unwrap();
         assert!(
-            bar.starts_with(" PANEL 1 ") && bar.contains("2 list"),
-            "{bar}"
+            shown.contains("[1] END-1 END-1 title") && shown.contains("END-1 text"),
+            "{shown}"
         );
+        assert!(shown.contains("My issues"), "[2] stays beside it:\n{shown}");
     }
 
     /// A source called `name` listing one issue, `<prefix>-1`.
@@ -8883,7 +8794,7 @@ mod panels_tests {
     ) -> issues::Screen {
         let mut screen = issues::Screen::new(sources, 0, Vec::new());
         screen.set_panels(issues_on_panels(Rect::new(0, 0, 120, 31)));
-        settle_issues(app, &mut screen, "-1 text");
+        settle_issues(app, &mut screen, "-1 ");
         screen
     }
 
@@ -8898,24 +8809,22 @@ mod panels_tests {
         }
     }
 
-    /// [2]'s title row at 120 by 31, as far as [2]'s corner, and that row
-    /// of cells.
+    /// [1]'s title at 120 by 31, corner to corner, and its row of cells.
     fn list_title_row(app: &App, screen: &issues::Screen) -> (String, u16) {
         let shown = drawn_issues(app, screen, 120, 31);
         let (y, row) = shown
             .lines()
             .enumerate()
-            .find(|(_, l)| l.contains("[2] Issues"))
+            .find(|(_, l)| l.contains("[1] "))
             .unwrap_or_else(|| panic!("{shown}"));
-        let corner = row.find('┐').unwrap_or_else(|| panic!("{row}"));
         (
-            row[..corner + '┐'.len_utf8()].to_string(),
+            row[row.find("┌ [1]").unwrap()..].trim_end().to_string(),
             u16::try_from(y).unwrap(),
         )
     }
 
     #[test]
-    fn issue_sources_are_tabs_on_2_and_brackets_show_the_other_with_its_list() {
+    fn issue_sources_are_tabs_on_1_and_brackets_show_the_other_with_its_list() {
         let mut app = panels();
         app.is_issues = true;
         let source = |name, prefix| -> std::sync::Arc<dyn issues::Backend> {
@@ -8925,14 +8834,15 @@ mod panels_tests {
             sources_screen(&app, vec![source("work", "END"), source("personal", "ANT")]);
         let (title, y) = list_title_row(&app, &issues);
         assert!(
-            title.starts_with("┌ [2] Issues  work  personal  · 1 issue ─"),
+            title.starts_with("┌ [1] Issues  work  personal  · 1 issue ─"),
             "{title}"
         );
         // The shown tab in the cursor's grey, as the top row marks its
         // screen; the other muted.
         let is_shown = |issues: &issues::Screen, name: &str| {
             let (title, _) = list_title_row(&app, issues);
-            let x = u16::try_from(title[..title.find(name).unwrap()].chars().count()).unwrap();
+            let x = title[..title.find(name).unwrap()].chars().count();
+            let x = SIDE_COLUMNS + u16::try_from(x).unwrap();
             let cell = &drawn_buffer(&app, issues, 120, 31)[(x, y)];
             match theme().cursor.bg {
                 Some(bg) => cell.bg == bg,
@@ -8942,29 +8852,30 @@ mod panels_tests {
         assert!(is_shown(&issues, "work") && !is_shown(&issues, "personal"));
         // The shown tab's words are the text's colour, never the border's
         // that the rest of the title takes, so they read with or without
-        // the keys on [2].
+        // the keys on [1].
         let text_of = |issues: &issues::Screen, name: &str| {
             let (title, _) = list_title_row(&app, issues);
-            let x = u16::try_from(title[..title.find(name).unwrap()].chars().count()).unwrap();
+            let x = title[..title.find(name).unwrap()].chars().count();
+            let x = SIDE_COLUMNS + u16::try_from(x).unwrap();
             drawn_buffer(&app, issues, 120, 31)[(x, y)].fg
         };
         assert_eq!(text_of(&issues, "work"), theme().text, "with the keys");
         issues.handle_key(ratatui::crossterm::event::KeyEvent::from(
-            ratatui::crossterm::event::KeyCode::Char('1'),
+            ratatui::crossterm::event::KeyCode::Char('2'),
         ));
         assert_eq!(text_of(&issues, "work"), theme().text, "without the keys");
         issues.handle_key(ratatui::crossterm::event::KeyEvent::from(
-            ratatui::crossterm::event::KeyCode::Char('2'),
+            ratatui::crossterm::event::KeyCode::Char('1'),
         ));
         // Which way each bracket steps is the crate's to prove; here the
-        // mark follows the source shown, with its list read into [1].
+        // mark follows the source shown, with its list.
         issues.handle_key(ratatui::crossterm::event::KeyEvent::from(
             ratatui::crossterm::event::KeyCode::Char(']'),
         ));
-        settle_issues(&app, &mut issues, "ANT-1 text");
+        settle_issues(&app, &mut issues, "ANT-1 ");
         assert!(is_shown(&issues, "personal") && !is_shown(&issues, "work"));
         let shown = drawn_issues(&app, &issues, 120, 31);
-        assert!(shown.contains("ANT-1 text"), "{shown}");
+        assert!(shown.contains("ANT-1 "), "{shown}");
     }
 
     #[test]
@@ -8972,24 +8883,22 @@ mod panels_tests {
         let mut app = panels();
         app.is_issues = true;
         let long = "A-very-long-title-that-runs-on-past-the-edge-of-the-window-into-its-corner";
-        let issues = sources_screen(
+        let mut issues = sources_screen(
             &app,
             vec![std::sync::Arc::new(OneIssue {
                 name: "work",
                 prefix: long,
             })],
         );
-        let shown = drawn_issues(&app, &issues, 120, 31);
-        let row = shown
-            .lines()
-            .find(|l| l.contains("[2] Issues"))
-            .unwrap_or_else(|| panic!("{shown}"));
-        let window = &row[row.find("┌ [1]").unwrap_or_else(|| panic!("{row}"))..];
+        issues.handle_key(ratatui::crossterm::event::KeyEvent::from(
+            ratatui::crossterm::event::KeyCode::Enter,
+        ));
+        let (window, _) = list_title_row(&app, &issues);
         assert!(window.ends_with("… ─┐"), "{window}");
     }
 
     #[test]
-    fn long_source_names_cut_inside_2s_title_and_never_past_its_corner() {
+    fn long_source_names_cut_inside_1s_title_and_never_past_its_corner() {
         let mut app = panels();
         app.is_issues = true;
         let source = |name, prefix| -> std::sync::Arc<dyn issues::Backend> {
@@ -9000,14 +8909,14 @@ mod panels_tests {
         // rather than cut.
         for (shown, other, row) in [
             (
-                "the-work-linear-workspace",
+                "the-work-linear-workspace-of-the-company",
                 "the-personal-linear-workspace",
-                "┌ [2] Issues  the-work-linear-workspace  the…  ┐",
+                "┌ [1] Issues  the-work-linear-workspace-of-the-company  the-personal-linear-…  ┐",
             ),
             (
-                "the-work-linear-ws",
-                "home",
-                "┌ [2] Issues  the-work-linear-ws  home  ───────┐",
+                "the-work-linear-workspace-of-the-company",
+                "the-other-house",
+                "┌ [1] Issues  the-work-linear-workspace-of-the-company  the-other-house  ──────┐",
             ),
         ] {
             let issues = sources_screen(&app, vec![source(shown, "END"), source(other, "ANT")]);
@@ -9024,11 +8933,11 @@ mod panels_tests {
             let issues = issues_screen(&app, width, height);
             let shown = drawn_issues(&app, &issues, width, height);
             assert!(
-                !shown.contains("[2] Issues") && !shown.contains("[1]"),
+                !shown.contains("[2] Projects") && !shown.contains("[1]"),
                 "{width}x{height}:\n{shown}"
             );
             assert!(
-                !shown.starts_with("  Trees   Issues "),
+                !shown.starts_with("  Trees   Projects "),
                 "{width}x{height}:\n{shown}"
             );
             let bar = shown.lines().last().unwrap();
@@ -9144,7 +9053,7 @@ mod panels_tests {
                 .fg;
             assert_eq!(corner, Mode::Insert.color(), "{c}: [1] in Insert");
             assert!(
-                shown.contains("[2] Issues") && shown.contains("END-2 title"),
+                shown.contains("[2] Projects") && shown.contains("All open"),
                 "{shown}"
             );
             assert!(
@@ -9192,7 +9101,7 @@ mod panels_tests {
             .unwrap_or_else(|| panic!("{shown}"));
         assert_eq!(lines[bottom + 1][x], '└', "on [1]'s bottom:\n{shown}");
         assert!(
-            shown.contains("ship it") && shown.contains("END-2 title"),
+            shown.contains("ship it") && shown.contains("All open"),
             "{shown}"
         );
         let bar = shown.lines().last().unwrap();
@@ -9226,7 +9135,7 @@ mod panels_tests {
         assert!(left > x, "over [1]:\n{shown}");
         assert!((left - x).abs_diff(right) <= 1, "centred on [1]:\n{shown}");
         assert!(
-            shown.contains("[2] Issues") && shown.contains("END-2 title"),
+            shown.contains("[2] Projects") && shown.contains("END-2 title"),
             "{shown}"
         );
         issues.handle_key(ratatui::crossterm::event::KeyEvent::from(
@@ -9254,207 +9163,6 @@ mod panels_tests {
         assert!(
             left.abs_diff(right) <= 1,
             "{title} centred on the screen:\n{shown}"
-        );
-    }
-
-    use crate::app::tests::in_project;
-
-    /// Project p1 as read for [3]: ANB-41 (in tree 4), END-1 ready, END-2
-    /// under way, END-3 waiting on END-2, END-4 done and END-5 canceled.
-    fn p1_read() -> crate::planned::ProjectRead {
-        use crate::planned::Planned;
-        let standing = |id: &str, kind: &str, state: &str| linear::Standing {
-            id: id.into(),
-            title: format!("{id} title"),
-            project: Some("project p1".into()),
-            state: state.into(),
-            kind: Some(kind.into()),
-            blocked_by: Vec::new(),
-        };
-        let issues = vec![
-            standing("ANB-41", "backlog", "Backlog"),
-            standing("END-1", "backlog", "Backlog"),
-            standing("END-2", "started", "In Progress"),
-            standing("END-3", "backlog", "Backlog"),
-            standing("END-4", "completed", "Done"),
-            standing("END-5", "canceled", "Canceled"),
-        ];
-        let open = issues
-            .iter()
-            .filter(|s| !matches!(s.kind.as_deref(), Some("completed" | "canceled")))
-            .map(|s| Planned {
-                blocked_by: if s.id == "END-3" {
-                    vec!["END-2".into()]
-                } else {
-                    Vec::new()
-                },
-                ..Planned::from(s.clone())
-            })
-            .collect();
-        let project = linear::Project {
-            id: "p1".into(),
-            name: "project p1".into(),
-            issues,
-            ..linear::Project::default()
-        };
-        (project, open)
-    }
-
-    /// [3]'s rows on Issues at 160 by 45, its title row first.
-    fn project_rows(app: &App, issues: &issues::Screen) -> Vec<String> {
-        let shown: Vec<String> = drawn_issues(app, issues, 160, 45)
-            .lines()
-            .map(str::to_string)
-            .collect();
-        let at = shown
-            .iter()
-            .position(|l| l.contains("[3] Project"))
-            .unwrap_or_else(|| panic!("no [3]:\n{}", shown.join("\n")));
-        let width = shown[at].chars().position(|c| c == '┐').unwrap() + 1;
-        shown[at..]
-            .iter()
-            .take_while(|l| !l.starts_with('└'))
-            .map(|l| l.chars().take(width).collect())
-            .collect()
-    }
-
-    /// ANB-123: [3] names the project of [1]'s issue, shows its bar and
-    /// each open issue where it stands, [1]'s marked; `3` gives it the keys.
-    #[test]
-    fn the_project_panel_shows_the_project_of_1s_issue_and_where_each_open_one_stands() {
-        let mut app = panels();
-        app.is_issues = true;
-        let mut issues = issues_screen(&app, 160, 45);
-        app.follow_project("work", Some(&in_project("END-1", "p1")));
-        let key = app.wanted_project().unwrap();
-        app.apply_project_read(key, Ok(p1_read()));
-        issues.set_project(app.project_ids());
-        let rows = project_rows(&app, &issues);
-        let all = rows.join("\n");
-        assert!(rows[0].contains("┌ [3] Project · project p1 "), "{all}");
-        // 1 of 5 done, 1 going, END-5 canceled and left out: 3, 3 and 10.
-        assert!(
-            rows[1].contains("███▓▓▓░░░░░░░░░░  1 done · 1 going · 3 to start"),
-            "{all}"
-        );
-        // In the narrowest column the bar gives way, and its words keep a
-        // space before the border as every other line does.
-        let narrow = drawn_issues(&app, &issues, 120, 31);
-        let line = narrow.lines().find(|l| l.contains("done · ")).unwrap();
-        assert!(line.contains("3 to start │"), "{line}");
-        let row = |id: &str| rows.iter().position(|l| l.contains(id));
-        let said = |id: &str| {
-            row(id).map_or(String::new(), |at| {
-                rows[at].trim_end_matches(['│', ' ']).to_string()
-            })
-        };
-        assert!(said("ANB-41").contains("4 · "), "{all}");
-        assert!(said("END-1").trim_end().ends_with("ready"), "{all}");
-        assert!(said("END-2").trim_end().ends_with("In Progress"), "{all}");
-        assert!(said("END-3").trim_end().ends_with("⊘ END-2"), "{all}");
-        assert!(row("END-4").is_none() && row("END-5").is_none(), "{all}");
-        // [1]'s issue, END-1, is the one marked.
-        let buffer = drawn_buffer(&app, &issues, 160, 45);
-        let top = drawn_issues(&app, &issues, 160, 45)
-            .lines()
-            .position(|l| l.contains("[3] Project"))
-            .unwrap();
-        let marked: Vec<String> = rows
-            .iter()
-            .enumerate()
-            .filter(|(at, _)| {
-                let y = u16::try_from(top + at).unwrap();
-                let cell = &buffer[(4, y)];
-                theme()
-                    .cursor
-                    .bg
-                    .map_or(cell.modifier.contains(Modifier::REVERSED), |bg| {
-                        cell.bg == bg
-                    })
-            })
-            .map(|(_, l)| l.split_whitespace().nth(2).unwrap_or("").to_string())
-            .collect();
-        assert_eq!(marked, ["END-1"], "{all}");
-        // `3` moves the keys, and the green border, from [2] to [3], and
-        // puts [3]'s keys on the bar.
-        let y = u16::try_from(top).unwrap();
-        let list_y = drawn_issues(&app, &issues, 160, 45)
-            .lines()
-            .position(|l| l.contains("[2] Issues"))
-            .map(|at| u16::try_from(at).unwrap())
-            .unwrap();
-        let green = Mode::Normal.color();
-        assert_eq!(buffer[(0, list_y)].fg, green, "[2] is green");
-        assert_ne!(buffer[(0, y)].fg, green, "[3] is not");
-        issues.handle_key(ratatui::crossterm::event::KeyEvent::from(
-            ratatui::crossterm::event::KeyCode::Char('3'),
-        ));
-        let buffer = drawn_buffer(&app, &issues, 160, 45);
-        assert_eq!(buffer[(0, y)].fg, green, "[3] is green");
-        assert_ne!(buffer[(0, list_y)].fg, green, "[2] is not");
-        let shown = drawn_issues(&app, &issues, 160, 45);
-        let bar = shown.lines().last().unwrap();
-        assert!(
-            bar.starts_with(" PANEL 3 ") && bar.contains("show it"),
-            "{bar}"
-        );
-    }
-
-    /// ANB-123: [3] says what it cannot show: no project, a source that
-    /// cannot read them, one being read, one that failed; and another
-    /// project's issue changes it at once, before that project is read.
-    #[test]
-    fn the_project_panel_says_reading_none_and_why_and_follows_the_cursor_at_once() {
-        let mut app = panels();
-        app.is_issues = true;
-        let issues = issues_screen(&app, 160, 45);
-        let body = |app: &App| project_rows(app, &issues)[1..].join("\n");
-        let title = |app: &App| project_rows(app, &issues)[0].clone();
-        assert_eq!(body(&app).trim_matches(['│', ' ', '\n']), "", "nothing yet");
-        app.follow_project("work", Some(&linear::Issue::default()));
-        assert!(
-            title(&app).contains("[3] Project · none "),
-            "{}",
-            title(&app)
-        );
-        assert!(body(&app).contains("not in a project"), "{}", body(&app));
-        let plugged = linear::Issue {
-            project: Some("Inbox".into()),
-            ..linear::Issue::default()
-        };
-        app.follow_project("tix", Some(&plugged));
-        assert!(title(&app).contains("· Inbox "), "{}", title(&app));
-        assert!(
-            body(&app).contains("this source's plugin cannot read projects"),
-            "{}",
-            body(&app)
-        );
-        app.follow_project("work", Some(&in_project("END-1", "p1")));
-        let p1 = app.wanted_project().unwrap();
-        assert!(body(&app).contains("reading…"), "{}", body(&app));
-        app.apply_project_read(p1.clone(), Ok(p1_read()));
-        assert!(body(&app).contains("END-3"), "{}", body(&app));
-        // Another project's issue changes [3] at once, reading that project.
-        app.follow_project("work", Some(&in_project("END-2", "p2")));
-        assert!(title(&app).contains("· project p2 "), "{}", title(&app));
-        assert!(body(&app).contains("reading…"), "{}", body(&app));
-        let p2 = app.wanted_project().unwrap();
-        app.apply_project_read(p2, Err("work: unavailable".into()));
-        let failed = body(&app);
-        assert!(
-            failed.contains("work: unavailable") && !failed.contains("reading…"),
-            "{failed}"
-        );
-        // A read of [1]'s issue still on its way keeps [3] where it was.
-        app.follow_project("work", None);
-        assert!(title(&app).contains("· project p2 "), "{}", title(&app));
-        // A failed read again keeps what was read, saying it is old.
-        app.follow_project("work", Some(&in_project("END-1", "p1")));
-        app.apply_project_read(p1, Err("work: unavailable".into()));
-        let old = body(&app);
-        assert!(
-            old.contains("as last read: work: unavailable") && old.contains("END-3"),
-            "{old}"
         );
     }
 
@@ -9648,7 +9356,7 @@ mod panels_tests {
         let app = in_panels();
         let top = screen(&app, 160, 46)[0].clone();
         // Tree 4 asks, 7's PR failed and 9 died: the rows say so, not the top.
-        assert_eq!(top.trim(), "Trees   Issues");
+        assert_eq!(top.trim(), "Trees   Projects");
     }
 
     #[test]
@@ -9680,7 +9388,7 @@ mod panels_tests {
             assert!(is_cursors(style), "{style:?}");
             assert!(style.add_modifier.contains(Modifier::BOLD));
         }
-        assert!(!is_cursors(on(0, "Issues")), "{:?}", on(0, "Issues"));
+        assert!(!is_cursors(on(0, "Projects")), "{:?}", on(0, "Projects"));
     }
 
     /// Tree 4 under the cursor, on ANB-41, In Progress and read.
@@ -9877,24 +9585,24 @@ mod panels_tests {
         app.handle_key(key('r'));
         app.handle_key(key('j'));
         assert_eq!(app.shown_issue().unwrap().id, "ANB-77");
-        assert_eq!(app.handle_key(key('p')), Outcome::Continue);
+        assert_eq!(app.handle_key(key('P')), Outcome::Continue);
         let said = app.message.clone().unwrap_or_default();
         assert_eq!(
             said,
-            "ANB-77 waits on ANB-41 (In Development): p again to pick it up anyway"
+            "ANB-77 waits on ANB-41 (In Development): P again to pick it up anyway"
         );
         // Another key between them, and the next p warns again.
         app.handle_key(key('g'));
         app.handle_key(key('j'));
-        assert_eq!(app.handle_key(key('p')), Outcome::Continue);
+        assert_eq!(app.handle_key(key('P')), Outcome::Continue);
         assert!(app.picking.is_empty(), "warned again, not picked");
-        assert!(matches!(app.handle_key(key('p')), Outcome::Queue(_)));
+        assert!(matches!(app.handle_key(key('P')), Outcome::Queue(_)));
         assert!(app.picking.contains("ANB-77"));
         // ANB-78 waits on ANB-60, which no one has begun.
         app.handle_key(key('j'));
         assert_eq!(app.shown_issue().unwrap().id, "ANB-78");
         for _ in 0..3 {
-            assert_eq!(app.handle_key(key('p')), Outcome::Continue);
+            assert_eq!(app.handle_key(key('P')), Outcome::Continue);
         }
         let said = app.message.clone().unwrap_or_default();
         assert_eq!(said, "ANB-78 waits on ANB-60; pick that up first");
@@ -9919,6 +9627,23 @@ mod panels_tests {
         assert_eq!(app.listing, Listing::Ranked);
         super::click_tests::click_on(&mut app, 160, 46, " In flight 1 ");
         assert_eq!(app.listing, Listing::InFlight);
+    }
+
+    #[test]
+    fn a_click_on_an_issue_in_flight_shows_it_with_the_keys_that_change_it() {
+        let mut app = ranked();
+        super::click_tests::click_on(&mut app, 160, 46, "tree 4 ANB-41");
+        assert_eq!(app.listing, Listing::InFlight);
+        assert_eq!(app.shown_issue().unwrap().id, "ANB-41");
+        assert!(app.is_window_focused && app.shown_tab() == WindowTab::Issue);
+        let hints: Vec<&str> = panel_keys(&app).iter().map(|(_, does)| *does).collect();
+        assert!(hints.starts_with(&["status", "assign", "priority", "project"]));
+        for key in ['s', 'a', 'p', 'v'] {
+            app.handle_key(ratatui::crossterm::event::KeyEvent::from(KeyCode::Char(
+                key,
+            )));
+            assert!(app.issue_pick.take().is_some(), "{key}: {:?}", app.message);
+        }
     }
 
     #[test]
@@ -10302,7 +10027,12 @@ mod panels_tests {
             app.panel = panel;
             let bar = screen(&app, 250, 45).pop().unwrap();
             assert!(bar.contains("  ^P menu  ? keys "), "{bar}");
-            // Those two alone, between the panel and the workspace.
+            // Those two alone, between the panel and the workspace, but on
+            // [3], where what changes its issue comes first.
+            if panel == Panel::Issues && app.shown_issue().is_some() {
+                assert!(bar.contains(" s status  a assign  p priority  v project "));
+                continue;
+            }
             let words: Vec<&str> = bar.split_whitespace().skip(2).collect();
             assert_eq!(words, ["^P", "menu", "?", "keys", "treetop"], "{bar}");
         }

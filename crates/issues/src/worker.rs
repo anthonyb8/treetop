@@ -2,18 +2,24 @@
 //! never waits on the network. Of the lists and details asked for while one
 //! was running, only the latest of each is read; the others are stale.
 //! Images are fetched and decoded on a second thread, so a large one never
-//! holds a list up.
+//! holds a list up, and a roadmap or a search by subject, which take several
+//! requests or a model, each on one of its own.
 
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 
 use image::DynamicImage;
-use linear::{Change, Comment, Detail, Issue, NewIssue, Team};
+use linear::{Change, Comment, Detail, Issue, NewIssue, Roadmap, Team};
 
 use crate::Filters;
 use crate::backend::Backend;
 use crate::form::Form;
+
+/// Which of the issues given are about a subject, the closest first, by id
+/// with why, or why it cannot say. The program around the screen has it.
+pub type Finder =
+    Arc<dyn Fn(&str, &[Issue]) -> Result<Vec<(String, String)>, String> + Send + Sync>;
 
 pub(crate) enum Request {
     List {
@@ -27,6 +33,16 @@ pub(crate) enum Request {
     },
     Team {
         source: usize,
+    },
+    Roadmap {
+        source: usize,
+    },
+    /// Look through every issue for those about `subject`.
+    Related {
+        source: usize,
+        seq: u64,
+        subject: String,
+        finder: Finder,
     },
     /// Change the issue, which looked like `before` until it was changed on
     /// screen, in `form` when it was written in one.
@@ -68,6 +84,8 @@ impl Request {
             Request::List { .. } => Some(0),
             Request::Detail { .. } => Some(1),
             Request::Team { .. }
+            | Request::Roadmap { .. }
+            | Request::Related { .. }
             | Request::Image { .. }
             | Request::Update { .. }
             | Request::UpdateMany { .. }
@@ -91,6 +109,16 @@ pub(crate) enum Reply {
     Team {
         source: usize,
         result: Result<Option<Arc<Team>>, String>,
+    },
+    Roadmap {
+        source: usize,
+        result: Result<Option<Roadmap>, String>,
+    },
+    /// The issues about the subject, the closest first, each with why.
+    Related {
+        source: usize,
+        seq: u64,
+        result: Result<Vec<(Issue, String)>, String>,
     },
     Updated {
         source: usize,
@@ -124,9 +152,32 @@ pub(crate) enum Reply {
 }
 
 pub(crate) struct Worker {
+    backends: Vec<Arc<dyn Backend>>,
+    answers: Sender<Reply>,
     requests: Sender<Request>,
     images: Sender<Request>,
     pub(crate) replies: Receiver<Reply>,
+}
+
+/// The issues of `backend` that `finder` says are about `subject`.
+fn related(
+    backend: &dyn Backend,
+    subject: &str,
+    finder: &Finder,
+) -> Result<Vec<(Issue, String)>, String> {
+    let mut issues = backend.every()?;
+    if issues.is_empty() {
+        return Ok(Vec::new());
+    }
+    let found = finder(subject, &issues)?;
+    // An id the model made up, or gave twice, finds nothing to take.
+    Ok(found
+        .into_iter()
+        .filter_map(|(id, why)| {
+            let at = issues.iter().position(|i| i.id == id)?;
+            Some((issues.remove(at), why))
+        })
+        .collect())
 }
 
 fn run(backends: &[Arc<dyn Backend>], request: Request) -> Option<Reply> {
@@ -148,6 +199,20 @@ fn run(backends: &[Arc<dyn Backend>], request: Request) -> Option<Reply> {
         Request::Team { source } => Reply::Team {
             source,
             result: backends.get(source)?.team(),
+        },
+        Request::Roadmap { source } => Reply::Roadmap {
+            source,
+            result: backends.get(source)?.roadmap(),
+        },
+        Request::Related {
+            source,
+            seq,
+            subject,
+            finder,
+        } => Reply::Related {
+            source,
+            seq,
+            result: related(&**backends.get(source)?, &subject, &finder),
         },
         Request::Update {
             source,
@@ -203,6 +268,7 @@ impl Worker {
         let (images, image_queue) = mpsc::channel::<Request>();
         let image_backends = backends.clone();
         let image_replies = replies_tx.clone();
+        let (own, answers) = (backends.clone(), replies_tx.clone());
         thread::spawn(move || {
             while let Ok(request) = image_queue.recv() {
                 if let Some(reply) = run(&image_backends, request)
@@ -236,6 +302,8 @@ impl Worker {
             }
         });
         Worker {
+            backends: own,
+            answers,
             requests,
             images,
             replies,
@@ -245,6 +313,15 @@ impl Worker {
     pub(crate) fn send(&self, request: Request) {
         let queue = match request {
             Request::Image { .. } => &self.images,
+            Request::Roadmap { .. } | Request::Related { .. } => {
+                let (backends, answers) = (self.backends.clone(), self.answers.clone());
+                thread::spawn(move || {
+                    if let Some(reply) = run(&backends, request) {
+                        let _ = answers.send(reply);
+                    }
+                });
+                return;
+            }
             _ => &self.requests,
         };
         let _ = queue.send(request);

@@ -5,6 +5,9 @@ use serde_json::{Map, Value, json};
 /// The assignee that asks for issues assigned to nobody.
 pub const UNASSIGNED: &str = "unassigned";
 
+/// The project that asks for issues in no project.
+pub const NO_PROJECT: &str = "none";
+
 /// The state that asks for issues in any state, done and canceled too.
 pub const ANY_STATE: &str = "any";
 
@@ -50,8 +53,11 @@ pub struct Filter {
     /// A state's name, ANY_STATE or NOT_STARTED; without one, only open issues are
     /// listed.
     pub state: Option<String>,
-    /// Part of a project's name.
+    /// Part of a project's name, or NO_PROJECT.
     pub project: Option<String>,
+    /// One project, by Linear's id, whatever `project` says: another's name
+    /// may hold its own.
+    pub project_id: Option<String>,
     /// `current` for the active cycle, else a cycle number.
     pub cycle: Option<String>,
     /// Words to search for: each in the title, or an issue's number, as
@@ -111,11 +117,15 @@ impl Filter {
                 json!({ "type": { "nin": ["completed", "canceled", "duplicate"] } }),
             ),
         };
-        if let Some(project) = &self.project {
-            out.insert(
-                "project".into(),
-                json!({ "name": { "containsIgnoreCase": project } }),
-            );
+        if let Some(id) = &self.project_id {
+            out.insert("project".into(), json!({ "id": { "eq": id } }));
+        } else if let Some(project) = &self.project {
+            let filter = if project.eq_ignore_ascii_case(NO_PROJECT) {
+                json!({ "null": true })
+            } else {
+                json!({ "name": { "containsIgnoreCase": project } })
+            };
+            out.insert("project".into(), filter);
         }
         match self.cycle.as_deref() {
             Some("current") => {
@@ -171,6 +181,7 @@ mod tests {
             label: Some("Bug".into()),
             state: Some("In Review".into()),
             project: Some("checkout".into()),
+            project_id: None,
             cycle: Some("current".into()),
             query: Some(" login END-12 ".into()),
         }
@@ -228,6 +239,25 @@ mod tests {
         }
         .to_value(None);
         assert_eq!(numbered["cycle"], json!({ "number": { "eq": 12 } }));
+    }
+
+    #[test]
+    fn one_project_is_asked_for_by_id_and_none_as_no_project() {
+        let project = |project: &str, id: Option<&str>| {
+            Filter {
+                project: Some(project.into()),
+                project_id: id.map(str::to_string),
+                ..Filter::default()
+            }
+            .to_value(None)["project"]
+                .clone()
+        };
+        assert_eq!(project("Auth", Some("p1")), json!({ "id": { "eq": "p1" } }));
+        assert_eq!(project("None", None), json!({ "null": true }));
+        assert_eq!(
+            project("auth", None),
+            json!({ "name": { "containsIgnoreCase": "auth" } })
+        );
     }
 
     #[test]

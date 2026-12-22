@@ -12,6 +12,7 @@
 mod edit;
 mod filter;
 mod model;
+mod roadmap;
 
 use std::collections::HashMap;
 use std::fmt;
@@ -21,8 +22,9 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 pub use edit::{Change, NewIssue};
-pub use filter::{ANY_STATE, Filter, ME, NOT_STARTED, UNASSIGNED, priority};
+pub use filter::{ANY_STATE, Filter, ME, NO_PROJECT, NOT_STARTED, UNASSIGNED, priority};
 pub use model::{Comment, Cycle, Detail, Issue, Link, Named, Project, Standing, State, Team};
+pub use roadmap::{RoadIssue, RoadProject, Roadmap, Sprint};
 
 use model::{ISSUE_FIELDS, PROJECT_FIELDS, RawIssue, RawStanding, RawTeam, STANDING_FIELDS};
 
@@ -31,8 +33,11 @@ const API: &str = "https://api.linear.app/graphql";
 /// How long one request gets, connecting included.
 const LIMIT: Duration = Duration::from_secs(10);
 
-/// Issues one list returns, the most recently updated first.
+/// Issues one request lists, the most recently updated first.
 const PAGE: usize = 100;
+
+/// The most requests spent on one list, so a huge team still answers.
+const PAGES: usize = 10;
 
 /// The most issues whose standing one request reads.
 const STANDINGS: usize = 50;
@@ -126,17 +131,50 @@ impl Client {
         reply(text.as_bytes())
     }
 
-    /// The team's issues `filter` asks for, the most recently updated first.
+    /// The team's issues `filter` asks for, the most recently updated first:
+    /// all of them for one project or a sprint, which is looked at as a
+    /// whole, else the first PAGE.
     pub fn issues(&self, team: Option<&str>, filter: &Filter) -> Result<Vec<Issue>, Error> {
+        let is_whole = filter.project_id.is_some() || filter.cycle.is_some();
+        self.issue_pages(team, filter, if is_whole { PAGES } else { 1 })
+    }
+
+    /// The team's issues in any state, done ones too, the most recently
+    /// updated first: PAGES lists of them at most.
+    pub fn every_issue(&self, team: Option<&str>) -> Result<Vec<Issue>, Error> {
+        let filter = Filter {
+            state: Some(ANY_STATE.to_string()),
+            ..Filter::default()
+        };
+        self.issue_pages(team, &filter, PAGES)
+    }
+
+    /// Up to `pages` lists of the issues `filter` asks for.
+    fn issue_pages(
+        &self,
+        team: Option<&str>,
+        filter: &Filter,
+        pages: usize,
+    ) -> Result<Vec<Issue>, Error> {
         let query = format!(
-            "query($filter: IssueFilter, $first: Int) {{ issues(filter: $filter, first: $first, \
-             orderBy: updatedAt) {{ nodes {{ {ISSUE_FIELDS} }} }} }}"
+            "query($filter: IssueFilter, $first: Int, $after: String) {{ issues(filter: $filter, \
+             first: $first, after: $after, orderBy: updatedAt) {{ nodes {{ {ISSUE_FIELDS} }} \
+             pageInfo {{ hasNextPage endCursor }} }} }}"
         );
-        let data = self.query(
-            &query,
-            json!({ "filter": filter.to_value(team), "first": PAGE }),
-        )?;
-        issues_in(&data)
+        let mut found = Vec::new();
+        let mut after: Option<String> = None;
+        for _ in 0..pages {
+            let data = self.query(
+                &query,
+                json!({ "filter": filter.to_value(team), "first": PAGE, "after": after }),
+            )?;
+            found.extend(issues_in(&data)?);
+            after = roadmap::next_page(&data);
+            if after.is_none() {
+                break;
+            }
+        }
+        Ok(found)
     }
 
     /// One issue, by its id or uuid, with its description, comments, and the
@@ -885,6 +923,7 @@ mod tests {
             label: Some("Bug".into()),
             state: Some("Todo".into()),
             project: Some("x".into()),
+            project_id: None,
             cycle: Some("current".into()),
             query: Some("login END-12".into()),
         };

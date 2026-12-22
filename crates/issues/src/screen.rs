@@ -21,15 +21,16 @@ use crate::keys::{Command, Keys};
 use crate::panel::{self, ROWS};
 use crate::picker::{self, Picked, Picker};
 use crate::picture::Gallery;
+use crate::roadmap::{self, Road};
 use crate::targets::{self, Target};
 use crate::views::{self, Group, View};
-use crate::worker::{Reply, Request, Worker};
+use crate::worker::{Finder, Reply, Request, Worker};
 
 /// How long typing in the search rests before Linear is asked too.
 const SEARCH_REST: Duration = Duration::from_millis(350);
 
 /// How old a list may get on screen before it is read again.
-const STALE: Duration = Duration::from_secs(60);
+pub(crate) const STALE: Duration = Duration::from_secs(60);
 
 /// What a key asks the program around the screen to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,34 +48,30 @@ pub enum Action {
     /// Ask the program's assistant something, about what this says is on
     /// screen.
     Ask(String),
-    /// Put an agent on issue `id`, from [3], the program's project panel,
-    /// which knows whether anything holds it up.
-    PickFromProject(String),
     /// Show the program's keys: on the panels its help lists the screen's
     /// with its own.
     Help,
 }
 
 /// What fills the screen: the list, with the issue under the cursor
-/// below it, or one issue, whole, to read. On the panels both show, and it
-/// says which has the keys: [2] the list, [1] the issue, or [3] the
-/// project of the issue in [1], which the program draws.
+/// below it, or one issue, whole, to read. On the panels [1] is the list or
+/// the issue, and [2] beside it the projects to move between.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Focus {
     List,
     Issue,
-    Project,
+    Side,
 }
 
 pub struct Screen {
-    backends: Vec<Arc<dyn Backend>>,
+    pub(crate) backends: Vec<Arc<dyn Backend>>,
     /// Where its commands are.
     pub(crate) keys: Keys,
-    worker: Worker,
+    pub(crate) worker: Worker,
     /// The source on screen, an index into `backends`.
     pub(crate) source: usize,
     /// The issues as the source listed them.
-    all: Vec<Issue>,
+    pub(crate) all: Vec<Issue>,
     /// The issues on screen: the listed ones the search keeps, grouped.
     pub(crate) issues: Vec<Issue>,
     pub(crate) selected: usize,
@@ -112,21 +109,36 @@ pub struct Screen {
     pub(crate) preview_height: Cell<u16>,
     /// Where the preview was last drawn, so the wheel over it scrolls it.
     pub(crate) preview_area: Cell<Rect>,
-    /// The screen is drawn on the panels: the list in [2], the issue under
-    /// the cursor whole in [1], the digits moving the keys between them.
+    /// The screen is drawn on the panels: the list or an issue in [1], the
+    /// projects in [2], the digits moving the keys between them.
     pub(crate) is_panels: bool,
-    /// Where [1]'s text was last drawn on the panels, so the wheel over it
-    /// scrolls it from the list.
-    pub(crate) issue_area: Cell<Rect>,
-    /// [3]'s rows on the panels, by issue id, as the program lists them,
-    /// and the one its cursor is on.
-    project: Vec<String>,
-    project_at: usize,
-    /// The issue in [1] was shown from [3], which Esc goes back to.
-    pub(crate) is_from_project: bool,
+    /// The roadmap is what the source opens on, until its list is asked for.
+    pub(crate) is_at_roadmap: bool,
+    /// Each source's roadmap.
+    pub(crate) roads: HashMap<usize, Road>,
+    /// The roadmap's panel with the keys, and where the cursors of its
+    /// projects, its team and the panel beside the list are.
+    pub(crate) road_panel: roadmap::Panel,
+    pub(crate) road_at: usize,
+    /// How many rows of the list beside the roadmap are under its last one
+    /// drawn.
+    pub(crate) list_below: Cell<usize>,
+    /// Today, in days since the epoch.
+    pub(crate) today: fn() -> i64,
+    pub(crate) person_at: usize,
+    pub(crate) side_at: usize,
+    /// Where the roadmap's rows, or those beside the list, were drawn last.
+    pub(crate) road_hits: RefCell<Vec<(Rect, roadmap::Hit)>>,
+    /// Finds the issues about a subject, where the program can.
+    finder: Option<Finder>,
+    /// The list is of the issues about a subject, or they are being looked
+    /// for while it stays as it was.
+    pub(crate) related: Option<Related>,
     /// The issues opened from the open one's links, by id, the one on
     /// screen last; Esc goes back along them.
     pub(crate) trail: Vec<String>,
+    /// The open issue was opened from the roadmap, where Esc goes back to.
+    pub(crate) is_from_roadmap: bool,
     /// The link or image of the open issue Tab is on, an index into
     /// `targets`.
     pub(crate) target: Option<usize>,
@@ -176,6 +188,15 @@ pub struct Screen {
     loaded_at: Option<Instant>,
 }
 
+/// A search for the issues about a subject.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Related {
+    pub(crate) subject: String,
+    pub(crate) is_reading: bool,
+    /// Why each issue found is about it, by id.
+    pub(crate) why: HashMap<String, String>,
+}
+
 impl Screen {
     /// The screen over `backends`, showing the one at `source` first, its
     /// list already on its way, with `extra` views after the built-in ones.
@@ -198,6 +219,16 @@ impl Screen {
     pub fn with_keys(mut self, keys: Keys) -> Self {
         self.keys = keys;
         self
+    }
+
+    /// The screen with `finder` to look for the issues about a subject.
+    pub fn with_finder(mut self, finder: Finder) -> Self {
+        self.finder = Some(finder);
+        self
+    }
+
+    pub(crate) fn has_finder(&self) -> bool {
+        self.finder.is_some()
     }
 
     /// The screen, nothing asked for yet.
@@ -230,12 +261,20 @@ impl Screen {
             preview_height: Cell::new(0),
             preview_area: Cell::new(Rect::default()),
             is_panels: false,
-            issue_area: Cell::new(Rect::default()),
-            project: Vec::new(),
-            project_at: 0,
-            is_from_project: false,
+            is_at_roadmap: false,
+            roads: HashMap::new(),
+            road_panel: roadmap::Panel::Projects,
+            road_at: 0,
+            list_below: Cell::new(0),
+            today: roadmap::today,
+            person_at: 0,
+            side_at: 0,
+            road_hits: RefCell::new(Vec::new()),
+            finder: None,
+            related: None,
             view_height: Cell::new(0),
             trail: Vec::new(),
+            is_from_roadmap: false,
             target: None,
             viewer: None,
             placed: RefCell::new(Vec::new()),
@@ -295,9 +334,9 @@ impl Screen {
     /// the program says which, since it lays the panels out.
     pub fn set_panels(&mut self, is_panels: bool) {
         self.is_panels = is_panels;
-        // Off the panels there is no [3] to have the keys.
-        if !is_panels && self.focus == Focus::Project {
-            self.give_list_keys();
+        // Off the panels there is no [2] to have the keys.
+        if !is_panels && self.focus == Focus::Side {
+            self.focus = Focus::List;
         }
     }
 
@@ -306,29 +345,16 @@ impl Screen {
         self.focus == Focus::Issue
     }
 
-    /// [3]'s rows, by issue id, from the next key on: the program reads
-    /// the project and draws [3], and the screen moves its cursor.
-    pub fn set_project(&mut self, ids: Vec<String>) {
-        self.project = ids;
-        self.project_at = self.project_at.min(self.project.len().saturating_sub(1));
-    }
-
-    /// [3] has the keys on the panels, and the row its cursor is on.
-    pub fn project_cursor(&self) -> Option<usize> {
-        (self.focus == Focus::Project).then_some(self.project_at)
-    }
-
-    /// The issue on screen is drawn whole, with its images: opened, or in
-    /// [1] beside the list.
-    fn shows_issue_whole(&self) -> bool {
-        self.focus == Focus::Issue || self.is_panels
+    /// The panel beside the list has the keys.
+    pub fn is_beside(&self) -> bool {
+        self.focus == Focus::Side
     }
 
     /// Whether the screen needs to know how the terminal draws images: an
     /// open issue has some, and it has not asked yet.
     pub fn wants_terminal_asked(&self) -> bool {
         !self.gallery.has_asked_terminal()
-            && self.shows_issue_whole()
+            && self.is_reading()
             && self
                 .targets()
                 .iter()
@@ -354,8 +380,8 @@ impl Screen {
                 || (self.panel.is_none() && self.search.is_none() && !self.is_help))
     }
 
-    /// The id of the issue on screen: the last one opened from a link or
-    /// shown from [3], else the one under the cursor.
+    /// The id of the issue on screen: the last one opened from a link, else
+    /// the one under the cursor.
     pub fn viewed_id(&self) -> Option<&str> {
         match self.trail.last() {
             Some(id) => Some(id),
@@ -382,22 +408,9 @@ impl Screen {
             .or_else(|| self.details.get(id).map(|d| &d.issue))
     }
 
-    /// A page of what the list scrolls beside it, less a row kept in view:
-    /// [1] on the panels, the preview under the list off them.
+    /// A page of the preview under the list, less a row kept in view.
     fn preview_page(&self) -> i32 {
-        let height = if self.is_panels {
-            self.view_height.get()
-        } else {
-            self.preview_height.get()
-        };
-        i32::from(height.saturating_sub(1).max(1))
-    }
-
-    /// The issue [1] shows is one opened from a link or [3] that is not read
-    /// yet: `current()` is None only until it lands, not because nothing is
-    /// under the cursor.
-    pub fn is_issue_unread(&self) -> bool {
-        self.trail.last().is_some() && self.current().is_none()
+        i32::from(self.preview_height.get().saturating_sub(1).max(1))
     }
 
     /// The detail of the issue on screen, if it has been read since the
@@ -433,7 +446,8 @@ impl Screen {
     }
 
     /// Asks for the list again, and the team when it is not known yet.
-    fn load(&mut self) {
+    pub(crate) fn load(&mut self) {
+        self.related = None;
         if self.backends.is_empty() {
             self.error =
                 Some("no issue source: add an [issues.<name>] table to config.toml".into());
@@ -456,7 +470,7 @@ impl Screen {
     /// Called as the screen comes on: lists again when the list on screen is
     /// old.
     pub fn open(&mut self) {
-        if self.loaded_at.is_some_and(|at| at.elapsed() >= STALE) {
+        if self.related.is_none() && self.loaded_at.is_some_and(|at| at.elapsed() >= STALE) {
             self.load();
         }
     }
@@ -465,7 +479,7 @@ impl Screen {
     /// once it rests there, and lists again when the list grows old. Returns
     /// whether anything on screen changed.
     pub fn poll(&mut self) -> bool {
-        let mut changed = false;
+        let mut changed = self.want_roadmap();
         while let Ok(reply) = self.worker.replies.try_recv() {
             changed = true;
             self.take(reply);
@@ -485,7 +499,7 @@ impl Screen {
                 id: viewed.0,
             });
         }
-        if self.shows_issue_whole() {
+        if self.is_reading() {
             for target in self.targets() {
                 if let Target::Image { url, .. } = target
                     && self.gallery.want(&url)
@@ -505,7 +519,11 @@ impl Screen {
             self.send_search();
             changed = true;
         }
-        if !self.is_loading && self.loaded_at.is_some_and(|at| at.elapsed() >= STALE) {
+        // What was found about a subject stays until it is left.
+        if !self.is_loading
+            && self.related.is_none()
+            && self.loaded_at.is_some_and(|at| at.elapsed() >= STALE)
+        {
             self.load();
             changed = true;
         }
@@ -531,6 +549,19 @@ impl Screen {
                         self.error = None;
                     }
                     Err(err) => self.error = Some(format!("{}: {err}", self.source_name())),
+                }
+            }
+            Reply::Roadmap { source, result } => {
+                self.take_roadmap(source, result);
+                self.point_side();
+            }
+            Reply::Related {
+                source,
+                seq,
+                result,
+            } => {
+                if source == self.source && seq == self.seq {
+                    self.take_related(result);
                 }
             }
             Reply::Detail { source, id, result } => {
@@ -569,6 +600,7 @@ impl Screen {
                 form,
                 result,
             } => {
+                self.outdate_roadmap(source);
                 if source != self.source {
                     return;
                 }
@@ -590,6 +622,7 @@ impl Screen {
                 before,
                 result,
             } => {
+                self.outdate_roadmap(source);
                 if source != self.source {
                     return;
                 }
@@ -621,6 +654,7 @@ impl Screen {
                 result,
             } => match result {
                 Ok(issue) if source == self.source => {
+                    self.outdate_roadmap(source);
                     self.message = Some(format!("created {}", issue.id));
                     let id = issue.id.clone();
                     self.all.insert(0, *issue);
@@ -1057,8 +1091,82 @@ impl Screen {
         }
     }
 
+    /// Looks for the issues about what was typed, whatever words they use;
+    /// those with its words stay listed meanwhile.
+    fn find_related(&mut self) {
+        let Some(finder) = self.finder.clone() else {
+            return;
+        };
+        self.send_search();
+        let Some(subject) = self.search.take().map(|s| s.trim().to_string()) else {
+            return;
+        };
+        self.search_at = None;
+        if subject.is_empty() {
+            return;
+        }
+        self.related = Some(Related {
+            subject: subject.clone(),
+            is_reading: true,
+            why: HashMap::new(),
+        });
+        self.worker.send(Request::Related {
+            source: self.source,
+            seq: self.seq,
+            subject,
+            finder,
+        });
+    }
+
+    /// Lists what was found about the subject, the closest first, then those
+    /// with its words that were not; the list stays when none was.
+    fn take_related(&mut self, result: Result<Vec<(Issue, String)>, String>) {
+        let Some(related) = self.related.as_mut().filter(|r| r.is_reading) else {
+            return;
+        };
+        related.is_reading = false;
+        let found = match result {
+            Ok(found) if !found.is_empty() => found,
+            Ok(_) => {
+                self.message = Some(format!("nothing is about “{}”", related.subject));
+                self.related = None;
+                return;
+            }
+            Err(why) => {
+                self.message = Some(format!("could not look for related issues: {why}"));
+                self.related = None;
+                return;
+            }
+        };
+        let mut all = Vec::new();
+        for (issue, why) in found {
+            related.why.insert(issue.id.clone(), why);
+            all.push(issue);
+        }
+        for issue in std::mem::take(&mut self.issues) {
+            if !related.why.contains_key(&issue.id) {
+                related
+                    .why
+                    .insert(issue.id.clone(), "has these words".into());
+                all.push(issue);
+            }
+        }
+        self.all = all;
+        // Found by meaning, not by the words, which would drop them again.
+        self.filters.query = None;
+        self.group = Group::None;
+        self.view = None;
+        self.error = None;
+        // A list still on its way is no longer wanted.
+        self.seq += 1;
+        self.is_loading = false;
+        self.selected = 0;
+        self.narrow();
+        self.selected = 0;
+    }
+
     /// Keys while the search is being typed: it narrows the list as it
-    /// goes; Enter keeps it, Esc clears it.
+    /// goes; Enter keeps it, Tab looks for what is about it, Esc clears it.
     fn on_search(&mut self, key: KeyEvent) {
         let Some(text) = &mut self.search else {
             return;
@@ -1079,6 +1187,7 @@ impl Screen {
                 self.narrow();
                 return;
             }
+            KeyCode::Tab => return self.find_related(),
             KeyCode::Down => return self.move_by(1),
             KeyCode::Up => return self.move_by(-1),
             KeyCode::Backspace => {
@@ -1140,11 +1249,14 @@ impl Screen {
 
     /// Orders the list into its groups, keeping each group in Linear's
     /// order.
-    fn arrange(&mut self) {
+    pub(crate) fn arrange(&mut self) {
         let team = self.teams.get(&self.source).cloned();
         let group = self.group;
         self.issues
             .sort_by_cached_key(|issue| views::place(issue, group, team.as_deref()));
+        if group == Group::Progress {
+            self.arrange_by_progress();
+        }
         // Done, cancelled and duplicate issues are rarely wanted, so their
         // groups come folded, as Linear folds them, until opened by hand.
         if let (Group::Status, Some(team)) = (group, team) {
@@ -1159,14 +1271,51 @@ impl Screen {
         }
     }
 
+    /// Linear's type for an issue's status: the team's word, or what the
+    /// roadmap read, until the team is.
+    pub(crate) fn kind_of(&self, issue: &Issue) -> String {
+        let states = self.teams.get(&self.source).map(|team| &team.states);
+        let state = states
+            .into_iter()
+            .flatten()
+            .find(|s| Some(&s.id) == issue.state_id.as_ref());
+        match state {
+            Some(state) => state.kind.clone(),
+            None => self.road_kind(&issue.id).unwrap_or_default(),
+        }
+    }
+
+    /// Orders the list by progress, whose finished groups come folded.
+    fn arrange_by_progress(&mut self) {
+        let mut issues = std::mem::take(&mut self.issues);
+        issues.sort_by_cached_key(|i| {
+            views::urgency_order(&self.kind_of(i), &i.state, i.priority, &i.updated_at)
+        });
+        self.issues = issues;
+        for group in views::OVER {
+            if !self.opened.contains(group) {
+                self.folded.insert(group.to_string());
+            }
+        }
+    }
+
+    /// Where an issue's group is, and its heading.
+    fn place(&self, issue: &Issue) -> (usize, String) {
+        if self.group == Group::Progress {
+            let (at, heading) = views::progress(&self.kind_of(issue), &issue.state);
+            return (at, heading.to_string());
+        }
+        let team = self.teams.get(&self.source).map(Arc::as_ref);
+        views::place(issue, self.group, team)
+    }
+
     /// The heading the issue at `at` starts, when it is the first of its
     /// group.
     pub(crate) fn heading(&self, at: usize) -> Option<String> {
         if self.group == Group::None {
             return None;
         }
-        let team = self.teams.get(&self.source).map(Arc::as_ref);
-        let place = |i: &Issue| views::place(i, self.group, team);
+        let place = |i: &Issue| self.place(i);
         let this = place(self.issues.get(at)?);
         let is_first = at == 0 || self.issues.get(at - 1).map(place) != Some(this.clone());
         is_first.then_some(this.1)
@@ -1177,8 +1326,7 @@ impl Screen {
         if self.group == Group::None {
             return None;
         }
-        let team = self.teams.get(&self.source).map(Arc::as_ref);
-        Some(views::place(self.issues.get(at)?, self.group, team).1)
+        Some(self.place(self.issues.get(at)?).1)
     }
 
     /// Issue `at` is in a folded group, which shows only its heading.
@@ -1194,7 +1342,7 @@ impl Screen {
     }
 
     /// Folds the group under the cursor to its heading, or unfolds it.
-    fn toggle_fold(&mut self) {
+    pub(crate) fn toggle_fold(&mut self) {
         let Some(group) = self.group_of(self.selected) else {
             self.message = Some(self.how_to_fold(Command::Fold, "folds a group"));
             return;
@@ -1239,13 +1387,11 @@ impl Screen {
     }
 
     /// Scrolls the preview below the list `delta` rows, within what it
-    /// holds, so an issue is read without opening it; on the panels, [1].
+    /// holds, so an issue is read without opening it; on the panels, which
+    /// have none, moves through the list.
     fn scroll_preview(&mut self, delta: i32) {
         if self.is_panels {
-            let max = i32::from(self.max_scroll.get());
-            let to = (i32::from(self.scroll) + delta).clamp(0, max);
-            self.scroll = u16::try_from(to).unwrap_or(0);
-            return;
+            return self.move_by(isize::try_from(delta).unwrap_or(0));
         }
         let Some(id) = self.current().map(|i| i.id.clone()) else {
             return;
@@ -1327,7 +1473,7 @@ impl Screen {
 
     /// Shows the next source, as `]` does, but says why when there is no
     /// other, `w` being the key that has always switched.
-    fn next_source(&mut self) {
+    pub(crate) fn next_source(&mut self) {
         if !self.step_source(1) {
             self.message = Some("one issue source; add another [issues.<name>] to switch".into());
         }
@@ -1335,7 +1481,7 @@ impl Screen {
 
     /// Shows the source `by` along from this one, round from the last to
     /// the first, listing it afresh; false with no other source to show.
-    fn step_source(&mut self, by: isize) -> bool {
+    pub(crate) fn step_source(&mut self, by: isize) -> bool {
         if self.is_without_source && !self.backends.is_empty() {
             self.is_without_source = false;
             self.error = None;
@@ -1352,6 +1498,14 @@ impl Screen {
         self.marked.clear();
         self.all.clear();
         self.issues.clear();
+        self.road_at = 0;
+        self.road_panel = roadmap::Panel::Projects;
+        self.person_at = 0;
+        self.side_at = 0;
+        // A project is one source's own.
+        if self.filters.project_id.take().is_some() {
+            self.filters.project = None;
+        }
         self.details.clear();
         self.asked = None;
         self.selected = 0;
@@ -1360,11 +1514,14 @@ impl Screen {
         true
     }
 
-    fn reload(&mut self) {
+    pub(crate) fn reload(&mut self) {
         if let Some(backend) = self.backends.get(self.source) {
             backend.refresh();
         }
         self.teams.remove(&self.source);
+        if let Some(road) = self.roads.get_mut(&self.source) {
+            road.asked_at = None;
+        }
         self.details.clear();
         self.asked = None;
         self.load();
@@ -1478,8 +1635,11 @@ impl Screen {
         if let Some(at) = self.viewer {
             return self.on_viewer(key, at);
         }
-        if self.focus == Focus::Project {
-            return self.on_project(key);
+        if self.focus == Focus::Side {
+            return self.on_side(key);
+        }
+        if self.is_roadmap() {
+            return self.on_roadmap(key);
         }
         if self.focus == Focus::Issue {
             match key.code {
@@ -1491,12 +1651,8 @@ impl Screen {
                     }
                     return Action::None;
                 }
-                KeyCode::Char('2') if self.is_panels => {
-                    self.give_list_keys();
-                    return Action::None;
-                }
-                KeyCode::Char('3') if self.is_panels => {
-                    self.give_project_keys();
+                KeyCode::Char(digit @ ('1' | '2')) if self.is_panels => {
+                    self.on_digit(digit);
                     return Action::None;
                 }
                 _ => {}
@@ -1541,7 +1697,12 @@ impl Screen {
                 self.message = Some(format!("{} unmarked", issues_said(self.marked.len())));
                 self.marked.clear();
             }
-            KeyCode::Tab | KeyCode::Esc => return Action::Back,
+            KeyCode::Esc if self.related.is_some() => {
+                self.filters.query = None;
+                self.reload_list();
+            }
+            KeyCode::Tab => return Action::Back,
+            KeyCode::Esc => return self.leave_list(),
             KeyCode::Down | KeyCode::Char('j') => self.move_by(1),
             KeyCode::Up | KeyCode::Char('k') => self.move_by(-1),
             KeyCode::Home | KeyCode::Char('g') => self.move_by(isize::MIN),
@@ -1556,9 +1717,7 @@ impl Screen {
             KeyCode::Enter | KeyCode::Right if self.current().is_some() => self.read(),
             // On the panels the digits move the keys between them, as on the
             // program's other screens, and the filters do what views did.
-            KeyCode::Char('1') if self.is_panels && self.current().is_some() => self.read(),
-            KeyCode::Char('3') if self.is_panels => self.give_project_keys(),
-            KeyCode::Char('1'..='9') if self.is_panels => {}
+            KeyCode::Char(digit @ '1'..='9') if self.is_panels => self.on_digit(digit),
             KeyCode::Char(c @ '1'..='9') => {
                 self.show_view(usize::from(c as u8 - b'1'));
             }
@@ -1595,88 +1754,33 @@ impl Screen {
     }
 
     /// Opens the issue under the cursor to read: on the whole screen, or on
-    /// the panels by giving [1] the keys, where it stays as scrolled.
-    fn read(&mut self) {
+    /// the panels in [1] in place of the list.
+    pub(crate) fn read(&mut self) {
         self.focus = Focus::Issue;
         self.is_from_outside = false;
         self.target = None;
-        if !self.is_panels {
-            self.scroll = 0;
-        }
-    }
-
-    /// Gives [2] the keys back on the panels: [1] shows the issue under the
-    /// cursor again, not one opened from a link or from the program.
-    fn give_list_keys(&mut self) {
-        if !self.trail.is_empty() {
-            self.trail.clear();
-            self.scroll = 0;
-        }
-        self.focus = Focus::List;
-        self.is_from_outside = false;
-        self.is_from_project = false;
-        self.target = None;
-    }
-
-    /// Gives [3] the keys on the panels, its cursor on the issue in [1]
-    /// when that is one of its rows.
-    fn give_project_keys(&mut self) {
-        if let Some(at) = self
-            .viewed_id()
-            .and_then(|id| self.project.iter().position(|row| row == id))
-        {
-            self.project_at = at;
-        }
-        self.focus = Focus::Project;
-        self.target = None;
-    }
-
-    /// The keys of [3] on the panels: j and k move its cursor, Enter shows
-    /// the issue it is on in [1], `pick_up` picks that up, and the digits,
-    /// Tab and Esc go where they go from the list.
-    fn on_project(&mut self, key: KeyEvent) -> Action {
-        let last = self.project.len().saturating_sub(1);
-        match key.code {
-            KeyCode::Down | KeyCode::Char('j') => {
-                self.project_at = (self.project_at + 1).min(last);
-            }
-            KeyCode::Up | KeyCode::Char('k') => {
-                self.project_at = self.project_at.saturating_sub(1);
-            }
-            KeyCode::Home | KeyCode::Char('g') => self.project_at = 0,
-            KeyCode::End | KeyCode::Char('G') => self.project_at = last,
-            KeyCode::Enter | KeyCode::Right => {
-                if let Some(id) = self.project.get(self.project_at).cloned() {
-                    self.show_from_project(id);
-                }
-            }
-            KeyCode::Char('1') if self.current().is_some() => self.read(),
-            KeyCode::Char('2') | KeyCode::Esc => self.give_list_keys(),
-            KeyCode::Tab => return Action::Back,
-            _ => match self.keys.command(&key) {
-                Some(Command::PickUp) => {
-                    if let Some(id) = self.project.get(self.project_at) {
-                        return Action::PickFromProject(id.clone());
-                    }
-                }
-                command @ Some(Command::Quit | Command::Help | Command::Ask) => {
-                    return self.on_issue(command);
-                }
-                _ => {}
-            },
-        }
-        Action::None
-    }
-
-    /// Shows issue `id` of [3] in [1], with the keys, whether or not the
-    /// list has it; Esc gives them back to [3], [1] still showing it.
-    fn show_from_project(&mut self, id: String) {
-        self.trail = vec![id];
-        self.is_from_project = true;
-        self.is_from_outside = false;
-        self.focus = Focus::Issue;
         self.scroll = 0;
+    }
+
+    /// A digit on the panels gives the panel of its number the keys: the
+    /// roadmap's two beside the list, or, for a source with none, [2].
+    fn on_digit(&mut self, digit: char) {
+        match digit {
+            '1' if self.is_beside_roadmap() => self.return_to(roadmap::Panel::Projects),
+            '2' if self.is_beside_roadmap() => self.return_to(roadmap::Panel::Sprint),
+            '2' => self.give_side_keys(),
+            _ => {}
+        }
+    }
+
+    /// Gives [2] the keys on the panels, [1] showing the list, and its cursor
+    /// on what is listed.
+    fn give_side_keys(&mut self) {
+        self.trail.clear();
+        self.is_from_outside = false;
         self.target = None;
+        self.focus = Focus::Side;
+        self.point_side();
     }
 
     /// Moves Tab's mark to the next target, `delta` away, round from the
@@ -1733,7 +1837,6 @@ impl Screen {
         self.choosing = Some(what);
         self.focus = Focus::List;
         self.trail.clear();
-        self.is_from_project = false;
         self.viewer = None;
         self.panel = None;
     }
@@ -1744,7 +1847,7 @@ impl Screen {
         self.focus = Focus::Issue;
         self.trail = vec![id.to_string()];
         self.is_from_outside = true;
-        self.is_from_project = false;
+        self.is_from_roadmap = false;
         self.scroll = 0;
         self.target = None;
         self.viewer = None;
@@ -1753,28 +1856,18 @@ impl Screen {
     }
 
     /// Back from the open issue: to the one it was opened from, else the
-    /// list, [3] when shown from there, or the program's own screen when it
-    /// was opened from there.
+    /// list, or the program's own screen when it was opened from there.
     fn back(&mut self) -> Action {
-        // Shown from [3], the issue stays in [1] as [3] takes the keys back.
-        if self.is_from_project && self.trail.len() == 1 {
-            self.focus = Focus::Project;
-            self.target = None;
-            return Action::None;
-        }
         let from = self.trail.pop();
-        // On the panels [1] goes on showing the issue the list is on, as
-        // it was scrolled.
-        if from.is_some() || !self.is_panels {
-            self.scroll = 0;
-        }
+        self.scroll = 0;
         self.target = None;
         if self.is_from_outside && self.trail.is_empty() {
             self.is_from_outside = false;
             self.focus = Focus::List;
             return Action::Back;
         }
-        if from.is_none() {
+        if from.is_none() || self.is_from_roadmap && self.trail.is_empty() {
+            self.is_from_roadmap = false;
             self.focus = Focus::List;
         }
         Action::None
@@ -1820,21 +1913,28 @@ impl Screen {
         if !self.wants_mouse() {
             return Action::None;
         }
-        // On the list the wheel scrolls the preview when over it, [1] on the
-        // panels, and moves through the issues anywhere else; with [3]'s
-        // keys too, [3] taking no mouse of its own. A click on a picture in
-        // [1] shows it on the whole screen, as from inside the issue.
+        // On the list the wheel scrolls the preview when over it, and moves
+        // through the issues anywhere else.
         if self.focus != Focus::Issue {
-            if self.is_panels && mouse.kind == MouseEventKind::Down(MouseButton::Left) {
-                self.open_picture_at(Position::new(mouse.column, mouse.row));
+            if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
+                if self.is_roadmap() || self.is_panels {
+                    self.click(Position::new(mouse.column, mouse.row));
+                }
                 return Action::None;
             }
-            let preview = if self.is_panels {
-                self.issue_area.get()
-            } else {
-                self.preview_area.get()
-            };
-            let is_preview = preview.contains(Position::new(mouse.column, mouse.row));
+            if self.is_roadmap() {
+                match mouse.kind {
+                    MouseEventKind::ScrollDown => self.move_on_roadmap(1),
+                    MouseEventKind::ScrollUp => self.move_on_roadmap(-1),
+                    _ => {}
+                }
+                return Action::None;
+            }
+            let is_preview = !self.is_panels
+                && self
+                    .preview_area
+                    .get()
+                    .contains(Position::new(mouse.column, mouse.row));
             match (mouse.kind, is_preview) {
                 (MouseEventKind::ScrollDown, true) => self.scroll_preview(3),
                 (MouseEventKind::ScrollUp, true) => self.scroll_preview(-3),
@@ -1855,6 +1955,11 @@ impl Screen {
             MouseEventKind::ScrollDown => self.scroll = self.scroll.saturating_add(3).min(max),
             MouseEventKind::ScrollUp => self.scroll = self.scroll.saturating_sub(3),
             MouseEventKind::Down(MouseButton::Left) => {
+                // The panels beside the issue stay in reach.
+                let at = Position::new(mouse.column, mouse.row);
+                if self.is_panels && self.click(at) {
+                    return Action::None;
+                }
                 let at = Position::new(mouse.column, mouse.row);
                 let hit = self
                     .hits
@@ -1872,31 +1977,9 @@ impl Screen {
         Action::None
     }
 
-    /// Shows the picture drawn at `at` in [1] on the whole screen, [1]
-    /// taking the keys so Esc comes back to it.
-    fn open_picture_at(&mut self, at: Position) {
-        let hit = self
-            .hits
-            .borrow()
-            .iter()
-            .find(|(area, _)| area.contains(at))
-            .map(|(_, target)| *target);
-        let Some(target) = hit else {
-            return;
-        };
-        if matches!(
-            self.targets().into_iter().nth(target),
-            Some(Target::Image { .. })
-        ) {
-            self.read();
-            self.target = Some(target);
-            self.viewer = Some(target);
-        }
-    }
-
     /// The commands that act on the issue under the cursor, the same from
     /// the list and from inside the issue.
-    fn on_issue(&mut self, command: Option<Command>) -> Action {
+    pub(crate) fn on_issue(&mut self, command: Option<Command>) -> Action {
         let Some(command) = command else {
             return Action::None;
         };
@@ -1915,6 +1998,7 @@ impl Screen {
             Command::Help if self.is_panels => return Action::Help,
             Command::Help => self.is_help = true,
             Command::Status => self.open_picker(picker::Kind::Status),
+            Command::Priority => self.open_picker(picker::Kind::Priority),
             Command::Labels => self.open_picker(picker::Kind::Labels),
             Command::Assignee => self.open_picker(picker::Kind::Assignee),
             Command::Project => self.open_picker(picker::Kind::Project),
@@ -2138,7 +2222,7 @@ mod tests {
     fn keys_ask_the_program_to_pick_open_go_back_and_quit() {
         let (mut screen, _) = screen();
         assert!(
-            matches!(screen.handle_key(key(KeyCode::Char('p'))), Action::Pick(i) if i.id == "END-1")
+            matches!(screen.handle_key(key(KeyCode::Char('P'))), Action::Pick(i) if i.id == "END-1")
         );
         assert_eq!(
             screen.handle_key(key(KeyCode::Char('o'))),
@@ -2165,7 +2249,7 @@ mod tests {
         screen.handle_key(key(KeyCode::Char('g')));
         assert_eq!(screen.scroll, 0);
         assert!(
-            matches!(screen.handle_key(key(KeyCode::Char('p'))), Action::Pick(i) if i.id == "END-1"),
+            matches!(screen.handle_key(key(KeyCode::Char('P'))), Action::Pick(i) if i.id == "END-1"),
             "and picks it up from inside"
         );
         screen.handle_key(key(KeyCode::Esc));
@@ -2275,7 +2359,7 @@ mod tests {
         let (mut screen, _) = screen();
         screen.choose_issue("the issue tree 4 works on".into());
         assert!(
-            matches!(screen.handle_key(key(KeyCode::Char('p'))), Action::Pick(i) if i.id == "END-1")
+            matches!(screen.handle_key(key(KeyCode::Char('P'))), Action::Pick(i) if i.id == "END-1")
         );
         assert!(screen.choosing.is_none());
         screen.open();
@@ -2483,7 +2567,7 @@ mod tests {
         screen.handle_key(key(KeyCode::Char('z')));
         assert_eq!(screen.current(), None, "a folded group is its heading");
         assert_eq!(
-            screen.handle_key(key(KeyCode::Char('p'))),
+            screen.handle_key(key(KeyCode::Char('P'))),
             Action::None,
             "nothing hidden is picked up"
         );
@@ -2775,8 +2859,8 @@ mod tests {
     fn drawn_on_panels(screen: &Screen, host: &dyn crate::Host) -> (Vec<String>, Vec<String>) {
         use ratatui::Terminal;
         use ratatui::backend::TestBackend;
-        let (list, issue) = (Rect::new(0, 0, 50, 30), Rect::new(50, 0, 70, 30));
-        let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
+        let (list, issue) = (Rect::new(0, 0, 80, 30), Rect::new(80, 0, 70, 30));
+        let mut terminal = Terminal::new(TestBackend::new(150, 30)).unwrap();
         let p = crate::Palette::default();
         terminal
             .draw(|frame| {
@@ -2892,7 +2976,7 @@ mod tests {
         let (list, _) = drawn_on_panels(&screen, &TreeThree);
         let row = row_of(&list, "END-1");
         assert!(row.contains("A very long title"), "{row}");
-        assert!(row.contains("… 3 · no agent "), "{row}");
+        assert!(row.contains("… Anthony        3 · no agent   "), "{row}");
     }
 
     #[test]
@@ -2950,16 +3034,21 @@ mod tests {
         assert!(header.starts_with(" ID "), "{}", list.join("\n"));
         let row = row_of(&list, "END-1");
         assert!(row.starts_with(" END-1"), "{row}");
-        assert!(row.ends_with("3 · no agent "), "{row}");
+        assert!(row.ends_with("3 · no agent   "), "{row}");
     }
 
     #[test]
-    fn on_the_panels_the_list_keeps_four_columns_and_1_shows_the_issue_whole() {
+    fn on_the_panels_the_list_shows_what_a_key_changes_and_the_issue_is_shown_whole() {
         let (mut screen, _) = on_panels(2);
         let (list, issue) = drawn_on_panels(&screen, &TreeFour);
         let header = list.iter().find(|r| r.contains("TITLE")).unwrap();
         let words: Vec<&str> = header.split_whitespace().collect();
-        assert_eq!(words, ["ID", "PRI", "TITLE", "WORK"], "{}", list.join("\n"));
+        assert_eq!(
+            words,
+            ["ID", "PRI", "TITLE", "ASSIGNEE", "WORK"],
+            "{}",
+            list.join("\n")
+        );
         let first = row_of(&list, "END-1");
         assert!(
             first.contains(" urg ") && first.contains("END-1 title"),
@@ -2973,7 +3062,7 @@ mod tests {
             "status    Todo  ·  urgent  ·  Anthony",
             "labels    Bug",
             "project   Panels",
-            "work      nobody yet: p picks it up",
+            "work      nobody yet: P picks it up",
             "line 1",
             "line 2",
         ] {
@@ -2988,124 +3077,146 @@ mod tests {
     }
 
     #[test]
-    fn on_the_panels_enter_and_1_give_1_the_keys_and_2_and_esc_give_them_back() {
-        let (mut screen, fake) = on_panels(2);
-        for (give, back) in [
-            (KeyCode::Enter, KeyCode::Char('2')),
-            (KeyCode::Char('1'), KeyCode::Esc),
-        ] {
-            assert_eq!(screen.handle_key(key(give)), Action::None, "{give:?}");
-            assert!(screen.is_reading(), "{give:?} gives [1] the keys");
-            assert!(
-                matches!(screen.handle_key(key(KeyCode::Char('p'))), Action::Pick(i) if i.id == "END-1"),
-                "p picks the issue up from [1]"
-            );
-            assert_eq!(screen.handle_key(key(back)), Action::None, "{back:?}");
-            assert!(!screen.is_reading(), "{back:?} gives [2] the keys back");
-        }
-        // The digits past [3] are off the list: no view, no new listing.
-        let asked = fake.asked.lock().unwrap().len();
-        for digit in '4'..='9' {
-            assert_eq!(screen.handle_key(key(KeyCode::Char(digit))), Action::None);
-            settle(&mut screen);
-        }
-        assert_eq!(screen.view_name(), "mine");
-        assert_eq!(fake.asked.lock().unwrap().len(), asked);
-        assert_eq!(screen.current().unwrap().id, "END-1");
-        assert!(!screen.is_reading());
-        assert!(
-            matches!(screen.handle_key(key(KeyCode::Char('p'))), Action::Pick(i) if i.id == "END-1"),
-            "p picks the issue up from [2]"
-        );
-    }
-
-    /// ANB-123: `3` gives [3] the keys, its cursor on [1]'s issue; Enter
-    /// shows the issue under it in [1] whether or not [2] lists it, Esc
-    /// comes back to [3] with [1] still on it, and `p` picks up the row.
-    #[test]
-    fn on_the_panels_3_moves_through_the_project_and_enter_shows_its_issue_in_1() {
+    fn on_the_panels_enter_reads_an_issue_in_1_and_2_moves_through_the_projects() {
         let (mut screen, _) = on_panels(2);
-        // END-7 and END-9 are in the project, not on [2]'s list.
-        screen.set_project(vec!["END-7".into(), "END-1".into(), "END-9".into()]);
-        assert_eq!(screen.project_cursor(), None, "[2] has the keys");
-        assert_eq!(screen.handle_key(key(KeyCode::Char('3'))), Action::None);
-        assert_eq!(screen.project_cursor(), Some(1), "on [1]'s issue, END-1");
-        assert!(!screen.is_reading());
-        for (press, at) in [('j', 2), ('j', 2), ('k', 1), ('k', 0), ('k', 0)] {
-            screen.handle_key(key(KeyCode::Char(press)));
-            assert_eq!(screen.project_cursor(), Some(at), "{press}");
-        }
-        assert_eq!(
-            screen.handle_key(key(KeyCode::Char('p'))),
-            Action::PickFromProject("END-7".into())
+        screen.handle_key(key(KeyCode::Enter));
+        assert!(screen.is_reading());
+        assert!(
+            matches!(screen.handle_key(key(KeyCode::Char('P'))), Action::Pick(i) if i.id == "END-1"),
+            "P picks the issue up from its text"
         );
-        assert_eq!(screen.handle_key(key(KeyCode::Enter)), Action::None);
-        assert!(screen.is_reading(), "[1] has the keys");
-        assert_eq!(screen.project_cursor(), None);
-        settle(&mut screen);
-        assert_eq!(screen.current().map(|i| i.id.as_str()), Some("END-7"));
-        let (_, issue) = drawn_on_panels(&screen, &TreeFour);
-        assert!(issue.join("\n").contains("END-7 text"), "{issue:?}");
-        // Esc in [1] goes back to [3], [1] still on END-7 and [2] where it was.
         assert_eq!(screen.handle_key(key(KeyCode::Esc)), Action::None);
-        assert_eq!(screen.project_cursor(), Some(0));
-        assert_eq!(screen.viewed_id(), Some("END-7"));
-        assert_eq!(screen.issues[screen.selected].id, "END-1");
-        // Esc in [3] gives [2] the keys, and [1] its issue again.
-        screen.handle_key(key(KeyCode::Esc));
-        assert_eq!(screen.project_cursor(), None);
-        assert!(!screen.is_reading());
-        assert_eq!(screen.viewed_id(), Some("END-1"));
+        assert!(
+            !screen.is_reading() && !screen.is_beside(),
+            "the list again"
+        );
+        screen.handle_key(key(KeyCode::Char('2')));
+        assert!(screen.is_beside());
+        // From My issues, the list on screen, down to All open.
+        screen.handle_key(key(KeyCode::Char('j')));
+        screen.handle_key(key(KeyCode::Enter));
+        settle(&mut screen);
+        assert!(!screen.filters.mine, "All open lists everyone's");
+        assert!(!screen.is_beside(), "the list has the keys");
+        assert!(
+            matches!(screen.handle_key(key(KeyCode::Char('P'))), Action::Pick(i) if i.id == "END-1"),
+            "P picks the issue up from the list"
+        );
     }
 
     #[test]
-    fn on_the_panels_j_k_and_the_wheel_over_1_scroll_it_while_2_keeps_the_keys() {
+    fn on_the_panels_j_and_the_wheel_scroll_the_open_issue_and_move_on_the_list() {
         let (mut screen, _) = on_panels(80);
-        // The row of [1] "line 10" is on: the issue scrolled up that many.
-        let at = |screen: &Screen| {
-            let (_, issue) = drawn_on_panels(screen, &TreeFour);
-            issue
-                .iter()
-                .position(|r| r.trim() == "line 10")
-                .unwrap_or_else(|| panic!("line 10 is not in [1]:\n{}", issue.join("\n")))
-        };
-        let start = at(&screen);
-        screen.handle_key(key(KeyCode::Char('J')));
-        screen.handle_key(key(KeyCode::Char('J')));
-        assert_eq!(at(&screen), start - 2, "J scrolls [1] a row");
-        screen.handle_key(key(KeyCode::Char('K')));
-        assert_eq!(at(&screen), start - 1, "K back up a row");
-        screen.handle_key(key(KeyCode::PageUp));
-        assert_eq!(at(&screen), start, "no further up than its top");
-        let area = screen.issue_area.get();
-        let wheel = |kind, column, row| MouseEvent {
-            kind,
-            column,
-            row,
+        let wheel = MouseEvent {
+            kind: MouseEventKind::ScrollDown,
+            column: 60,
+            row: 10,
             modifiers: KeyModifiers::NONE,
         };
-        screen.handle_mouse(wheel(MouseEventKind::ScrollDown, area.x + 2, area.y + 2));
-        screen.handle_mouse(wheel(MouseEventKind::ScrollDown, area.x + 2, area.y + 2));
-        assert_eq!(at(&screen), start - 6, "the wheel over [1] scrolls it");
-        // PageDown pages [1] by its own height, less a row kept in view.
-        let before = screen.scroll;
-        screen.handle_key(key(KeyCode::PageDown));
-        let page = screen.view_height.get() - 1;
-        assert!(
-            page > 1 && screen.max_scroll.get() > before + page,
-            "room to page"
-        );
-        assert_eq!(screen.scroll, before + page, "PageDown pages [1]");
-        screen.handle_key(key(KeyCode::PageUp));
-        assert_eq!(screen.scroll, before, "PageUp pages back");
-        assert!(!screen.is_reading(), "[2] keeps the keys");
-        assert_eq!(screen.current().unwrap().id, "END-1", "the cursor stays");
-        screen.handle_mouse(wheel(MouseEventKind::ScrollDown, 3, 3));
+        screen.handle_mouse(wheel);
         assert_eq!(
             screen.current().unwrap().id,
             "END-2",
-            "over the list it moves"
+            "on the list it moves"
         );
+        screen.handle_key(key(KeyCode::Char('k')));
+        screen.handle_key(key(KeyCode::Enter));
+        settle(&mut screen);
+        drawn_on_panels(&screen, &TreeFour);
+        screen.handle_key(key(KeyCode::Char('j')));
+        assert_eq!(screen.scroll, 1);
+        screen.handle_mouse(wheel);
+        assert!(screen.scroll > 1, "the wheel scrolls it too");
+        assert_eq!(screen.current().unwrap().id, "END-1", "the cursor stays");
+    }
+
+    #[test]
+    fn a_number_picks_a_priority_and_a_status_with_no_other_key() {
+        let (mut screen, fake) = screen_with_team();
+        for (opens, digit) in [('p', '2'), ('s', '1')] {
+            screen.handle_key(key(KeyCode::Char(opens)));
+            assert!(screen.picker.is_some(), "{opens}");
+            screen.handle_key(key(KeyCode::Char(digit)));
+            assert!(screen.picker.is_none(), "{opens} {digit} picks at once");
+            if opens == 'p' {
+                assert_eq!(screen.issues[0].priority, 2, "high, as Linear numbers it");
+            }
+            settle_update(&mut screen);
+        }
+        assert_eq!(fake.changed.lock().unwrap()["END-1"].state, "todo");
+    }
+
+    /// A screen whose AI answers each search with `answer`.
+    fn searching(answer: Result<Vec<(String, String)>, String>) -> Screen {
+        let fake = Arc::new(Fake {
+            name: "work".into(),
+            issues: vec![
+                issue("END-1"),
+                Issue {
+                    title: "Log in with SSO".into(),
+                    ..issue("END-2")
+                },
+                Issue {
+                    title: "Session ends too soon".into(),
+                    ..issue("END-3")
+                },
+            ],
+            ..Fake::default()
+        });
+        let finder: Finder = Arc::new(move |subject: &str, issues: &[Issue]| {
+            assert_eq!((subject, issues.len()), ("sso", 3), "asked of them all");
+            answer.clone()
+        });
+        let mut screen = Screen::new(vec![fake], 0, Vec::new()).with_finder(finder);
+        settle(&mut screen);
+        screen.handle_key(key(KeyCode::Char('/')));
+        typed(&mut screen, "sso");
+        screen.handle_key(key(KeyCode::Tab));
+        wait_for(&mut screen, |s| {
+            s.related.as_ref().is_none_or(|r| !r.is_reading)
+        });
+        screen
+    }
+
+    fn ids(screen: &Screen) -> Vec<&str> {
+        screen.issues.iter().map(|i| i.id.as_str()).collect()
+    }
+
+    #[test]
+    fn tab_in_the_search_lists_what_ai_finds_first_with_why_and_esc_lists_all_again() {
+        // One it makes up is left out.
+        let mut screen = searching(Ok(vec![
+            ("END-3".into(), "same sign-in session".into()),
+            ("END-99".into(), "made up".into()),
+        ]));
+        assert_eq!(
+            ids(&screen),
+            ["END-3", "END-2"],
+            "then those with the words"
+        );
+        let shown = drawn(&screen).join("\n");
+        assert!(shown.contains("same sign-in"), "{shown}");
+        assert!(shown.contains("has these words"), "{shown}");
+        assert!(shown.contains("About “sso”"), "{shown}");
+        assert_eq!(screen.handle_key(key(KeyCode::Esc)), Action::None);
+        settle(&mut screen);
+        assert_eq!(ids(&screen).len(), 3);
+    }
+
+    #[test]
+    fn a_search_ai_finds_nothing_for_or_fails_keeps_those_with_the_words_and_says_so() {
+        for (answer, said) in [
+            (Ok(Vec::new()), "nothing is about “sso”"),
+            (
+                Err("claude is not installed".to_string()),
+                "claude is not installed",
+            ),
+        ] {
+            let screen = searching(answer);
+            assert_eq!(ids(&screen), ["END-2"], "{said}");
+            let message = screen.message.clone().unwrap_or_default();
+            assert!(message.contains(said), "{message}");
+        }
     }
 
     #[test]
@@ -3126,8 +3237,8 @@ mod tests {
         let rows = drawn(&screen);
         let text = rows.join("\n");
         assert!(text.contains(" Status of END-1 "), "{text}");
-        assert!(rows.iter().any(|r| r.contains("● todo")), "{text}");
-        assert!(rows.iter().any(|r| r.contains("  doing")), "{text}");
+        assert!(rows.iter().any(|r| r.contains("● 1 todo")), "{text}");
+        assert!(rows.iter().any(|r| r.contains("  2 doing")), "{text}");
         screen.handle_key(key(KeyCode::Char('d')));
         screen.handle_key(key(KeyCode::Char('o')));
         screen.handle_key(key(KeyCode::Char('n')));
@@ -3542,7 +3653,7 @@ mod tests {
         let crate::Bar::Keys(bar) = screen.bar() else {
             panic!("the bar has keys");
         };
-        assert!(bar.contains(&("p", "pick up")), "{bar:?}");
+        assert!(bar.contains(&("P", "pick up")), "{bar:?}");
         assert!(!bar.iter().any(|(_, does)| *does == "fold"), "{bar:?}");
         screen.handle_key(key(KeyCode::Char('?')));
         let drawn = drawn_with(&screen, &crate::NoTrees, 100).join("\n");
@@ -3779,15 +3890,15 @@ mod tests {
         screen.set_panels(true);
         screen.gallery.has_asked_terminal = true;
         settle(&mut screen);
+        screen.handle_key(key(KeyCode::Enter));
         wait_for(&mut screen, |s| {
             matches!(s.gallery.get(FLOW), Some(Picture::Ready { .. }))
         });
         let (_, issue) = drawn_on_panels(&screen, &crate::NoTrees);
         let row = issue.iter().position(|l| l.contains("▣ flow")).unwrap();
-        assert!(!screen.is_reading(), "[2] has the keys");
         screen.handle_mouse(MouseEvent {
             kind: MouseEventKind::Down(MouseButton::Left),
-            column: 55,
+            column: 85,
             row: u16::try_from(row).unwrap(),
             modifiers: KeyModifiers::NONE,
         });

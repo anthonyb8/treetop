@@ -55,21 +55,22 @@ When the window's agent shows a question with choices, its bottom border offers 
 A tree's issue is its [keel run](#keel-runs)'s first, else the one the tree was picked up from or given with `I`; a tree with neither is on none.
 While [2] has the keys and [3] shows In flight, it marks the line of the tree under [2]'s cursor in grey, following it as it moves; `3` puts [3]'s cursor on that line.
 When [3] has the keys, `j` and `k` move its cursor, `g` and `G` go to the first and last, and the list scrolls to keep the cursor in sight.
-`1`, with [3]'s issue in the window's issue tab, gives the window the keys, where `l` goes on to the issue's project and `h` back; `s` (`issue_status`) changes its status, `c` (`issue_comment`) comments on it and `O` (`open_issue`) opens it in the browser.
+`1`, with [3]'s issue in the window's issue tab, gives the window the keys, where `l` goes on to the issue's project and `h` back; `s` (`issue_status`) changes its status, `a` (`issue_assignee`) who it is assigned to, `v` (`issue_project`) its project and `p` (`issue_priority`) its priority, as on the Issues screen, `c` (`issue_comment`) comments on it and `O` (`open_issue`) opens it in the browser.
 A change shows at once, and one refused is put back and says why.
 Every issue of every tree is read together, with the one under [3]'s cursor and what blocks each open issue of their projects, on opening a workspace, after a change here and every five minutes; one that could not be read says so, and why.
 `r` (`ranked`) on [3] switches between In flight and Ranked and a click on a tab in the title shows that list; [3] keeps the one picked last, whichever panel has the keys.
 While [3] has the keys, [1] shows the issue under its cursor and follows it, as it follows [2]'s trees, and goes back to the tab it had when they leave.
 In flight lists each tree on an issue grouped by the issue's Linear project, A to Z, with issues in no project (or not read yet) last under `No project`. Each project's name heads its trees, drawn as branches under it (`├─`, `└─`): the tree first, then the issue's ID, its status and title, and the PR column's label when the tree has a PR, such as `└─ tree 2 ANB-198 In Review Show the PR checks in [4] Info · #106`. Within a project the trees keep the order they are listed in; the cursor steps over the project names.
 It is drawn from the trees and the issue read above, so it asks no model, and an issue picked up from Ranked shows there at once.
-Enter, `l`, `p` or a click on one gives [2] the keys, its cursor on that tree.
+Enter, `l` or `P` on one gives [2] the keys, its cursor on that tree; a click on one shows the issue in the window, as on Ranked, where the same keys change it.
+The bottom bar lists those keys whenever an issue has them.
 Ranked lists the issues assigned to you and those assigned to no one that nobody has started, in triage, the backlog or to do, in the order a model would start them: each with its rank, its priority, the tree on it or `unassigned`, and a few words on why.
 One that waits on an issue not done is marked `⊘` and says which in place of why, with the blocker's status when it is in hand, begun or in a tree here, such as `waits on ANB-205 (In Development)`.
 The order comes from `claude -p` with Sonnet, with no tools and none of your settings, given each issue's title, status, priority, labels, project, cycle, assignee and what blocks it, but not its description; when it cannot answer, the issues are listed by priority and the panel says why.
 Whatever it answers, yours come before the unassigned ones of their priority, bugs included, the blocked ones go last, each after what blocks it, and one it leaves out goes in by its priority.
 They are read and ranked when Ranked is first shown in a workspace, and again only on `R` (`rank_again`); switching to another workspace and back keeps the ranking, and one still being ranked when you switch away finishes for its workspace in the background rather than being asked for again on coming back; and while [3] shows In flight no model is asked.
-`p` (`pick_up`) picks the issue under its cursor up into a fresh tree, and the rest of [3]'s keys act on it as on a tree's issue.
-One that waits on another is not picked up and says on what, unless every blocker is in hand: then the first `p` says `p again to pick it up anyway`, and a second `p` straight after picks it up.
+`P` (`pick_up`) picks the issue under its cursor up into a fresh tree, and the rest of [3]'s keys act on it as on a tree's issue.
+One that waits on another is not picked up and says on what, unless every blocker is in hand: then the first `P` says `P again to pick it up anyway`, and a second `P` straight after picks it up.
 `N` (`issue_chat`) on [3], on any of its lists, opens a box titled "New issue from what you found" for a line about what you found or are looking for; `N` on [2] still starts an agent in a fresh tree.
 Ctrl+V there pastes the image on the clipboard, such as a screenshot, as `[image 1]` where the cursor is, listed under the text with its size; with no image on the clipboard the bar says so.
 It reads the clipboard through `wl-paste` or `xclip` on Linux, `osascript` on macOS and PowerShell on Windows. On a server reached over SSH, with no display, it runs the `wl-paste` or `xclip` on PATH anyway, so [tether](https://github.com/anthonyb8/tether)'s, which read the connected laptop's clipboard, make it work there too; with neither, the bar says there is no clipboard here.
@@ -555,7 +556,7 @@ The window names the tree and its branch in its border, and has its tabs in a ba
 - **shell**: a shell in a held tree, live, in `$SHELL`, run in a terminal of treetop's own as a chat is; Ctrl+Q gives it the keys, and it keeps running behind the screen as a chat does, and while `w` is on another workspace, until treetop quits or the tree is returned.
 - **diff**: the tree's diff, as `D` shows it (see [The diff](#the-diff)), on a held tree; the main checkout's row has no diff or PR tab, as `D` and `v` do nothing there.
 - **PR**: the tree's PR, as `v` shows it (see [The PR view](#the-pr-view)), on a held tree, named with what [4] Info's PR row says of it.
-- **issue**: the issue under [3]'s cursor, the tree's own until it moves, with its text and comments, its images in the text as on the Issues screen, a click on one showing it over the whole screen until Esc, and its project, with every issue's status; `h` and `l` go between them, and `s`, `c` and `O` are as in [3] Issues
+- **issue**: the issue under [3]'s cursor, the tree's own until it moves, with its text and comments, its images in the text as on the Issues screen, a click on one showing it over the whole screen until Esc, and its project, with every issue's status; `h` and `l` go between them, and `s`, `a`, `v`, `p`, `c` and `O` are as in [3] Issues
 - **run**: the steps of the keel run that holds the tree, the one under way picked out, while an active or paused run holds it (see [keel runs](#keel-runs)).
 - **info**: the tree in full (see [The info tab](#the-info-tab)).
 
@@ -841,7 +842,7 @@ On a tree whose run is under way, `S` opens the run in the popup instead, `no-mi
 
 A merged tree says so in the return dialog, and `/merged` filters the list to merged trees to mark and return together.
 When a tree that records its issue merges, treetop follows it up in the background: it marks the issue done where its source sets `finish = true`, then reads the issues it blocks, and names each one with nothing else blocking it and nobody working on it in the status line, `END-1 merged · END-2 ready`.
-Those show `ready` in the Issues screen's WORK column, where `p` picks one up.
+Those show `ready` in the Issues screen's WORK column, where `P` picks one up.
 
 ## The PR view
 
@@ -863,31 +864,42 @@ CodeRabbit's comments are read from the markers it leaves in them; one it writes
 
 ## Issues
 
-treetop has two screens, Trees and Issues; Tab goes between them, and `treetop issues` opens straight onto Issues.
-The Issues screen shows the repository's issues from its issue source in the config (see [Config](#config)): the list on top, your own open issues first, the most recently updated at the top, and below it the issue under the cursor with its fields, its description rendered from Markdown, and its comments.
-In the panels layout, from 120 by 31, it is drawn as Trees is: the list is [2] down the left, in the columns ID, PRI, TITLE and WORK under the filter line, and the issue under the cursor is [1] on the right, whole, a row each for its status, labels, project and work above its description and comments.
-Under [2], [3] Project shows the project of the issue in [1], named in its title: a bar of its issues done, going and to start, then each open one with its tree and agent as WORK says them, `ready`, `⊘` and the issue it waits on, or `not started`, the one in [1] marked.
-It is read in the background as the cursor moves, and read again after a minute; an issue in no project says "not in a project".
-[2]'s title has a tab for each issue source, the one shown in the cursor's grey, then how many issues it lists, and treetop's bar shows the keys of the panel that has them.
+treetop has two screens, Trees and Projects; Tab goes between them, and `treetop issues` opens straight onto Projects.
+Projects, the Issues screen elsewhere in this README, opens on where the work stands, read from the repository's issue source in the config (see [Config](#config)), in two panels that `1` and `2` go between:
+
+- **[1] Projects**: every project not completed, under its status in Linear, in Linear's order: those under way, then planned, then the backlog, so a workspace that calls them Now, Next and Later reads that way. Each says when it is due, red once late and yellow within two weeks, and how many issues are left; what does not fit is counted at the bottom, and the cursor scrolls to it.
+  Beside them, on a terminal of at least 90 columns, are the open issues of the project under the cursor: when it is due, what is left, who has it, then those in progress, in review and to do, each with its priority when that is high or urgent, its status and who it is on.
+- **[2] Sprint**, across the bottom: its issues done, in review, in progress and to do, and whether as many are done as days have gone by; then a row for each person, you first, with how many of theirs are done, the issue in progress they changed last with its status, and what stands out, such as `no change in 6 days`.
+
+`j` and `k` move one cursor through both, and Enter, or a click, lists the issues of what it is on: a project's open ones, or the sprint's or a person's in any state.
+On the panels, from 120 by 31, the cursor goes into **[3]**, the issues on the right, which stay as they are with the projects and the sprint still beside them, so `s`, `a`, `p`, `v`, `P` and the rest act on the issue it is on; `1`, `2` and Esc go back.
+The sprint's and a person's show there too, those done folded to a heading that Enter opens.
+A click on a listed issue puts the cursor on it, and a second one opens it.
+Esc comes back, and `m` lists yours.
+The roadmap is read again when it is over a minute old, and at once on `r`.
+A source whose plugin has no projects opens on its list instead.
+
+The list shows your own open issues first when nothing else was picked, the most recently updated at the top.
+For a source with no projects, in the panels layout, from 120 by 31, it is [1], in the columns ID, PRI, TITLE, STATUS (unless grouped by it), ASSIGNEE and WORK under the filter line, and [2] beside it goes between your issues and all open ones.
+On a smaller screen the list is on its own, with the issue under the cursor below it.
+The title over the list has a tab for each issue source, the one shown in the cursor's grey, then how many issues it lists, and treetop's bar shows the keys of the panel that has them.
 From the list `[` and `]` (`prev_tab`, `next_tab`) show the issue source before or after, as they move between [1]'s tabs on Trees; with one source they do nothing.
 Everything loads in the background, and an issue's description and comments are kept once read, so moving the cursor never waits on the network.
 Each issue picked up in a tree shows it in the WORK column, with its agent's state, `4 · waiting` in the warning colour when the agent waits on you.
 Enter or `→` opens the issue under the cursor on the whole screen, to scroll with j/k, Space and PgUp, g and G, or the mouse wheel; Esc or `←` goes back to the list.
-On the panels Enter or `1` gives [1] the keys instead, its border turning green, and Esc or `2` gives them back to [2].
-`3` gives [3] the keys: j and k move through its issues, Enter shows the one under its cursor in [1], whether or not [2] lists it, and Esc in [1] comes back to [3].
-`p` (`pick_up`) in [3] picks the issue up into a fresh tree, the cursor going to it on Trees once it is listed, and one waiting on another says which.
+On the panels it opens in the list's place, with the projects still beside it.
 The keys that change an issue work the same from the list and from inside it.
 An open issue lists the issues it is linked to: its parent, its sub-issues, the ones it blocks or is blocked by, related ones and duplicates, and the issues of its team its text mentions.
 Tab moves between those links and the issue's images, and Enter or a click opens the one marked: an issue opens in its place, and Esc goes back along the issues opened, then to the list.
 Images show in the text, read with the source's key, in the terminal's own graphics where it has them (Kitty, Ghostty, WezTerm, iTerm2, foot, through tmux with `allow-passthrough on`) and in coloured blocks anywhere else.
 In the text an image takes at most a third of the issue's height, so a large screenshot shows beside the words around it.
-An image opened fills the screen, as one clicked in [1] on the panels does; `←` and `→` go to the issue's other images, and `o` opens it in the browser.
+An image opened fills the screen, as one clicked on the panels does; `←` and `→` go to the issue's other images, and `o` opens it in the browser.
 The preview below the list scrolls with the mouse wheel over it, `J` and `K` a line, and `PgDn` and `PgUp` a page, so an issue can be read without opening it; the wheel over the list moves through the issues.
-On the panels the same keys and the wheel over [1] scroll [1] while [2] keeps the keys.
+On the panels, which have no preview, those keys move through the list.
 On the Issues screen treetop takes the mouse, so selecting text there takes Shift as you drag.
 `w` (`issue_source`) switches to the next issue source, so a work and a personal workspace are one key apart, `o` (`issue_browser`) opens the issue in the browser, and `q` (`quit`) quits.
 
-Number keys switch between views on a screen too small for the panels; on the panels they move between [2], [1] and [3], `4` to `9` do nothing, and the filters on `f` do what the views did.
+Number keys switch between views on a screen too small for the panels; on the panels they move between the panels, and the filters on `f` do what the views did.
 The views are: `1` your open issues and `2` everyone's, both grouped by status as Linear groups them, `3` grouped by project, `4` grouped by status in the team's workflow order, and `5` the current cycle.
 Views of your own go on `6` to `9`, in name order, from `[views]` in the config, each a line of filters: `mine`, and `assignee:`, `creator:` (a name, or `me`), `priority:` (`urgent`, `high`, `medium`, `low` or `none`), `label:`, `state:` (a status, or `any`), `project:` and `cycle:` (`current` or a number), a value with spaces in double quotes, other words searched for, and `group:project` or `group:status`:
 
@@ -900,21 +912,23 @@ filed = "creator:me priority:urgent"
 
 The line above the list says what it shows: whose issues, which status, and whatever else narrows them, such as `my issues · open · label Bug · “login”`.
 `/` (`filter`) searches: the list narrows as you type, by id, title, label and assignee, and once typing rests Linear is searched too, by title or issue number, so older issues show; Enter keeps the search and Esc clears it.
+Tab in the search asks AI for the issues about what you typed, whatever words they use and done ones included: those it finds are listed closest first, each with a few words on why, then those that only have the words, which stay listed while it looks.
+It asks `claude -p` with Sonnet, with no tools and none of your settings, given the title, status, labels and project of up to 1,000 of the team's issues, but not their descriptions; Esc goes back to the list.
 `f` (`issue_filters`) opens the filters: assignee (anyone, you, nobody, or a teammate), status (open, all, or one), priority, creator (anyone, you, or a teammate), label, project, cycle, and grouping, each picked from the team's own with Enter, the list following at once; `x` clears one and `c` all of them.
 In a grouped list, `z` (`issue_fold`) folds the group under the cursor to its heading and `z` or Enter on the heading opens it again, as Linear folds a status; `Z` (`issue_fold_all`) folds every group, or opens them all.
 `m` (`issue_mine`) switches between yours and everyone's, `r` (`issue_reload`) reads the list and the team again, and `?` (`help`) shows these keys; on the panels it shows treetop's keys, with an Issues group for these.
 
-`s` (`issue_status`) changes the issue's status, `l` (`issue_labels`) its labels, `a` (`issue_assignee`) its assignee and `P` (`issue_project`) its project, each from a picker of the team's own states, labels, members and projects that narrows as you type; labels are marked and unmarked with Tab and applied together with Enter, and the assignee picker offers you first, then nobody, then everyone else.
-On the panels the picker opens over [1], with the list still beside it; the filters on `f` cover the whole screen.
+`s` (`issue_status`) changes the issue's status, `l` (`issue_labels`) its labels, `a` (`issue_assignee`) its assignee, `v` (`issue_project`) its project and `p` (`issue_priority`) its priority, each from a picker that narrows as you type, `1` to `9` picking the choice so numbered at once; labels are marked and unmarked with Tab and applied together with Enter, and the assignee picker offers you first, then nobody, then everyone else.
+On the panels the picker opens over [1]; the filters on `f` cover the whole screen.
 The change shows on the row at once and is sent behind it; if Linear refuses it, the row goes back to what it was and the bar says why.
 `x` (`issue_mark`) marks the issue under the cursor and moves down, and `X` (`issue_mark_all`) marks every issue shown, or unmarks them all.
-While issues are marked, `s`, `a` and `P` set the status, assignee or project of every one of them at once, sent to Linear as one batch; any it refuses go back as they were, the marks clear once it is sent, and Esc clears them without changing anything.
+While issues are marked, `s`, `a`, `v` and `p` set the status, assignee, project or priority of every one of them at once, sent to Linear as one batch; any it refuses go back as they were, the marks clear once it is sent, and Esc clears them without changing anything.
 `c` (`issue_comment`) writes a comment on the issue: Markdown, Alt+Enter for a new line, Enter to post it under the issue's other comments; one Linear refuses opens again with its text, so nothing written is lost.
-On the panels the comment box sits at the bottom of [1], under the issue it is on, and the bar says Insert with its keys.
+On the panels the comment box sits at the bottom of the issue's panel, under the issue it is on, and the bar says Insert with its keys.
 
 `n` (`issue_new`) opens a form for a new issue, and `e` (`issue_edit`) the same form on the issue under the cursor.
 It fills the screen: the title, the status, priority, labels, assignee and project, and the description in a box below.
-On the panels it takes [1] instead, titled with what it makes or edits, such as `New issue in ANB` or `Edit ANB-123`, its border in Insert's colour and its keys on treetop's bar, with [2] and [3] still beside it.
+On the panels it takes the list's place instead, titled with what it makes or edits, such as `New issue in ANB` or `Edit ANB-123`, its border in Insert's colour and its keys on treetop's bar, with [2] still beside it.
 Tab and Shift+Tab move between the fields; on a field set from a list, Enter or typing opens its picker.
 The description takes Markdown as it is typed, Enter for a new line, and Ctrl+E writes it in your editor (`$VISUAL`, else `$EDITOR`, else `vi`, or Notepad on Windows) instead.
 Ctrl+S saves: a new issue needs a title and starts in the team's first open state, assigned to you; an edit sends only what changed.
@@ -923,13 +937,13 @@ A new issue appears at the top of the list once Linear has it, and one Linear re
 
 A Linear source gets all of this; an issue source on another ticket plugin lists and reads through the plugin contract, and its edits say they cannot be made.
 
-`p` (`pick_up`) picks the issue up, from the list or from inside it, in one step:
+`P` (`pick_up`) picks the issue up, from the list or from inside it, in one step:
 
 1. a fresh tree is leased on the branch the ticket system names for the ticket (Linear's `branchName`), or on that branch as it already is, here or on `origin`, when the ticket was picked up before;
 2. an agent starts there, its session named for the ticket (`END-123 fix the login redirect`), its first message the ticket's id, title, text and link;
 3. once it runs, the ticket is marked started and assigned to you.
 
-The tree's `treetop.json` records the ticket, so [3] Issues shows it, the filter finds it, and `p` on a ticket already in a tree goes to that tree rather than starting a second agent.
+The tree's `treetop.json` records the ticket, so [3] Issues shows it, the filter finds it, and `P` on a ticket already in a tree goes to that tree rather than starting a second agent.
 On the trees, `I` opens the issue the tree under the cursor works on, on the whole screen, and Esc comes back to the trees.
 A tree started without an issue gets one the same way: `I` on it shows the Issues list to choose from, with search and filters, and Enter records the issue in the tree's `treetop.json`, so [3] Issues shows it at once.
 A step that fails undoes the ones before it, as any start does; marking the ticket started is the exception, and a failure there only shows in the info tab, since the agent is already working.
