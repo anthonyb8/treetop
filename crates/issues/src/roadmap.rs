@@ -2121,23 +2121,27 @@ mod tests {
         let at = |text: &str| shown.iter().position(|l| l.contains(text)).unwrap();
         assert!(at("Next  1") < at("› Portal"), "{shown:#?}");
         assert_eq!(screen.message.as_deref(), Some("Portal moved to Next"));
+        // Once Linear answers it is read again, and what the source says
+        // shows: this one still has it Now.
+        let status = |screen: &Screen| {
+            let projects = screen.road_projects();
+            let portal = projects.iter().find(|p| p.name == "Portal");
+            portal.map(|p| p.status.clone())
+        };
         for _ in 0..200 {
             screen.poll();
-            if screen.road().is_some_and(|r| r.is_reading) {
+            if status(&screen).as_deref() == Some("Now") {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
+        assert_eq!(status(&screen).as_deref(), Some("Now"), "read again");
         let sent = given.lock().unwrap().clone();
         let next = ProjectChange {
             status_id: Some("next".into()),
             ..ProjectChange::default()
         };
         assert_eq!(sent, [("id of Portal".to_string(), next)]);
-        assert!(
-            screen.road().unwrap().is_reading,
-            "read again once Linear answers"
-        );
         // Esc leaves it as it was, and the sprint has no status to give.
         press(&mut screen, KeyCode::Char('s'));
         press(&mut screen, KeyCode::Esc);
