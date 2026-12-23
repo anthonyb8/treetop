@@ -1,13 +1,18 @@
 //! What the screen opens on for a source with projects: [1] the projects,
-//! grouped by what they need, those late first, beside the open issues of
-//! the one under the cursor; and [2] the sprint, how it goes and what each
-//! person is on. One cursor goes through both, and Enter lists the issues of
-//! what it is on: on the panels in [3], beside the two, which stay. A source
-//! with no projects has a panel of whose issues to list in their place.
+//! under their status with who leads each, beside the open issues of the one
+//! under the cursor, [2]; and [3] the sprint, how it goes and what each
+//! person is on. One cursor goes through [1] and [3], Enter lists the issues
+//! of what it is on, on the panels in [2], beside the two, which stay, and
+//! `s` gives the project under it another status. A source with no projects
+//! has a panel of whose issues to list in their place.
 
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use linear::{ANY_STATE, RoadIssue, RoadProject, Roadmap, Sprint, UNASSIGNED};
+
+use linear::ProjectChange;
+
+use crate::picker::{Choice, Picker};
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -57,6 +62,22 @@ pub(crate) struct Road {
 pub(crate) enum Panel {
     Projects,
     Sprint,
+}
+
+/// What of a project a picker on the roadmap changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Edit {
+    Status,
+    Lead,
+}
+
+impl Edit {
+    fn noun(self) -> &'static str {
+        match self {
+            Edit::Status => "Status",
+            Edit::Lead => "Lead",
+        }
+    }
 }
 
 /// Something a click on lands on.
@@ -454,7 +475,8 @@ impl Screen {
             return Vec::new();
         };
         let sprint = read.sprint.as_ref();
-        let mut projects: Vec<&RoadProject> = read.projects.iter().collect();
+        let shown = read.projects.iter().filter(|p| self.is_shown(p));
+        let mut projects: Vec<&RoadProject> = shown.collect();
         projects.sort_by_cached_key(|project| {
             let due = project.target.as_deref().and_then(day);
             (
@@ -475,7 +497,7 @@ impl Screen {
 
     fn rows(&self, panel: Panel) -> usize {
         match panel {
-            Panel::Projects => self.roadmap().map_or(0, |r| r.projects.len()),
+            Panel::Projects => self.road_projects().len(),
             Panel::Sprint => self
                 .roadmap()
                 .and_then(|r| r.sprint.as_ref())
@@ -591,11 +613,20 @@ impl Screen {
             KeyCode::Home | KeyCode::Char('g') => self.move_on_roadmap(isize::MIN),
             KeyCode::End | KeyCode::Char('G') => self.move_on_roadmap(isize::MAX),
             KeyCode::Char('1') => self.road_panel = Panel::Projects,
-            KeyCode::Char('2') if self.rows(Panel::Sprint) > 0 => {
+            KeyCode::Char('3') if self.rows(Panel::Sprint) > 0 => {
                 self.road_panel = Panel::Sprint;
             }
-            KeyCode::Enter | KeyCode::Right | KeyCode::Char('3') => self.open_on_roadmap(),
+            KeyCode::Enter | KeyCode::Right | KeyCode::Char('2') => self.open_on_roadmap(),
             _ => match self.keys.command(&key) {
+                Some(Command::Status) if self.road_panel == Panel::Projects => {
+                    self.open_project_picker(Edit::Status);
+                }
+                Some(Command::Assignee) if self.road_panel == Panel::Projects => {
+                    self.open_project_picker(Edit::Lead);
+                }
+                Some(Command::Mine) if self.road_panel == Panel::Projects => {
+                    self.toggle_all_projects();
+                }
                 Some(Command::Mine) => self.show_side(0),
                 Some(Command::Filter) => {
                     self.find();
@@ -618,12 +649,167 @@ impl Screen {
         Action::None
     }
 
+    /// Opens a picker of what `edit` can give the project under the cursor,
+    /// on what it has now: its status, or who leads it.
+    fn open_project_picker(&mut self, edit: Edit) {
+        let Some(project) = self.project_on() else {
+            return;
+        };
+        let (id, name) = (project.id.clone(), project.name.clone());
+        let (choices, current) = match edit {
+            Edit::Status => {
+                let statuses = self.roadmap().map_or(&[][..], |r| &r.statuses);
+                let choices = statuses
+                    .iter()
+                    .map(|status| Choice {
+                        id: Some(status.id.clone()),
+                        name: status.name.clone(),
+                    })
+                    .collect::<Vec<_>>();
+                (choices, project.status_id.clone())
+            }
+            Edit::Lead => {
+                let current = project.lead_id.clone();
+                let Some(team) = self.teams.get(&self.source).cloned() else {
+                    self.message = Some(format!(
+                        "reading {}'s members; try again in a moment",
+                        self.source_name()
+                    ));
+                    self.worker.send(Request::Team {
+                        source: self.source,
+                    });
+                    return;
+                };
+                // You first, then no one, then everyone else by name.
+                let me = team.me.as_ref();
+                let mut choices: Vec<Choice> = me
+                    .map(|me| Choice {
+                        id: Some(me.id.clone()),
+                        name: format!("{} (you)", me.name),
+                    })
+                    .into_iter()
+                    .collect();
+                choices.push(Choice {
+                    id: None,
+                    name: "no lead".into(),
+                });
+                let others = team
+                    .members
+                    .iter()
+                    .filter(|m| me.is_none_or(|me| m.id != me.id));
+                choices.extend(others.map(|m| Choice {
+                    id: Some(m.id.clone()),
+                    name: m.name.clone(),
+                }));
+                (choices, current)
+            }
+        };
+        if choices.is_empty() {
+            self.message = Some("this source cannot change a project's status".into());
+            return;
+        }
+        let title = format!("{} of {name}", edit.noun());
+        self.picker = Some(Picker::of(&title, choices, current));
+        self.editing = Some((edit, id));
+    }
+
+    /// Gives project `id` what `chosen` is for `edit`: on screen at once,
+    /// the cursor staying on it wherever it goes, and in Linear, which is
+    /// read again once it answers.
+    pub(crate) fn change_project(&mut self, edit: Edit, id: &str, chosen: Choice) {
+        let source = self.source;
+        let Some(read) = self.roads.get_mut(&source).and_then(|r| r.read.as_mut()) else {
+            return;
+        };
+        let status = match edit {
+            Edit::Status => {
+                let found = read
+                    .statuses
+                    .iter()
+                    .find(|s| Some(&s.id) == chosen.id.as_ref());
+                let Some(status) = found.cloned() else {
+                    return;
+                };
+                Some(status)
+            }
+            Edit::Lead => None,
+        };
+        let Some(project) = read.projects.iter_mut().find(|p| p.id == id) else {
+            return;
+        };
+        let change = match status {
+            Some(to) if project.status_id.as_ref() != Some(&to.id) => {
+                project.status = to.name.clone();
+                project.status_id = Some(to.id.clone());
+                project.status_at = to.at;
+                self.message = Some(format!("{} moved to {}", project.name, to.name));
+                ProjectChange {
+                    status_id: Some(to.id),
+                    ..ProjectChange::default()
+                }
+            }
+            None if project.lead_id != chosen.id => {
+                let lead = chosen
+                    .id
+                    .as_ref()
+                    .map(|_| chosen.name.trim_end_matches(" (you)").to_string());
+                self.message = Some(match &lead {
+                    Some(lead) => format!("{} is now led by {lead}", project.name),
+                    None => format!("{} has no lead now", project.name),
+                });
+                project.lead = lead;
+                project.lead_id = chosen.id.clone();
+                ProjectChange {
+                    lead_id: Some(chosen.id),
+                    ..ProjectChange::default()
+                }
+            }
+            _ => return,
+        };
+        let projects = self.road_projects();
+        self.road_at = projects
+            .iter()
+            .position(|p| p.id == id)
+            .unwrap_or(self.road_at.min(projects.len().saturating_sub(1)));
+        self.worker.send(Request::UpdateProject {
+            source,
+            project: id.to_string(),
+            change,
+        });
+    }
+
+    /// Your id in the source, once its team is read.
+    fn my_id(&self) -> Option<&str> {
+        let team = self.teams.get(&self.source)?;
+        team.me.as_ref().map(|me| me.id.as_str())
+    }
+
+    /// `project` shows in [1] as it is now: every one does, or it is yours
+    /// or has no lead. Until you are known, every one does.
+    fn is_shown(&self, project: &RoadProject) -> bool {
+        let Some(me) = self.my_id().filter(|_| !self.is_all_projects) else {
+            return true;
+        };
+        project.lead_id.as_deref().is_none_or(|lead| lead == me)
+    }
+
+    /// Lists every project in [1], or yours and those with no lead again,
+    /// the cursor staying on its project when it still shows.
+    fn toggle_all_projects(&mut self) {
+        let on = self.project_on().map(|project| project.id.clone());
+        self.is_all_projects = !self.is_all_projects;
+        let projects = self.road_projects();
+        self.road_at = on
+            .and_then(|id| projects.iter().position(|p| p.id == id))
+            .unwrap_or(0);
+    }
+
     /// The projects and the sprint stay beside what is listed or read.
     pub fn is_beside_roadmap(&self) -> bool {
         self.is_panels && self.roadmap().is_some()
     }
 
-    /// Gives the keys back to [1] or [2] of the roadmap, from the list or an
+    /// Gives the keys back to [1] or [3] of the roadmap, from the list or an
     /// issue beside them.
     pub(crate) fn return_to(&mut self, panel: Panel) {
         self.trail.clear();
@@ -815,7 +1001,7 @@ impl Screen {
         {
             let details = self.draw_beside(frame, area, p);
             let name = width(&project.name).min(usize::from(details.width).saturating_sub(8));
-            let title = format!(" [3] {} ", cell(&project.name, name));
+            let title = format!(" [2] {} ", cell(&project.name, name));
             let block = block(Line::from(title), false, p);
             let body = block.inner(details);
             let entries = entries(&in_order(project));
@@ -948,8 +1134,24 @@ impl Screen {
     fn list_width(&self, now: i64) -> u16 {
         let projects = self.road_projects();
         let [names, dues, lefts] = columns(&projects, now);
+        let leads = self.lead_room(&projects);
         // The gaps between them, the cursor's mark, and the border's room.
-        u16::try_from(names + dues + lefts + 4 + 2 + 4).unwrap_or(u16::MAX)
+        u16::try_from(names + dues + lefts + leads + 4 + 2 + 4).unwrap_or(u16::MAX)
+    }
+
+    /// Who leads `project`, as a row has room for; empty for none.
+    fn lead(&self, project: &RoadProject) -> String {
+        self.short(project.lead.as_deref())
+    }
+
+    /// The columns the leads of `projects` take, with the gap before them;
+    /// none when no project has one.
+    fn lead_room(&self, projects: &[&RoadProject]) -> usize {
+        let widest = projects.iter().map(|p| width(&self.lead(p))).max();
+        match widest.unwrap_or(0) {
+            0 => 0,
+            room => room + 2,
+        }
     }
 
     fn draw_projects(&self, frame: &mut Frame, area: Rect, p: &Palette) {
@@ -969,6 +1171,7 @@ impl Screen {
                 title.push(Span::styled(format!(" {name} "), style));
             }
         }
+        title.extend(self.view_tabs(p));
         if road.is_some_and(|r| r.is_reading && r.read.is_some()) {
             title.push(Span::styled(" reading... ", fg(p.info)));
         }
@@ -978,6 +1181,11 @@ impl Screen {
         if projects.is_empty() {
             frame.render_widget(block, area);
             let (said, color) = match error {
+                _ if self.roadmap().is_some_and(|r| !r.projects.is_empty()) => {
+                    let all = self.keys.says(Command::Mine, "shows every one");
+                    let all = all.map_or(String::new(), |says| format!("; {says}"));
+                    (format!("none you lead or with no lead{all}"), p.muted)
+                }
                 _ if self.roadmap().is_some() => (
                     "no projects under way or to come: add one in Linear".into(),
                     p.muted,
@@ -998,8 +1206,9 @@ impl Screen {
             Layout::vertical([Constraint::Length(old), Constraint::Fill(1)]).areas(body);
         // Each status's heading, then its projects, by their place.
         let [_, due_room, left_room] = columns(&projects, now);
+        let lead_room = self.lead_room(&projects);
         let room = usize::from(body.width).saturating_sub(2);
-        let name_room = room.saturating_sub(due_room + left_room + 4);
+        let name_room = room.saturating_sub(due_room + left_room + lead_room + 4);
         let mut rows: Vec<(Option<usize>, Line)> = Vec::new();
         for (at, project) in projects.iter().enumerate() {
             let is_with = |other: &&&RoadProject| other.status_at == project.status_at;
@@ -1026,11 +1235,16 @@ impl Screen {
                 Some(_) => p.warning,
                 None => p.muted,
             };
-            let line = Line::from(vec![
+            let mut spans = vec![
                 Span::raw(format!("  {}  ", cell(&project.name, name_room))),
                 Span::styled(cell(&due_date(project, now), due_room), fg(due_color)),
                 Span::styled(format!("  {:>left_room$}", left(project)), fg(p.muted)),
-            ]);
+            ];
+            if lead_room > 0 {
+                let lead = cell(&self.lead(project), lead_room - 2);
+                spans.push(Span::styled(format!("  {lead}"), fg(p.text)));
+            }
+            let line = Line::from(spans);
             rows.push((Some(at), line));
         }
         let on = rows
@@ -1070,6 +1284,32 @@ impl Screen {
             }
             frame.render_widget(Paragraph::new(line), area);
         }
+    }
+
+    /// [1]'s tabs: yours and those with no lead, and all, each counted, the
+    /// one shown in the cursor's grey. None until you are known.
+    fn view_tabs(&self, p: &Palette) -> Vec<Span<'static>> {
+        let (Some(me), Some(read)) = (self.my_id(), self.roadmap()) else {
+            return Vec::new();
+        };
+        let mine = read
+            .projects
+            .iter()
+            .filter(|p| p.lead_id.as_deref().is_none_or(|lead| lead == me))
+            .count();
+        let tab = |name: &str, count: usize, is_shown: bool| {
+            let style = if is_shown {
+                p.cursor.fg(p.text).add_modifier(Modifier::BOLD)
+            } else {
+                fg(p.muted)
+            };
+            Span::styled(format!(" {name} {count} "), style)
+        };
+        vec![
+            Span::styled(" │", fg(p.border)),
+            tab("Mine", mine, !self.is_all_projects),
+            tab("All", read.projects.len(), self.is_all_projects),
+        ]
     }
 
     /// When a project is due, what is left, and who has it.
@@ -1308,7 +1548,7 @@ impl Screen {
         let now = (self.today)();
         let sprint = self.roadmap().and_then(|r| r.sprint.as_ref());
         let has_keys = self.is_roadmap() && self.road_panel == Panel::Sprint;
-        let mut title = vec![Span::raw(" [2] Sprint ")];
+        let mut title = vec![Span::raw(" [3] Sprint ")];
         if let Some(sprint) = sprint {
             let name = sprint.name.clone();
             let name = name.unwrap_or_else(|| sprint.number.to_string());
@@ -1432,18 +1672,21 @@ impl Screen {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex};
 
-    use linear::{Detail, Issue};
+    use linear::{Detail, Issue, ProjectStatus};
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
 
     use super::*;
     use crate::Backend;
 
+    /// The changes made to projects, each with the project's id.
+    type Given = Arc<Mutex<Vec<(String, ProjectChange)>>>;
+
     /// A source with a roadmap, or none; it lists one issue named after what
-    /// it was asked for.
-    struct Fake(Option<Roadmap>);
+    /// it was asked for, and keeps each project's status it is given.
+    struct Fake(Option<Roadmap>, Given);
 
     impl Backend for Fake {
         fn name(&self) -> &str {
@@ -1466,6 +1709,14 @@ mod tests {
         fn roadmap(&self) -> Result<Option<Roadmap>, String> {
             Ok(self.0.clone())
         }
+
+        fn update_project(&self, project: &str, change: &ProjectChange) -> Result<(), String> {
+            self.1
+                .lock()
+                .unwrap()
+                .push((project.to_string(), change.clone()));
+            Ok(())
+        }
     }
 
     fn project(name: &str, dates: (Option<&str>, Option<&str>), done: usize) -> RoadProject {
@@ -1475,7 +1726,10 @@ mod tests {
             start: dates.0.map(str::to_string),
             target: dates.1.map(str::to_string),
             status: "Now".into(),
+            status_id: Some("now".into()),
             status_at: (0, 0),
+            lead: None,
+            lead_id: None,
             done,
             total: 10,
             open: (done..10)
@@ -1527,11 +1781,23 @@ mod tests {
                     sprint_issue("END-4", Some("Ann"), "started", "2026-12-22"),
                 ],
             }),
+            statuses: [("now", "Now", (0, 0)), ("next", "Next", (2, 0))]
+                .map(|(id, name, at)| ProjectStatus {
+                    id: id.into(),
+                    name: name.into(),
+                    at,
+                })
+                .to_vec(),
         }
     }
 
     fn settled(road: Option<Roadmap>) -> Screen {
-        let mut screen = Screen::new(vec![Arc::new(Fake(road))], 0, Vec::new());
+        settled_with(road, Arc::default())
+    }
+
+    /// As `settled`, keeping in `given` each project's status it is given.
+    fn settled_with(road: Option<Roadmap>, given: Given) -> Screen {
+        let mut screen = Screen::new(vec![Arc::new(Fake(road, given))], 0, Vec::new());
         screen.today = || days_from_civil(2026, 12, 22);
         screen.show_roadmap();
         settle(&mut screen);
@@ -1601,7 +1867,10 @@ mod tests {
             of("Upkeep", "Ongoing", (0, 974_320), None, 1),
             // Late, but with nothing left to do.
             of("Closed", "Now", (0, 2_000), Some("2026-12-01"), 10),
-            of("Billing", "Now", (0, 2_000), Some("2027-01-30"), 5),
+            RoadProject {
+                lead: Some("Zoe Hart".into()),
+                ..of("Billing", "Now", (0, 2_000), Some("2027-01-30"), 5)
+            },
             of("Portal", "Now", (0, 2_000), Some("2026-12-15"), 9),
         ];
         let shown = drawn(&settled(Some(road)), 140, 40);
@@ -1614,7 +1883,7 @@ mod tests {
         let has = [
             "Now 3",
             "› Portal Dec 15 1 left",
-            "Billing Jan 30 5 left",
+            "Billing Jan 30 5 left Zoe",
             "Closed Dec 1 10 done",
             "Ongoing 1",
             "Upkeep 9 left",
@@ -1669,8 +1938,9 @@ mod tests {
             row(&shown, "END-14").contains("In Staging") && row(&shown, "END-12").contains("high")
         );
         assert!(!shown.join("").contains("PORTAL-9"));
+        row(&shown, "[2] Billing");
         // The sprint's panel leaves them there.
-        press(&mut screen, KeyCode::Char('2'));
+        press(&mut screen, KeyCode::Char('3'));
         row(&drawn(&screen, 140, 40), "END-14 title");
         // Too narrow, the projects are on their own.
         assert!(!drawn(&screen, 80, 24).join("").contains("END-14"));
@@ -1720,7 +1990,7 @@ mod tests {
         let sprint = road.sprint.as_mut().unwrap();
         sprint.issues[3].title = "a very long title ".repeat(9);
         let shown = drawn(&settled(Some(road)), 160, 30);
-        let title = row(&shown, "[2] Sprint");
+        let title = row(&shown, "[3] Sprint");
         assert!(title.contains("9, day 8 of 14, ends Dec 28"), "{title}");
         let line = row(&shown, "in progress");
         assert!(line.contains("1 of 4 done"), "{line}");
@@ -1762,8 +2032,13 @@ mod tests {
         settle(&mut screen);
         assert_eq!(press(&mut screen, KeyCode::Esc), Action::None);
         assert!(screen.is_roadmap());
-        // The sprint lists done ones too; a person only theirs.
+        // `2` lists them as Enter does.
         press(&mut screen, KeyCode::Char('2'));
+        assert_eq!(screen.filters.project_id.as_deref(), Some("id of Billing"));
+        settle(&mut screen);
+        press(&mut screen, KeyCode::Esc);
+        // The sprint lists done ones too; a person only theirs.
+        press(&mut screen, KeyCode::Char('3'));
         press(&mut screen, KeyCode::Enter);
         assert_eq!(screen.filters.cycle.as_deref(), Some("current"));
         assert_eq!(screen.filters.state.as_deref(), Some(ANY_STATE));
@@ -1812,7 +2087,12 @@ mod tests {
             row(&shown, "› END-1").contains("Todo"),
             "the list's own row"
         );
-        row(&shown, "[2] Sprint");
+        let title = screen.beside_title(&Palette::default());
+        assert_eq!(
+            title[0].content, " [2] Billing ",
+            "the title treetop gives it"
+        );
+        row(&shown, "[3] Sprint");
         assert!(press(&mut screen, KeyCode::Char('P')) != Action::None);
         // Back with its cursor where it was, then in the list as it was left.
         press(&mut screen, KeyCode::Char('1'));
@@ -1821,8 +2101,50 @@ mod tests {
         assert!(!screen.is_roadmap() && !screen.issues.is_empty());
         press(&mut screen, KeyCode::Enter);
         assert!(screen.is_reading());
-        press(&mut screen, KeyCode::Char('2'));
+        press(&mut screen, KeyCode::Char('3'));
         assert!(screen.is_roadmap() && screen.road_panel == Panel::Sprint);
+    }
+
+    #[test]
+    fn s_gives_the_project_under_the_cursor_another_status_here_and_in_linear() {
+        let given = Arc::default();
+        let mut screen = settled_with(Some(roadmap()), Arc::clone(&given));
+        press(&mut screen, KeyCode::Char('s'));
+        let picker = screen.picker.as_ref().expect("s opens the statuses");
+        assert_eq!(picker.issue, "Status of Portal");
+        assert_eq!(picker.current.as_deref(), Some("now"));
+        press(&mut screen, KeyCode::Down);
+        press(&mut screen, KeyCode::Enter);
+        assert!(screen.picker.is_none() && screen.editing.is_none());
+        // On screen at once, under its new heading, with the cursor.
+        let shown = drawn(&screen, 140, 30);
+        let at = |text: &str| shown.iter().position(|l| l.contains(text)).unwrap();
+        assert!(at("Next  1") < at("› Portal"), "{shown:#?}");
+        assert_eq!(screen.message.as_deref(), Some("Portal moved to Next"));
+        for _ in 0..200 {
+            screen.poll();
+            if screen.road().is_some_and(|r| r.is_reading) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let sent = given.lock().unwrap().clone();
+        let next = ProjectChange {
+            status_id: Some("next".into()),
+            ..ProjectChange::default()
+        };
+        assert_eq!(sent, [("id of Portal".to_string(), next)]);
+        assert!(
+            screen.road().unwrap().is_reading,
+            "read again once Linear answers"
+        );
+        // Esc leaves it as it was, and the sprint has no status to give.
+        press(&mut screen, KeyCode::Char('s'));
+        press(&mut screen, KeyCode::Esc);
+        assert!(screen.picker.is_none() && screen.editing.is_none());
+        press(&mut screen, KeyCode::Char('3'));
+        press(&mut screen, KeyCode::Char('s'));
+        assert!(screen.picker.is_none());
     }
 
     #[test]
@@ -1933,5 +2255,122 @@ mod tests {
         assert!(!screen.is_roadmap());
         assert_eq!(screen.group, Group::Status, "laid out as a list");
         assert_eq!(press(&mut screen, KeyCode::Esc), Action::Back);
+    }
+
+    /// A team whose members are you, `u-me`, and Zoe Hart, `u-zoe`.
+    fn team_with_me() -> Arc<linear::Team> {
+        let named = |id: &str, name: &str| linear::Named {
+            id: id.into(),
+            name: name.into(),
+        };
+        Arc::new(linear::Team {
+            id: "t".into(),
+            key: "END".into(),
+            name: "End".into(),
+            states: Vec::new(),
+            labels: Vec::new(),
+            members: vec![named("u-me", "Me Myself"), named("u-zoe", "Zoe Hart")],
+            projects: Vec::new(),
+            cycles: Vec::new(),
+            me: Some(named("u-me", "Me Myself")),
+        })
+    }
+
+    /// The roadmap with Portal led by Zoe and Billing by you.
+    fn led() -> Roadmap {
+        let mut road = roadmap();
+        for (project, lead) in road
+            .projects
+            .iter_mut()
+            .zip([None, Some("u-me"), Some("u-zoe")])
+        {
+            project.lead_id = lead.map(str::to_string);
+            project.lead = lead.map(|id| {
+                if id == "u-me" {
+                    "Me Myself"
+                } else {
+                    "Zoe Hart"
+                }
+                .into()
+            });
+        }
+        road
+    }
+
+    fn names(shown: &[String]) -> Vec<&'static str> {
+        ["Portal", "Billing", "Someday"]
+            .into_iter()
+            .filter(|name| shown.iter().any(|l| l.contains(&format!(" {name} "))))
+            .collect()
+    }
+
+    #[test]
+    fn projects_list_yours_and_those_with_no_lead_and_m_shows_every_one() {
+        let mut screen = settled(Some(led()));
+        screen.teams.insert(0, team_with_me());
+        screen.road_at = 0;
+        let shown = drawn(&screen, 140, 30);
+        assert_eq!(names(&shown), ["Billing", "Someday"]);
+        let title = row(&shown, "[1] Projects");
+        assert!(title.contains(" Mine 2  All 3 "), "{title}");
+        row(&shown, "› Billing");
+        assert!(row(&shown, "› Billing").contains("you"));
+        press(&mut screen, KeyCode::Char('m'));
+        let shown = drawn(&screen, 140, 30);
+        assert_eq!(names(&shown), ["Portal", "Billing", "Someday"]);
+        row(&shown, "› Billing");
+        assert!(row(&shown, " Portal ").contains("Zoe"));
+        press(&mut screen, KeyCode::Char('m'));
+        assert_eq!(names(&drawn(&screen, 140, 30)), ["Billing", "Someday"]);
+    }
+
+    #[test]
+    fn a_gives_the_project_under_the_cursor_a_lead_here_and_in_linear() {
+        let given = Arc::default();
+        let mut screen = settled_with(Some(led()), Arc::clone(&given));
+        screen.teams.insert(0, team_with_me());
+        screen.road_at = 0;
+        press(&mut screen, KeyCode::Char('a'));
+        let picker = screen.picker.as_ref().expect("a opens who can lead it");
+        assert_eq!(picker.issue, "Lead of Billing");
+        let choices: Vec<&str> = picker.choices.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(choices, ["Me Myself (you)", "no lead", "Zoe Hart"]);
+        assert_eq!(picker.current.as_deref(), Some("u-me"));
+        for key in [KeyCode::Down, KeyCode::Down, KeyCode::Enter] {
+            press(&mut screen, key);
+        }
+        assert_eq!(
+            screen.message.as_deref(),
+            Some("Billing is now led by Zoe Hart")
+        );
+        // Led by someone else, it leaves Mine, and the cursor stays in it.
+        let shown = drawn(&screen, 140, 30);
+        assert_eq!(names(&shown), ["Someday"]);
+        row(&shown, "› Someday");
+        for _ in 0..200 {
+            if !given.lock().unwrap().is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let zoe = ProjectChange {
+            lead_id: Some(Some("u-zoe".into())),
+            ..ProjectChange::default()
+        };
+        assert_eq!(*given.lock().unwrap(), [("id of Billing".to_string(), zoe)]);
+        // No lead clears it, and it shows in Mine again.
+        press(&mut screen, KeyCode::Char('m'));
+        let at = screen
+            .road_projects()
+            .iter()
+            .position(|p| p.name == "Billing");
+        screen.road_at = at.unwrap();
+        press(&mut screen, KeyCode::Char('a'));
+        press(&mut screen, KeyCode::Char('n'));
+        press(&mut screen, KeyCode::Char('o'));
+        press(&mut screen, KeyCode::Enter);
+        assert_eq!(screen.message.as_deref(), Some("Billing has no lead now"));
+        press(&mut screen, KeyCode::Char('m'));
+        assert_eq!(names(&drawn(&screen, 140, 30)), ["Billing", "Someday"]);
     }
 }

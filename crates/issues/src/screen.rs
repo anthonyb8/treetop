@@ -161,6 +161,10 @@ pub struct Screen {
     read_only: HashSet<usize>,
     /// The picker open over the list, if one is.
     pub(crate) picker: Option<Picker>,
+    /// What of which project, by id, the picker open changes.
+    pub(crate) editing: Option<(roadmap::Edit, String)>,
+    /// [1] lists every project, not only yours and those with no lead.
+    pub(crate) is_all_projects: bool,
     /// The comment being written, if one is.
     pub(crate) compose: Option<Compose>,
     /// What an issue is being chosen for, said in the bar, while one is:
@@ -285,6 +289,8 @@ impl Screen {
             teams: HashMap::new(),
             read_only: HashSet::new(),
             picker: None,
+            editing: None,
+            is_all_projects: false,
             compose: None,
             form: None,
             is_from_outside: false,
@@ -594,6 +600,14 @@ impl Screen {
                 }
                 Err(_) => {}
             },
+            Reply::ProjectUpdated { source, result } => {
+                // Read again either way: what Linear has is what shows.
+                self.outdate_roadmap(source);
+                if let Err(why) = result {
+                    self.message = Some(format!("the project: {why}; kept as it was"));
+                }
+                self.want_roadmap();
+            }
             Reply::Updated {
                 source,
                 before,
@@ -1547,7 +1561,7 @@ impl Screen {
         if let Some(picker) = &mut self.picker {
             let placeholder = Issue::default();
             let issue = match &self.form {
-                _ if self.panel.is_some() => &placeholder,
+                _ if self.panel.is_some() || self.editing.is_some() => &placeholder,
                 Some(form) => &form.issue,
                 None => match self.issues.get(self.selected) {
                     Some(issue) => issue,
@@ -1559,7 +1573,17 @@ impl Screen {
             };
             match picker.handle_key(key, issue) {
                 Picked::Continue => {}
-                Picked::Cancel => self.picker = None,
+                Picked::Cancel => {
+                    self.picker = None;
+                    self.editing = None;
+                }
+                Picked::Apply(..) if self.editing.is_some() => {
+                    let chosen = picker.chosen().cloned();
+                    self.picker = None;
+                    if let (Some((edit, project)), Some(chosen)) = (self.editing.take(), chosen) {
+                        self.change_project(edit, &project, chosen);
+                    }
+                }
                 Picked::Apply(_, _) if self.panel.is_some() => {
                     let id = picker.chosen().and_then(|c| c.id.clone());
                     self.picker = None;
@@ -1651,7 +1675,7 @@ impl Screen {
                     }
                     return Action::None;
                 }
-                KeyCode::Char(digit @ ('1' | '2')) if self.is_panels => {
+                KeyCode::Char(digit @ ('1' | '2' | '3')) if self.is_panels => {
                     self.on_digit(digit);
                     return Action::None;
                 }
@@ -1763,11 +1787,12 @@ impl Screen {
     }
 
     /// A digit on the panels gives the panel of its number the keys: the
-    /// roadmap's two beside the list, or, for a source with none, [2].
+    /// projects, [1], or the sprint, [3], beside the list, or, for a source
+    /// with none, [2].
     fn on_digit(&mut self, digit: char) {
         match digit {
             '1' if self.is_beside_roadmap() => self.return_to(roadmap::Panel::Projects),
-            '2' if self.is_beside_roadmap() => self.return_to(roadmap::Panel::Sprint),
+            '3' if self.is_beside_roadmap() => self.return_to(roadmap::Panel::Sprint),
             '2' => self.give_side_keys(),
             _ => {}
         }
