@@ -865,17 +865,19 @@ CodeRabbit's comments are read from the markers it leaves in them; one it writes
 ## Issues
 
 treetop has two screens, Trees and Projects; Tab goes between them, and `treetop issues` opens straight onto Projects.
-Projects, the Issues screen elsewhere in this README, opens on where the work stands, read from the repository's issue source in the config (see [Config](#config)), in two panels that `1` and `2` go between:
+Projects, the Issues screen elsewhere in this README, opens on where the work stands, read from the repository's issue source in the config (see [Config](#config)), in two panels that `1` and `3` go between:
 
-- **[1] Projects**: every project not completed, under its status in Linear, in Linear's order: those under way, then planned, then the backlog, so a workspace that calls them Now, Next and Later reads that way. Each says when it is due, red once late and yellow within two weeks, and how many issues are left; what does not fit is counted at the bottom, and the cursor scrolls to it.
-  Beside them, on a terminal of at least 90 columns, are the open issues of the project under the cursor: when it is due, what is left, who has it, then those in progress, in review and to do, each with its priority when that is high or urgent, its status and who it is on.
-- **[2] Sprint**, across the bottom: its issues done, in review, in progress and to do, and whether as many are done as days have gone by; then a row for each person, you first, with how many of theirs are done, the issue in progress they changed last with its status, and what stands out, such as `no change in 6 days`.
+- **[1] Projects**: every project not completed, under its status in Linear, in Linear's order: those under way, then planned, then the backlog, so a workspace that calls them Now, Next and Later reads that way. Each says when it is due, red once late and yellow within two weeks, how many issues are left, and who leads it; what does not fit is counted at the bottom, and the cursor scrolls to it.
+  It lists those you lead and those with no lead, under the Mine tab in its title; `m` (`issue_mine`) switches to All, every project, and back.
+  `s` (`issue_status`) gives the project under the cursor another status, from those the workspace has, and `a` (`issue_assignee`) another lead, you first, then no lead, then the team: it changes at once, and the roadmap is read again once Linear answers.
+  Beside them, on a terminal of at least 90 columns, is **[2]**, the open issues of the project under the cursor: when it is due, what is left, who has it, then those in progress, in review and to do, each with its priority when that is high or urgent, its status and who it is on.
+- **[3] Sprint**, across the bottom: its issues done, in review, in progress and to do, and whether as many are done as days have gone by; then a row for each person, you first, with how many of theirs are done, the issue in progress they changed last with its status, and what stands out, such as `no change in 6 days`.
 
-`j` and `k` move one cursor through both, and Enter, or a click, lists the issues of what it is on: a project's open ones, or the sprint's or a person's in any state.
-On the panels, from 120 by 31, the cursor goes into **[3]**, the issues on the right, which stay as they are with the projects and the sprint still beside them, so `s`, `a`, `p`, `v`, `P` and the rest act on the issue it is on; `1`, `2` and Esc go back.
+`j` and `k` move one cursor through both, and Enter, `2` or a click lists the issues of what it is on: a project's open ones, or the sprint's or a person's in any state.
+On the panels, from 120 by 31, the cursor goes into **[2]**, the issues on the right, which stay as they are with the projects and the sprint still beside them, so `s`, `a`, `p`, `v`, `P` and the rest act on the issue it is on; `1`, `3` and Esc go back.
 The sprint's and a person's show there too, those done folded to a heading that Enter opens.
 A click on a listed issue puts the cursor on it, and a second one opens it.
-Esc comes back, and `m` lists yours.
+Esc comes back, and `m` on [3] lists your issues.
 The roadmap is read again when it is over a minute old, and at once on `r`.
 A source whose plugin has no projects opens on its list instead.
 

@@ -10,7 +10,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 
 use image::DynamicImage;
-use linear::{Change, Comment, Detail, Issue, NewIssue, Roadmap, Team};
+use linear::{Change, Comment, Detail, Issue, NewIssue, ProjectChange, Roadmap, Team};
 
 use crate::Filters;
 use crate::backend::Backend;
@@ -43,6 +43,12 @@ pub(crate) enum Request {
         seq: u64,
         subject: String,
         finder: Finder,
+    },
+    /// Make `change` to the project `project`, by id.
+    UpdateProject {
+        source: usize,
+        project: String,
+        change: ProjectChange,
     },
     /// Change the issue, which looked like `before` until it was changed on
     /// screen, in `form` when it was written in one.
@@ -86,6 +92,7 @@ impl Request {
             Request::Team { .. }
             | Request::Roadmap { .. }
             | Request::Related { .. }
+            | Request::UpdateProject { .. }
             | Request::Image { .. }
             | Request::Update { .. }
             | Request::UpdateMany { .. }
@@ -119,6 +126,11 @@ pub(crate) enum Reply {
         source: usize,
         seq: u64,
         result: Result<Vec<(Issue, String)>, String>,
+    },
+    /// Whether a project took the change made to it.
+    ProjectUpdated {
+        source: usize,
+        result: Result<(), String>,
     },
     Updated {
         source: usize,
@@ -213,6 +225,14 @@ fn run(backends: &[Arc<dyn Backend>], request: Request) -> Option<Reply> {
             source,
             seq,
             result: related(&**backends.get(source)?, &subject, &finder),
+        },
+        Request::UpdateProject {
+            source,
+            project,
+            change,
+        } => Reply::ProjectUpdated {
+            source,
+            result: backends.get(source)?.update_project(&project, &change),
         },
         Request::Update {
             source,

@@ -24,6 +24,25 @@ pub struct Roadmap {
     pub projects: Vec<RoadProject>,
     /// None between sprints, or for a team that has none.
     pub sprint: Option<Sprint>,
+    /// Every status a project can be given, in their order.
+    pub statuses: Vec<ProjectStatus>,
+}
+
+/// A change to a project. A field left `None` is left alone; a lead of
+/// `Some(None)` clears it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProjectChange {
+    pub status_id: Option<String>,
+    pub lead_id: Option<Option<String>>,
+}
+
+/// A status a project can have, such as `Now` or `Completed`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProjectStatus {
+    pub id: String,
+    pub name: String,
+    /// As `RoadProject::status_at`.
+    pub at: (u8, i64),
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -32,6 +51,7 @@ pub struct RoadProject {
     pub name: String,
     /// Its status, in the workspace's own words, such as `Now` or `Planned`.
     pub status: String,
+    pub status_id: Option<String>,
     /// Where that status comes among the others: those under way, then
     /// planned, then the backlog, each in the workspace's order.
     pub status_at: (u8, i64),
@@ -39,6 +59,9 @@ pub struct RoadProject {
     pub start: Option<String>,
     /// The day it is due.
     pub target: Option<String>,
+    /// The person who leads it, by name and by id.
+    pub lead: Option<String>,
+    pub lead_id: Option<String>,
     /// Its issues done, and all of them but the canceled ones.
     pub done: usize,
     pub total: usize,
@@ -110,16 +133,18 @@ fn nodes<'a>(value: &'a Value, pointer: &str) -> &'a [Value] {
         .map_or(&[], Vec::as_slice)
 }
 
-/// As `RoadProject::status_at`.
-fn status_at(project: &Value) -> (u8, i64) {
-    let kind = match text(project, "/status/type").as_deref() {
+/// As `RoadProject::status_at`, of `status`.
+fn status_at(status: &Value) -> (u8, i64) {
+    let kind = match text(status, "/type").as_deref() {
         Some("started") => 0,
         Some("paused") => 1,
         Some("planned") => 2,
+        Some("completed") => 4,
+        Some("canceled") => 5,
         _ => 3,
     };
-    let position = project
-        .pointer("/status/position")
+    let position = status
+        .pointer("/position")
         .and_then(Value::as_f64)
         .unwrap_or(0.0);
     // Positions are fractions, once a status is dragged between two others.
@@ -140,8 +165,11 @@ fn roadmap_in(data: &Value, key: &str) -> Result<Roadmap, Error> {
                 name: text(project, "/name").unwrap_or_default(),
                 start: text(project, "/startDate"),
                 target: text(project, "/targetDate"),
+                lead: text(project, "/lead/name"),
+                lead_id: text(project, "/lead/id"),
                 status: text(project, "/status/name").unwrap_or_default(),
-                status_at: status_at(project),
+                status_id: text(project, "/status/id"),
+                status_at: project.get("status").map_or((3, 0), status_at),
                 ..RoadProject::default()
             })
         })
@@ -157,7 +185,22 @@ fn roadmap_in(data: &Value, key: &str) -> Result<Roadmap, Error> {
             ends: text(cycle, "/endsAt").unwrap_or_default(),
             issues: Vec::new(),
         });
-    Ok(Roadmap { projects, sprint })
+    let mut statuses: Vec<ProjectStatus> = nodes(data, "/projectStatuses/nodes")
+        .iter()
+        .filter_map(|status| {
+            Some(ProjectStatus {
+                id: text(status, "/id")?,
+                name: text(status, "/name").unwrap_or_default(),
+                at: status_at(status),
+            })
+        })
+        .collect();
+    statuses.sort_by_key(|status| status.at);
+    Ok(Roadmap {
+        projects,
+        sprint,
+        statuses,
+    })
 }
 
 /// A page of issues, the canceled and the deleted left out.
@@ -205,8 +248,10 @@ impl Client {
         let query = "query($key: String!) { \
             teams(first: 1, filter: { key: { eqIgnoreCase: $key } }) { nodes { \
               projects(first: 100, filter: { status: { type: { nin: [\"completed\", \"canceled\"] } } }) { \
-                nodes { id name startDate targetDate status { name type position } } } \
-              activeCycle { id number name startsAt endsAt } } } }";
+                nodes { id name startDate targetDate lead { id name } \
+                  status { id name type position } } } \
+              activeCycle { id number name startsAt endsAt } } } \
+            projectStatuses { nodes { id name type position } } }";
         let data = self.query(query, json!({ "key": key }))?;
         let mut roadmap = roadmap_in(&data, key)?;
         self.read_projects(&mut roadmap.projects)?;
@@ -220,6 +265,21 @@ impl Client {
             )?;
         }
         Ok(roadmap)
+    }
+
+    /// Makes `change` to project `project`, by id.
+    pub fn update_project(&self, project: &str, change: &ProjectChange) -> Result<(), Error> {
+        let query = "mutation($id: String!, $input: ProjectUpdateInput!) { \
+            projectUpdate(id: $id, input: $input) { success } }";
+        let mut input = serde_json::Map::new();
+        if let Some(status) = &change.status_id {
+            input.insert("statusId".into(), json!(status));
+        }
+        if let Some(lead) = &change.lead_id {
+            input.insert("leadId".into(), json!(lead));
+        }
+        let data = self.query(query, json!({ "id": project, "input": input }))?;
+        crate::succeeded(&data, "/projectUpdate/success", project)
     }
 
     /// Hands `take` every page of the issues `filter` asks for, each issue
@@ -281,15 +341,29 @@ mod tests {
         let data = json!({ "teams": { "nodes": [{
             "projects": { "nodes": [
                 { "id": "p1", "name": "Checkout", "startDate": "2026-12-15", "targetDate": "2027-01-30",
-                  "status": { "name": "Now", "type": "started", "position": 2.5 } },
+                  "lead": { "id": "u1", "name": "Zoe Hart" },
+                  "status": { "id": "s1", "name": "Now", "type": "started", "position": 2.5 } },
                 { "id": "p2", "name": "Search", "startDate": null, "targetDate": null,
                   "status": { "name": "Later", "type": "backlog", "position": 0 } } ] },
             "activeCycle": { "number": 14.0, "name": null,
                 "startsAt": "2026-12-15T00:00:00.000Z",
-                "endsAt": "2026-12-29T00:00:00.000Z" } }] } });
+                "endsAt": "2026-12-29T00:00:00.000Z" } }] },
+            "projectStatuses": { "nodes": [
+                { "id": "s3", "name": "Done", "type": "completed", "position": 0 },
+                { "id": "s2", "name": "Later", "type": "backlog", "position": 0 },
+                { "id": "s1", "name": "Now", "type": "started", "position": 2.5 } ] } });
         let read = roadmap_in(&data, "END").unwrap();
         assert_eq!(read.projects[0].target.as_deref(), Some("2027-01-30"));
+        assert_eq!(read.projects[0].lead.as_deref(), Some("Zoe Hart"));
+        assert_eq!(read.projects[0].lead_id.as_deref(), Some("u1"));
+        assert_eq!(read.projects[1].lead, None);
         assert_eq!(read.projects[1].start, None);
+        let order: Vec<&str> = read.statuses.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(
+            order,
+            ["Now", "Later", "Done"],
+            "under way first, done last"
+        );
         let statuses: Vec<_> = read
             .projects
             .iter()

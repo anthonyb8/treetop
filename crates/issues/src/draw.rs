@@ -501,15 +501,15 @@ impl Screen {
         }
     }
 
-    /// [3]'s title beside the roadmap: the project listed, or how many
+    /// [2]'s title beside the roadmap: the project listed, or how many
     /// issues are.
     pub fn beside_title(&self, p: &Palette) -> Vec<Span<'static>> {
         let Some(name) = self.listed_project().map(|project| project.name.clone()) else {
-            let mut spans = vec![Span::raw(" [3] Issues ")];
+            let mut spans = vec![Span::raw(" [2] Issues ")];
             spans.extend(self.list_title(p));
             return spans;
         };
-        let mut spans = vec![Span::raw(format!(" [3] {name} "))];
+        let mut spans = vec![Span::raw(format!(" [2] {name} "))];
         // The count is in the panel, by group.
         spans.extend(self.list_title(p).into_iter().skip(1));
         spans.retain(|span| !span.content.contains("loading"));

@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 pub use edit::{Change, NewIssue};
 pub use filter::{ANY_STATE, Filter, ME, NO_PROJECT, NOT_STARTED, UNASSIGNED, priority};
 pub use model::{Comment, Cycle, Detail, Issue, Link, Named, Project, Standing, State, Team};
-pub use roadmap::{RoadIssue, RoadProject, Roadmap, Sprint};
+pub use roadmap::{ProjectChange, ProjectStatus, RoadIssue, RoadProject, Roadmap, Sprint};
 
 use model::{ISSUE_FIELDS, PROJECT_FIELDS, RawIssue, RawStanding, RawTeam, STANDING_FIELDS};
 

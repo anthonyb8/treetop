@@ -6,8 +6,8 @@
 use std::sync::Arc;
 
 use linear::{
-    ANY_STATE, Change, Client, Comment, Detail, ErrorKind, Issue, NewIssue, Project, Roadmap,
-    Standing, Team,
+    ANY_STATE, Change, Client, Comment, Detail, ErrorKind, Issue, NewIssue, Project, ProjectChange,
+    Roadmap, Standing, Team,
 };
 
 use crate::Filters;
@@ -34,6 +34,11 @@ pub trait Backend: Send + Sync {
     /// that has none to show.
     fn roadmap(&self) -> Result<Option<Roadmap>, String> {
         Ok(None)
+    }
+
+    /// Makes `change` to project `project`, by id.
+    fn update_project(&self, _project: &str, _change: &ProjectChange) -> Result<(), String> {
+        Err(READ_ONLY.into())
     }
 
     /// One issue with its description, comments and links.
@@ -275,6 +280,12 @@ impl Backend for Linear {
         self.client()?
             .roadmap(key)
             .map(Some)
+            .map_err(|err| err.message)
+    }
+
+    fn update_project(&self, project: &str, change: &ProjectChange) -> Result<(), String> {
+        self.client()?
+            .update_project(project, change)
             .map_err(|err| err.message)
     }
 
