@@ -1437,9 +1437,7 @@ impl App {
         if let Some(tree) = self.trees.iter_mut().find(|t| t.path == path) {
             tree.sidecar = Some(Box::new(record.clone()));
         }
-        let last = self.rows().len().saturating_sub(1);
-        self.selected = self.selected.min(last);
-        self.reselect(Some(path.clone()));
+        self.put_cursor(Some(Place::Tree(path.clone())));
         Outcome::Record { path, record }
     }
 
@@ -1469,6 +1467,7 @@ impl App {
             .iter()
             .filter(|t| held.contains(&t.path))
             .all(Self::is_parked);
+        let cursor = self.cursor_to_keep(true);
         let mut records = Vec::new();
         for tree in self.trees.iter_mut().filter(|t| held.contains(&t.path)) {
             let mut record = record_of(tree);
@@ -1482,8 +1481,7 @@ impl App {
         } else {
             format!("{n} trees are back from Parked")
         });
-        let last = self.rows().len().saturating_sub(1);
-        self.selected = self.selected.min(last);
+        self.put_cursor(cursor);
         Outcome::Records(records)
     }
 
@@ -2947,11 +2945,11 @@ impl App {
         self.put_cursor(cursor);
     }
 
-    /// Keeps the cursor on the same tree, keeps each surviving tree's probed
+    /// Keeps the cursor on the same row, keeps each surviving tree's probed
     /// processes, agents and git state until the next probe replaces them, and drops
     /// marks and settled job states on trees that have left the pool.
     fn replace_trees(&mut self, mut trees: Vec<Tree>) {
-        let cursor = self.current().map(|t| t.path.clone());
+        let cursor = self.cursor_to_keep(true);
         for tree in &mut trees {
             if let Some(old) = self.trees.iter().find(|old| old.path == tree.path) {
                 tree.processes = old.processes.clone();
@@ -2968,20 +2966,13 @@ impl App {
         self.marked.retain(|p| paths.contains(p));
         self.jobs
             .retain(|path, state| state.is_active() || paths.contains(path));
-        let rows = self.rows();
-        let at = cursor.and_then(|c| {
-            rows.iter()
-                .position(|row| matches!(row, ListRow::Tree(t) if t.path == c))
-        });
-        let last = rows.len().saturating_sub(1);
-        let has_tree = rows.iter().any(|row| matches!(row, ListRow::Tree(_)));
-        drop(rows);
         // The first listing puts the cursor on the first tree, not a heading.
-        self.selected = match at {
-            Some(at) => at,
-            None if !self.is_cursor_placed => self.first_tree_row(),
-            None => self.selected.min(last),
-        };
+        if self.is_cursor_placed || matches!(cursor, Some(Place::Tree(_))) {
+            self.put_cursor(cursor);
+        } else {
+            self.selected = self.first_tree_row();
+        }
+        let has_tree = !self.visible().is_empty();
         self.is_cursor_placed |= has_tree;
     }
 
@@ -4082,6 +4073,13 @@ impl App {
         if let Some(file) = &self.asked_file {
             crate::state::write(file, &self.asked);
         }
+    }
+
+    /// Takes the workspace's planning chats, as one starts or is deleted.
+    pub fn apply_plan_chats(&mut self, chats: Vec<Scratch>) {
+        let cursor = self.cursor_to_keep(self.is_reports_read);
+        self.plan_chats = chats;
+        self.put_cursor(cursor);
     }
 
     /// Takes the latest reports.
@@ -7476,6 +7474,44 @@ pub(crate) mod tests {
         )]);
         assert_eq!(shape(&app), ["▸working 1", "▾idle 2", "4", "8"]);
         assert_eq!(app.selected, 0, "on Working, not on tree 8");
+    }
+
+    /// Parked with `x`, alone or marked, into a folded Parked, a tree leaves
+    /// the cursor on that heading, so a second `x` parks no other tree.
+    #[test]
+    fn parking_into_a_folded_parked_leaves_the_cursor_on_its_heading() {
+        for is_marked in [false, true] {
+            let mut app = app();
+            app.is_parked_shut = true;
+            select(&mut app, "4");
+            if is_marked {
+                app.marked.insert("/p/4/app".into());
+            }
+            press(&mut app, KeyCode::Char('x'));
+            assert_eq!(shape(&app), ["▾idle 1", "8", "▸parked 1"]);
+            assert_eq!(app.selected, 2, "marked: {is_marked}");
+        }
+    }
+
+    #[test]
+    fn the_cursor_stays_on_a_planning_chat_as_a_tree_or_a_newer_chat_joins_above_it() {
+        let mut app = app();
+        app.is_reports_read = true;
+        app.apply_plan_chats(vec![scratch("j1", "plan 1")]);
+        app.selected = 3;
+        let on = |app: &App| app.current_chat().map(|c| c.name.clone());
+        assert_eq!(on(&app).as_deref(), Some("plan 1"));
+        app.apply_plan_chats(vec![scratch("j2", "plan 2"), scratch("j1", "plan 1")]);
+        assert_eq!(shape(&app), ["▾idle 4", "4", "8", "plan 2", "plan 1"]);
+        assert_eq!(on(&app).as_deref(), Some("plan 1"), "a newer chat");
+        let mut trees = app.trees.clone();
+        let mut leased = trees.iter().find(|t| t.name == "8").unwrap().clone();
+        leased.name = "9".into();
+        leased.path = "/p/9/app".into();
+        trees.push(leased);
+        app.replace_trees(trees);
+        assert_eq!(shape(&app), ["▾idle 5", "4", "8", "9", "plan 2", "plan 1"]);
+        assert_eq!(on(&app).as_deref(), Some("plan 1"), "a tree leased");
     }
 
     #[test]

@@ -520,7 +520,7 @@ fn run(
                 Update::Reports(reports) => {
                     // Read with the reports, so a chat started or deleted
                     // elsewhere comes and goes on the board.
-                    app.plan_chats = scratch::planning(checkout);
+                    app.apply_plan_chats(scratch::planning(checkout));
                     app.apply_reports(reports);
                 }
                 Update::Sidecars(sidecars) => app.apply_sidecars(sidecars),
@@ -810,13 +810,13 @@ fn run(
                 }
                 // A planning chat's joins the board, to open from there.
                 Ok(chat) if app.opening.is_none() => {
-                    app.plan_chats = scratch::planning(checkout);
+                    app.apply_plan_chats(scratch::planning(checkout));
                     app.message = Some(format!("{} is ready; it is on the board", chat.name));
                 }
                 Ok(chat) => {
                     app.opening = None;
                     if is_planning {
-                        app.plan_chats = scratch::planning(checkout);
+                        app.apply_plan_chats(scratch::planning(checkout));
                     }
                     open_chat(
                         term,
@@ -899,7 +899,7 @@ fn run(
         removing_scratch.retain(|result| match result.try_recv() {
             Ok(Ok(name)) => {
                 // A planning chat's leaves the board too.
-                app.plan_chats = scratch::planning(checkout);
+                app.apply_plan_chats(scratch::planning(checkout));
                 app.message = Some(format!("deleted {name}"));
                 is_stale = true;
                 false
