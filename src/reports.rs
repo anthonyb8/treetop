@@ -7,6 +7,9 @@
 //!   `detail`, the question in `needs` and `needsAsk` while blocked (blocked
 //!   without either is your message arriving, read as working), the answer in
 //!   `output.result` once done, and where it works (`worktreePath`, else `cwd`).
+//! - its `fan`: the background tasks it waits on, a shell's `label` being
+//!   its command, which says whether it waits on CI or on Mergify, and a
+//!   monitor's what it watches, in words.
 //! - `timeline.jsonl`: one `{at, state, detail, text}` line per step, `text`
 //!   being the agent's own message at that step, empty where it had none.
 //!
@@ -104,6 +107,9 @@ pub struct Report {
     pub updated: SystemTime,
     /// Its latest steps, oldest first.
     pub steps: Vec<Step>,
+    /// While working, what its background shell waits on, as `wait_of`
+    /// names it.
+    pub waits_on: Option<&'static str>,
 }
 
 #[derive(Deserialize)]
@@ -112,6 +118,8 @@ struct Raw {
     state: String,
     #[serde(default)]
     name: Option<String>,
+    #[serde(default)]
+    detail: Option<String>,
     #[serde(default)]
     needs: Option<Value>,
     #[serde(default)]
@@ -122,6 +130,80 @@ struct Raw {
     worktree_path: Option<PathBuf>,
     #[serde(default)]
     cwd: Option<PathBuf>,
+    #[serde(default)]
+    fan: Vec<RawTask>,
+}
+
+#[derive(Deserialize)]
+struct RawTask {
+    #[serde(default)]
+    kind: String,
+    #[serde(default)]
+    label: String,
+    /// When it ended; Claude Code keeps it listed for a while after.
+    #[serde(default, rename = "doneAt")]
+    done_at: Option<Value>,
+}
+
+/// What a job waits on where it is neither CI nor the merge: a test run, a
+/// build or another command of its own on this computer.
+pub const LOCAL_RUN: &str = "a local run";
+
+/// What a background shell running `command` waits on: `Mergify` for its
+/// queue or a merge, `CI` for checks or a workflow run, else a local run.
+/// None for a server, which runs until it is stopped.
+/// shortcut: a server is told by its command's usual names; one started
+/// another way reads as a run while its job says it is still working.
+pub fn wait_of(command: &str) -> Option<&'static str> {
+    let command = command.to_lowercase();
+    let has = |words: &[&str]| words.iter().any(|w| command.contains(w));
+    if has(&["mergify", "merge queue", "merge_queue", "mergequeue"]) {
+        Some("Mergify")
+    } else if has(&[
+        "gh run watch",
+        "gh run view",
+        "gh pr checks",
+        "statuscheckrollup",
+        "/check-runs",
+        "/actions/runs",
+    ]) {
+        Some("CI")
+    } else if has(&["mergedat", "gh pr merge", "\"merged\""]) {
+        Some("Mergify")
+    } else if has(&[
+        "npm start",
+        "yarn start",
+        "pnpm start",
+        "run start",
+        "run dev",
+        "yarn dev",
+        "pnpm dev",
+        "http.server",
+    ]) {
+        None
+    } else {
+        Some(LOCAL_RUN)
+    }
+}
+
+/// What a monitor waits on, from what its job last said, which follows the
+/// PR from its checks to the queue, else from the monitor's own `label`.
+fn watch_of(detail: Option<&str>, label: &str) -> &'static str {
+    let said = |text: &str| {
+        let text = text.to_lowercase();
+        let mut words = text.split(|c: char| !c.is_alphanumeric());
+        if text.contains("mergify") || text.contains("merge queue") {
+            Some("Mergify")
+        } else if words.any(|w| matches!(w, "ci" | "checks")) {
+            Some("CI")
+        } else {
+            None
+        }
+    };
+    detail
+        .and_then(said)
+        .or_else(|| said(label))
+        .unwrap_or(LOCAL_RUN)
 }
 
 #[derive(Deserialize)]
@@ -145,6 +227,21 @@ fn non_empty(text: Option<&str>) -> Option<String> {
 /// The job as a report, from the text of its two files.
 fn report(job: &str, state_json: &str, timeline: &str, updated: SystemTime) -> Option<Report> {
     let raw: Raw = serde_json::from_str(state_json).ok()?;
+    // The merge, then CI, over a local run.
+    let waits_on = raw
+        .fan
+        .iter()
+        .filter(|task| task.done_at.as_ref().is_none_or(Value::is_null))
+        .filter_map(|task| match task.kind.as_str() {
+            "shell" => wait_of(&task.label),
+            "monitor" => Some(watch_of(raw.detail.as_deref(), &task.label)),
+            _ => None,
+        })
+        .min_by_key(|on| match *on {
+            "Mergify" => 0,
+            "CI" => 1,
+            _ => 2,
+        });
     let needs_ask = raw.needs_ask.as_ref().filter(|a| !a.is_null());
     // The question in its own words: `needs`, else `needsAsk`'s text.
     let needs = non_empty(raw.needs.as_ref().and_then(Value::as_str)).or_else(|| {
@@ -160,6 +257,9 @@ fn report(job: &str, state_json: &str, timeline: &str, updated: SystemTime) -> O
     let asks = needs.is_some() || needs_ask.is_some();
     let state = match State::parse(&raw.state)? {
         State::Blocked if !asks => State::Working,
+        // A job that ended its turn still watching its PR is not done: it
+        // wakes when the watch fires.
+        State::Done if waits_on.is_some_and(|on| on != LOCAL_RUN) => State::Working,
         state => state,
     };
     let needs = needs.filter(|_| state == State::Blocked);
@@ -193,6 +293,7 @@ fn report(job: &str, state_json: &str, timeline: &str, updated: SystemTime) -> O
         dir: raw.worktree_path.or(raw.cwd),
         updated,
         steps,
+        waits_on: waits_on.filter(|_| state == State::Working),
     })
 }
 
@@ -351,6 +452,91 @@ pub fn age(since: SystemTime) -> String {
 mod tests {
     use super::*;
     use crate::agents::Status;
+
+    #[test]
+    fn a_working_job_says_whether_its_shell_waits_on_ci_or_mergify() {
+        let waiting = |label: &str, state: &str| {
+            let json = serde_json::json!({
+                "state": state,
+                "fan": [{"id": "b1", "kind": "shell", "label": label}],
+            });
+            report("j1", &json.to_string(), "", SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .waits_on
+        };
+        let watch = "cd /p/2/app; gh run watch 4933 --exit-status; gh pr view 1194";
+        assert_eq!(waiting(watch, "working"), Some("CI"));
+        assert_eq!(waiting("gh pr checks 12 --watch", "working"), Some("CI"));
+        let queue = "until gh pr view 12 --json mergedAt -q .mergedAt; do sleep 30; done";
+        assert_eq!(waiting(queue, "working"), Some("Mergify"));
+        assert_eq!(waiting("mergify queue show 12", "working"), Some("Mergify"));
+        assert_eq!(waiting("npm run build", "working"), Some(LOCAL_RUN));
+        assert_eq!(waiting("npm run start > start.log 2>&1", "working"), None);
+        let ended =
+            r#"{"state":"working","fan":[{"kind":"monitor","label":"PR #1 checks","doneAt":5}]}"#;
+        let ended = report("j1", ended, "", SystemTime::UNIX_EPOCH).unwrap();
+        assert_eq!(ended.waits_on, None, "a watch that ended");
+        assert_eq!(
+            waiting("npm run build", "done"),
+            None,
+            "only while it works"
+        );
+        let none = report("j1", r#"{"state":"working"}"#, "", SystemTime::UNIX_EPOCH);
+        assert_eq!(none.unwrap().waits_on, None);
+    }
+
+    #[test]
+    fn a_job_that_ended_its_turn_watching_its_pr_is_still_at_work() {
+        let ended = |kind: &str, label: &str| {
+            let json = serde_json::json!({
+                "state": "done",
+                "detail": "PR #12 open; the sidebar now folds",
+                "output": {"result": "PR #12 opened"},
+                "fan": [{"id": "b1", "kind": kind, "label": label}],
+            });
+            report("j1", &json.to_string(), "", SystemTime::UNIX_EPOCH).unwrap()
+        };
+        let watching = ended("monitor", "PR #12 checks and state");
+        assert_eq!(watching.state, State::Working);
+        assert_eq!(watching.waits_on, Some("CI"));
+        // Its `detail` is a status line, not its words, so it says nothing.
+        assert_eq!(watching.text, "");
+        // A dev server left running leaves it done.
+        let serving = ended("shell", "npm run start");
+        assert_eq!((serving.state, serving.waits_on), (State::Done, None));
+        assert_eq!(serving.text, "PR #12 opened");
+    }
+
+    #[test]
+    fn a_job_watching_its_pr_with_a_monitor_says_whether_it_is_ci_or_mergify() {
+        let watching = |detail: &str, label: &str| {
+            let json = serde_json::json!({
+                "state": "working",
+                "detail": detail,
+                "fan": [{"id": "b1", "kind": "monitor", "label": label}],
+            });
+            report("j1", &json.to_string(), "", SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .waits_on
+        };
+        let pr = "PR #12 checks, comments, reviews and merge state";
+        assert_eq!(watching("waiting on CI gate", pr), Some("CI"));
+        let queued = "Mergify queue still merging; no action needed";
+        assert_eq!(watching(queued, pr), Some("Mergify"));
+        assert_eq!(watching("decided the order", pr), Some("CI"), "its label");
+        assert_eq!(watching("tailing", "the dev log"), Some(LOCAL_RUN));
+        // Beside a dev server started before it.
+        let json = serde_json::json!({
+            "state": "working",
+            "detail": "PR in merge queue; red CI gate is expected",
+            "fan": [
+                {"id": "b1", "kind": "shell", "label": "npm run start"},
+                {"id": "b2", "kind": "monitor", "label": pr},
+            ],
+        });
+        let both = report("j1", &json.to_string(), "", SystemTime::UNIX_EPOCH);
+        assert_eq!(both.unwrap().waits_on, Some("Mergify"));
+    }
 
     /// The shape of a job's state as Claude Code writes it, trimmed.
     const BLOCKED: &str = r#"{"state":"blocked","detail":"asking about the branch",

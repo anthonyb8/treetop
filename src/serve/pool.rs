@@ -334,6 +334,7 @@ pub(super) mod tests {
             dir: Some(PathBuf::from("/pool/17")),
             updated: UNIX_EPOCH + Duration::from_secs(200),
             steps: Vec::new(),
+            waits_on: None,
         }]);
         app
     }
