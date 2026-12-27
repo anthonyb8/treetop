@@ -52,7 +52,8 @@ const REPORT_SLACK: u64 = 30;
 /// has run a turn well past, answered since, goes by the session, idle being
 /// done and busy working, and a status treetop does not know working, since
 /// only Claude Code's own `waiting` says it asks; a working report whose
-/// session sits idle after its turn is done.
+/// session sits idle after its turn is done, unless it waits on a command
+/// of its own still running.
 pub fn report_state(report: &Report, trees: &[Tree]) -> State {
     let Some(agent) = trees
         .iter()
@@ -76,7 +77,11 @@ pub fn report_state(report: &Report, trees: &[Tree]) -> State {
         }
         (State::Blocked, Some(Status::Idle)) if is_past => State::Done,
         (State::Blocked, Some(Status::Busy) | None) if is_past => State::Working,
-        (State::Working, Some(Status::Idle)) if agent.active_at.is_some() => State::Done,
+        (State::Working, Some(Status::Idle))
+            if agent.active_at.is_some() && report.waits_on.is_none() =>
+        {
+            State::Done
+        }
         (state, _) => state,
     }
 }
@@ -8455,6 +8460,7 @@ pub(crate) mod tests {
             dir: Some(PathBuf::from(dir)),
             updated: SystemTime::UNIX_EPOCH + Duration::from_secs(1_000 - age),
             steps: Vec::new(),
+            waits_on: None,
         }
     }
 
