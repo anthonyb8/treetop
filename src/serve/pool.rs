@@ -2,7 +2,7 @@
 //! base, then Parked, with the trees waiting on you lifted out above them,
 //! and each tree as a card carrying what its row shows. Built from the
 //! screen's own `App`, so the marks and order are the list's, not a second
-//! reading; the phone does not split a base by stage as [2] does.
+//! reading; the phone does not split a base by status as [2] does.
 
 use crate::marks::Said;
 use std::time::{SystemTime, UNIX_EPOCH};
