@@ -1251,6 +1251,15 @@ impl App {
         })
     }
 
+    /// The group a planning chat is listed under, by what it does.
+    fn group_of_chat(&self, chat: &Scratch) -> Group {
+        match self.plan_state(chat) {
+            Status::Waiting => Group::NeedsYou,
+            Status::Busy => Group::Working,
+            Status::Idle | Status::Cold => Group::Idle,
+        }
+    }
+
     /// The group is folded to its heading. Every group starts open, Parked
     /// too, as another workspace's are.
     pub fn is_folded(&self, group: &Group) -> bool {
@@ -1294,21 +1303,18 @@ impl App {
     /// The board as it shows: its trees under Needs you, Working, Reviewing,
     /// Done and Idle, then Parked, each group under a heading with its count
     /// and none shown empty; the planning chats are grouped the same way on
-    /// the pool's base board. Within a group, those waiting on you come first,
-    /// then trees by most recent activity, those with none in pool order, then
-    /// the chats. A folded group shows its heading alone; a filter opens every
-    /// group and leaves out those it finds nothing in. Last, the count of the
-    /// pool's free trees.
+    /// the pool's base board. Within a group, the trees go by number, then the
+    /// chats, so a row moves only as its group changes. A folded group shows
+    /// its heading alone; a filter opens every group and leaves out those it
+    /// finds nothing in. Last, the count of the pool's free trees.
     pub fn rows(&self) -> Vec<ListRow<'_>> {
         let board = self.board();
         let needle = self.filter.to_lowercase();
-        let mut trees: Vec<&Tree> = self
+        let trees = self
             .trees
             .iter()
             .filter(|t| board.is_some() && self.board_of(t) == board)
-            .filter(|t| self.is_found(t, &needle))
-            .collect();
-        trees.sort_by_cached_key(|t| self.order_in_group(t));
+            .filter(|t| self.is_found(t, &needle));
         // Each group's rows, each with whether it waits on you.
         let mut groups: BTreeMap<Group, Vec<(bool, ListRow)>> = BTreeMap::new();
         for tree in trees {
@@ -1325,20 +1331,13 @@ impl App {
                 .iter()
                 .filter(|c| c.name.to_lowercase().contains(&needle));
             for chat in chats {
-                let state = self.plan_state(chat);
-                let group = match state {
-                    Status::Waiting => Group::NeedsYou,
-                    Status::Busy => Group::Working,
-                    Status::Idle | Status::Cold => Group::Idle,
-                };
-                let row = (state == Status::Waiting, ListRow::Chat(chat));
+                let group = self.group_of_chat(chat);
+                let row = (group == Group::NeedsYou, ListRow::Chat(chat));
                 groups.entry(group).or_default().push(row);
             }
         }
         let mut rows = Vec::new();
-        for (group, mut members) in groups {
-            // Stable, so the trees keep their order and the chats theirs.
-            members.sort_by_key(|(waits, _)| !waits);
+        for (group, members) in groups {
             let is_folded = needle.is_empty() && self.is_folded(&group);
             rows.push(ListRow::Heading {
                 group,
@@ -1362,8 +1361,8 @@ impl App {
         rows
     }
 
-    /// Where a tree goes within its group: waiting on you first, then the
-    /// most recently active, the rest keeping pool order.
+    /// Where a tree goes among a base's cards on the phone: waiting on you
+    /// first, then the most recently active, the rest keeping pool order.
     pub fn order_in_group(&self, tree: &Tree) -> (bool, std::cmp::Reverse<Option<u64>>) {
         (
             !self.needs_you(tree),
@@ -4616,9 +4615,10 @@ impl App {
     }
 
     /// Puts the cursor back on the row `cursor_to_keep` found it on, while
-    /// that is still listed.
+    /// that is still listed, or on the heading of the folded group the row
+    /// moved into.
     fn put_cursor(&mut self, place: Option<Place>) {
-        let is_at = |row: &ListRow| match (&place, row) {
+        let is_at = |place: &Option<Place>, row: &ListRow| match (place, row) {
             (Some(Place::Tree(path)), ListRow::Tree(tree)) => *path == tree.path,
             (Some(Place::Heading(was)), ListRow::Heading { group, .. }) => was == group,
             (Some(Place::Chat(job)), ListRow::Chat(chat)) => *job == chat.job,
@@ -4626,7 +4626,24 @@ impl App {
             _ => false,
         };
         let rows = self.rows();
-        let at = rows.iter().position(is_at).unwrap_or(self.selected);
+        let find = |place: &Option<Place>| rows.iter().position(|row| is_at(place, row));
+        let heading = || {
+            let group = match &place {
+                Some(Place::Tree(path)) => {
+                    let tree = self.trees.iter().find(|t| t.path == *path)?;
+                    // Its group on another board is not the one shown here.
+                    let is_shown = self.board_of(tree) == self.board();
+                    self.group_of(tree).filter(|_| is_shown)
+                }
+                Some(Place::Chat(job)) => {
+                    let chat = self.plan_chats.iter().find(|c| c.job == *job)?;
+                    Some(self.group_of_chat(chat))
+                }
+                _ => None,
+            };
+            find(&group.map(Place::Heading))
+        };
+        let at = find(&place).or_else(heading).unwrap_or(self.selected);
         self.selected = at.min(rows.len().saturating_sub(1));
     }
 
@@ -7359,13 +7376,13 @@ pub(crate) mod tests {
             report("old", State::Working, "/p/4/app", 500),
             report("new", State::Working, "/p/8/app", 10),
         ]);
-        assert_eq!(names(&app), ["8", "4"]);
+        assert_eq!(names(&app), ["4", "8"], "a later report moves no row");
         let quiet = Agent {
             active_at: Some(1_000),
             answered_at: None,
             ..agent("quiet")
         };
-        app.apply_agents(&HashMap::from([(PathBuf::from("/p/4/app"), vec![quiet])]));
+        app.apply_agents(&HashMap::from([(PathBuf::from("/p/8/app"), vec![quiet])]));
         assert_eq!(names(&app), ["4", "8"], "a later turn moves no row");
         app.apply_reports(vec![
             report("old", State::Working, "/p/4/app", 500),
@@ -7423,6 +7440,42 @@ pub(crate) mod tests {
             assert_eq!(shape(&app), ["▾working 1", "4", "▾idle 2", "8", "plan 1"]);
             assert!(shape(&app)[app.selected].starts_with(row), "{row}");
         }
+    }
+
+    /// A row that moves into a folded group is out of sight: the cursor goes
+    /// to that group's heading, never to the tree that took the row's place.
+    #[test]
+    fn the_cursor_goes_to_the_heading_of_a_folded_group_its_row_moves_into() {
+        let mut app = app();
+        let busy = at_status("8", Status::Busy, Some(1));
+        app.apply_agents(&HashMap::from([
+            at_status("4", Status::Busy, Some(1)),
+            busy.clone(),
+        ]));
+        app.folded.insert(Group::Done);
+        select(&mut app, "4");
+        app.apply_agents(&HashMap::from([
+            at_status("4", Status::Idle, Some(2)),
+            busy,
+        ]));
+        assert_eq!(shape(&app), ["▾working 1", "8", "▸done 1"]);
+        assert_eq!(app.selected, 2, "on Done, not on tree 8");
+
+        let mut app = super::tests::app();
+        app.plan_chats = vec![scratch("j1", "plan 1")];
+        app.is_reports_read = true;
+        app.folded.insert(Group::Working);
+        app.selected = 3;
+        assert_eq!(app.current_chat().map(|c| c.name.as_str()), Some("plan 1"));
+        app.apply_reports(vec![crate::marks::tests::report(
+            "j1",
+            "/state/scratch",
+            State::Working,
+            "",
+            1,
+        )]);
+        assert_eq!(shape(&app), ["▸working 1", "▾idle 2", "4", "8"]);
+        assert_eq!(app.selected, 0, "on Working, not on tree 8");
     }
 
     #[test]
@@ -7574,7 +7627,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_parked_tree_that_needs_you_stays_parked_at_the_top_of_parked() {
+    fn a_parked_tree_that_needs_you_stays_parked_in_its_place() {
         let mut app = app();
         press(&mut app, KeyCode::Char('x'));
         select(&mut app, "8");
@@ -7592,8 +7645,8 @@ pub(crate) mod tests {
         app.apply_reports(vec![report("ask", State::Blocked, "/p/8/app", 1)]);
         assert_eq!(
             shape(&app),
-            ["▾parked 2", "8", "4"],
-            "first, and still set aside"
+            ["▾parked 2", "4", "8"],
+            "still set aside, by number"
         );
         app.selected = 0;
         press(&mut app, KeyCode::Enter);

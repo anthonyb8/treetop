@@ -633,8 +633,8 @@ fn a_tree_moves_from_working_to_done_as_its_agent_finishes_with_the_cursor_on_it
         root, mut screen, ..
     } = two_workspaces_with("groups", "", |root| {
         add_tree(root, "here", "0", Some("here-zero"));
-        // Tree 0's agent wrote last, so it leads Done once tree 1 joins it,
-        // on the row the cursor was on.
+        // Tree 0 goes before tree 1 by number, so it leads Done once tree 1
+        // joins it, on the row the cursor was on.
         for (job, tree, status, ago) in [
             ("a1b2c3d4", "here-trees/1", "busy", 60),
             ("e5f6a7b8", "here-trees/0", "idle", 30),

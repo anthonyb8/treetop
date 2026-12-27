@@ -31,13 +31,13 @@ pub struct Key {
     pub id: String,
 }
 
-/// `ticket` then `title`, without the words of the title that only say the
-/// ticket again, as `start ANB-41` and `Start 41` do.
+/// `ticket` then `title`, without the ticket where the title says it again,
+/// as `start ANB-41` does. A bare number stays, since it may not be the
+/// ticket's.
 pub fn titled(ticket: &str, title: &str) -> String {
-    let number = ticket.rsplit('-').next().unwrap_or(ticket);
     let says_it = |word: &str| {
         let word = word.trim_matches(|c: char| !c.is_alphanumeric());
-        word.eq_ignore_ascii_case(ticket) || word == number
+        word.eq_ignore_ascii_case(ticket)
     };
     std::iter::once(ticket)
         .chain(title.split_whitespace().filter(|word| !says_it(word)))
@@ -1021,6 +1021,7 @@ pub mod tests {
             ("anb-16: fix login", "ANB-16 fix login"),
             ("ANB-16", "ANB-16"),
             ("Fix ANB-160", "ANB-16 Fix ANB-160"),
+            ("Upgrade to Node 16", "ANB-16 Upgrade to Node 16"),
         ] {
             assert_eq!(titled("ANB-16", title), want);
         }
