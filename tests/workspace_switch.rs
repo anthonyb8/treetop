@@ -1767,6 +1767,8 @@ fn a_tree_asks_you_only_while_its_agent_waits_on_your_answer() {
             (
                 serde_json::json!({"state": "blocked", "detail": "asking about auth",
                     "name": "login", "needs": "Clerk or Supabase?",
+                    // A background task treetop cannot read hides no question.
+                    "fan": [{"id": "b1", "kind": "shell", "label": null}],
                     "needsAsk": {"id": "q1", "text": "Clerk or Supabase?"}, "output": null,
                     "worktreePath": asks}),
                 wrote,

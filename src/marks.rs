@@ -10,7 +10,7 @@ use crate::app::{App, JobState};
 use crate::assistant;
 use crate::keel;
 use crate::pool::Tree;
-use crate::reports::{Report, State};
+use crate::reports::{CI, MERGE, Report, State};
 use crate::ship::{Ship, Stage};
 
 /// An agent's state as far as its tree's mark goes.
@@ -31,14 +31,19 @@ pub fn said(app: &App, tree: &Tree) -> Option<Said> {
 }
 
 /// What `agent`'s background command waits on, by its job's latest report:
-/// `CI`, `Mergify` or `a local run`.
-fn waits_on(app: &App, agent: &Agent) -> Option<&'static str> {
+/// `CI`, `the merge` or `a local run`. One watch can follow a PR from its
+/// checks to its merge, so a wait on CI is on the merge once the PR, at
+/// `stage`, has passed its checks.
+fn waits_on(app: &App, agent: &Agent, stage: Option<Stage>) -> Option<&'static str> {
     let job = agent.job.as_deref()?;
-    app.reports
+    let on = app
+        .reports
         .iter()
         .filter(|r| r.job == job)
         .max_by_key(|r| r.updated)?
-        .waits_on
+        .waits_on?;
+    let has_passed = matches!(stage, Some(Stage::Review | Stage::Approved | Stage::Queued));
+    Some(if on == CI && has_passed { MERGE } else { on })
 }
 
 /// The reports placed in `tree`, one of this workspace's, the assistant's
@@ -208,7 +213,7 @@ fn state(app: &App, tree: &Tree) -> (Mark, Option<String>) {
     let lead = App::agents_of(tree).into_iter().next();
     if let Some(on) = lead
         .filter(|a| matches!(a.status, None | Some(Status::Idle)))
-        .and_then(|a| waits_on(app, a))
+        .and_then(|a| waits_on(app, a, stage))
     {
         return (Mark::Working, Some(format!("waits on {on}")));
     }
@@ -766,7 +771,7 @@ pub mod tests {
         app.trees[at].agents[0].active_at = Some(1);
         for (status, on, line) in [
             (Some(Status::Idle), "CI", "waits on CI"),
-            (Some(Status::Idle), "Mergify", "waits on Mergify"),
+            (Some(Status::Idle), "the merge", "waits on the merge"),
             (
                 Some(Status::Idle),
                 crate::reports::LOCAL_RUN,
@@ -786,6 +791,37 @@ pub mod tests {
         app.reports[0].waits_on = None;
         assert_eq!(said(&app, &app.trees[at]), Some(Said::Done), "it ended");
         assert_eq!(row(&app, &app.trees[at]).mark, Mark::Idle);
+    }
+
+    /// One watch can follow a PR from its checks to its merge, its words
+    /// unchanged: once the PR's checks have passed, it waits on the merge.
+    #[test]
+    fn a_wait_on_ci_is_on_the_merge_once_the_prs_checks_have_passed() {
+        let mut app = app();
+        let at = app.trees.iter().position(|t| t.name == "2").unwrap();
+        app.trees[at].agents[0].status = Some(Status::Idle);
+        let ship = app.trees.iter().find_map(|t| t.ship.clone()).unwrap();
+        for (on, stage, line) in [
+            ("CI", Stage::Draft, "waits on CI"),
+            ("CI", Stage::Checks, "waits on CI"),
+            ("CI", Stage::Review, "waits on the merge"),
+            ("CI", Stage::Approved, "waits on the merge"),
+            ("CI", Stage::Queued, "waits on the merge"),
+            (
+                crate::reports::LOCAL_RUN,
+                Stage::Approved,
+                "waits on a local run",
+            ),
+        ] {
+            let mut waiting = report("j2", "/pool/2/app", State::Working, "", 1);
+            waiting.waits_on = Some(on);
+            app.reports = vec![waiting];
+            let mut ship = ship.clone();
+            ship.stage = stage;
+            app.trees[at].ship = Some(ship);
+            let row = row(&app, &app.trees[at]);
+            assert_eq!(row.line.as_deref(), Some(line), "{on} at {stage:?}");
+        }
     }
 
     /// An action treetop runs on a tree is the newest word on it: at work
