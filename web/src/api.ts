@@ -43,7 +43,7 @@ export interface Pr {
 }
 
 /** A tree's mark on its row in the list, as `src/marks.rs` gives it. */
-export type RowMark = "asks" | "failed" | "ready" | "working" | "planning" | "idle";
+export type RowMark = "asks" | "failed" | "ready" | "working" | "planning" | "review" | "done" | "idle";
 
 /** A tree's row in the list: its mark, its task in words, and a second line
  *  only while it needs you. */

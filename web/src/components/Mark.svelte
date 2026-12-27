@@ -10,6 +10,7 @@
     ready: { tone: "var(--green)", label: "ready to merge or merged" },
     working: { tone: "var(--blue)", label: "working" },
     planning: { tone: "var(--purple)", label: "planning" },
+    review: { tone: "var(--purple)", label: "in review" },
     waiting: { tone: "var(--yellow)", label: "waiting on you" },
     busy: { tone: "var(--blue)", label: "busy" },
     idle: { tone: "var(--muted)", label: "idle" },
@@ -38,6 +39,9 @@
       <path d="M8 2.75a5.25 5.25 0 0 1 0 10.5z" fill="currentColor" />
     {:else if mark === "planning"}
       <circle cx="8" cy="8" r="4.75" fill="none" stroke="currentColor" stroke-width="1.5" stroke-dasharray="2 2" />
+    {:else if mark === "review"}
+      <circle cx="8" cy="8" r="5.25" fill="none" stroke="currentColor" stroke-width="1.5" />
+      <circle cx="8" cy="8" r="2" fill="currentColor" />
     {:else if mark === "done" || mark === "ready"}
       <path d="M3.5 8.5l3 3 6-7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
     {:else if mark === "failed"}
