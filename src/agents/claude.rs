@@ -564,11 +564,20 @@ fn latest(tail: &str) -> Option<(u64, Option<String>)> {
         })
 }
 
+/// Whether a model id is a Claude 5 one: its version follows the family, as
+/// in `claude-opus-5` and `claude-opus-5-5`, but not `claude-haiku-4-5-…` or
+/// `claude-3-5-sonnet-…`.
+fn is_claude_5(model: &str) -> bool {
+    let mut parts = model.split('-').skip(1);
+    let family = parts.next().unwrap_or_default();
+    family.starts_with(|c: char| c.is_ascii_alphabetic()) && parts.next() == Some("5")
+}
+
 /// The window a session's model has. Claude Code runs a model with a
 /// million tokens when its id says `[1m]`, and Claude 5 models with one by
 /// default; a context already past the shorter window had the longer one.
 fn window(model: Option<&str>, used: u64) -> u64 {
-    let is_long = model.is_some_and(|m| m.ends_with("[1m]") || m.contains("-5-"));
+    let is_long = model.is_some_and(|m| m.ends_with("[1m]") || is_claude_5(m));
     if is_long || used > WINDOW {
         LONG_WINDOW
     } else {
@@ -2059,6 +2068,10 @@ mod tests {
         assert_eq!(window(Some("claude-sonnet-4-5"), 250_000), 1_000_000);
         assert_eq!(window(Some("claude-sonnet-4-5[1m]"), 50_000), 1_000_000);
         assert_eq!(window(Some("claude-opus-5-5"), 50_000), 1_000_000);
+        assert_eq!(window(Some("claude-opus-5"), 50_000), 1_000_000);
+        assert_eq!(window(Some("claude-fable-5"), 50_000), 1_000_000);
+        assert_eq!(window(Some("claude-haiku-4-5-20251001"), 50_000), 200_000);
+        assert_eq!(window(Some("claude-3-5-sonnet-20241022"), 50_000), 200_000);
         assert_eq!(window(None, 50_000), 200_000);
     }
 
