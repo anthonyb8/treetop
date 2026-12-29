@@ -157,15 +157,11 @@ fn parse_stat(text: &str) -> Option<Stat> {
 /// 1601 as Claude Code records it in `procStart`; None once it has exited.
 #[cfg(windows)]
 pub fn stat(pid: u32) -> Option<Stat> {
-    use windows_sys::Win32::Foundation::{
-        CloseHandle, FILETIME, INVALID_HANDLE_VALUE, STILL_ACTIVE,
-    };
-    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
-        TH32CS_SNAPPROCESS,
-    };
+    use windows_sys::Wdk::System::Threading::{NtQueryInformationProcess, ProcessBasicInformation};
+    use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, STILL_ACTIVE};
     use windows_sys::Win32::System::Threading::{
-        GetExitCodeProcess, GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        GetExitCodeProcess, GetProcessTimes, OpenProcess, PROCESS_BASIC_INFORMATION,
+        PROCESS_QUERY_LIMITED_INFORMATION,
     };
     // SAFETY: plain Win32 calls on a handle this function opens and closes,
     // writing only into locals it owns.
@@ -183,27 +179,27 @@ pub fn stat(pid: u32) -> Option<Stat> {
         let is_running = GetExitCodeProcess(process, &mut code) != 0 && code == STILL_ACTIVE as u32;
         let has_times =
             GetProcessTimes(process, &mut created, &mut exited, &mut kernel, &mut user) != 0;
+        // The parent, asked of the process itself: a snapshot of every
+        // process on the machine, taken for each agent every few seconds, was
+        // most of treetop's idle CPU.
+        let mut basic: PROCESS_BASIC_INFORMATION = std::mem::zeroed();
+        let has_parent = NtQueryInformationProcess(
+            process,
+            ProcessBasicInformation,
+            (&raw mut basic).cast(),
+            size_of::<PROCESS_BASIC_INFORMATION>() as u32,
+            std::ptr::null_mut(),
+        ) >= 0;
         CloseHandle(process);
         if !is_running || !has_times {
             return None;
         }
         let start = (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime);
-        // The parent, from a snapshot of every process.
-        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-        let mut ppid = 0;
-        if snapshot != INVALID_HANDLE_VALUE {
-            let mut entry: PROCESSENTRY32W = std::mem::zeroed();
-            entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
-            let mut more = Process32FirstW(snapshot, &mut entry) != 0;
-            while more {
-                if entry.th32ProcessID == pid {
-                    ppid = entry.th32ParentProcessID;
-                    break;
-                }
-                more = Process32NextW(snapshot, &mut entry) != 0;
-            }
-            CloseHandle(snapshot);
-        }
+        let ppid = if has_parent {
+            basic.InheritedFromUniqueProcessId as u32
+        } else {
+            0
+        };
         Some(Stat { ppid, start })
     }
 }
@@ -380,6 +376,22 @@ mod tests {
 
     fn process(pid: u32, cwd: &str) -> (PathBuf, u32) {
         (PathBuf::from(cwd), pid)
+    }
+
+    #[test]
+    fn names_a_live_process_s_parent_and_start_and_nothing_once_it_exits() {
+        let mut child = std::process::Command::new("git")
+            .args(["hash-object", "--stdin"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let seen = stat(child.id()).unwrap();
+        assert_eq!(seen.ppid, std::process::id());
+        assert!(seen.start >= stat(std::process::id()).unwrap().start);
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert_eq!(stat(child.id()), None);
     }
 
     #[test]
