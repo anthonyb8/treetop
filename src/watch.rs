@@ -1,5 +1,5 @@
-//! Which held trees have changed, from inotify, so git runs only for a tree
-//! something has touched instead of for every tree every few seconds. Each
+//! Which held trees have changed, from inotify, or on Windows from
+//! ReadDirectoryChangesW (`windows`), so git runs only for a tree something has touched instead of for every tree every few seconds. Each
 //! `git status` costs tens of milliseconds of CPU, and most trees sit still
 //! most of the time.
 //!
@@ -7,7 +7,7 @@
 //! its own git dir (HEAD, index), and the repository's shared refs are watched
 //! once. A change in a tree means its git counts are read again; a change in
 //! the refs, a commit, fetch or push, means every tree's unpushed count is.
-//! Anything inotify cannot cover falls back to the old way: a tree it cannot
+//! Anything the system cannot cover falls back to the old way: a tree it cannot
 //! watch is checked every time, and every tree is checked every BACKSTOP.
 
 use std::collections::{HashMap, HashSet};
@@ -28,14 +28,8 @@ use crate::pool::{self, Tree, Work};
 /// every tree used to, so it is kept as rare as the pool listing's backstop.
 const BACKSTOP: Duration = Duration::from_secs(120);
 
-// Windows has no inotify: the watcher never gets a descriptor, so every held
-// tree is polled, as on a Linux without inotify.
-// shortcut: polling costs one `git status` per tree per refresh; upgrade to
-// ReadDirectoryChangesW (e.g. the `notify` crate) if many trees make it slow.
 #[cfg(windows)]
-type OwnedFd = std::convert::Infallible;
-#[cfg(windows)]
-type RawFd = i32;
+mod windows;
 
 /// Writes, creations, deletions, renames and permission changes: what can
 /// change `git status`. Plain reads and opens are left out.
@@ -70,7 +64,12 @@ pub enum Check {
 
 pub struct Watcher {
     /// None when inotify is unavailable, which makes every tree polled.
+    #[cfg(unix)]
     inotify: Option<OwnedFd>,
+    /// The open directory behind each watch, whose number stands in for an
+    /// inotify descriptor.
+    #[cfg(windows)]
+    dirs: HashMap<i32, windows::DirWatch>,
     watches: HashMap<i32, Watched>,
     /// Each watched tree's descriptors.
     trees: HashMap<PathBuf, Vec<i32>>,
@@ -85,11 +84,6 @@ pub struct Watcher {
     is_everything_changed: bool,
     refs_watched: bool,
     last_backstop: Instant,
-}
-
-#[cfg(windows)]
-fn add_watch(_inotify: RawFd, _dir: &Path) -> Option<i32> {
-    None
 }
 
 #[cfg(unix)]
@@ -119,6 +113,7 @@ fn dirs_of(tree: &Path, files: &str) -> Vec<PathBuf> {
 }
 
 /// Every directory under `dir`, `dir` included.
+#[cfg(unix)]
 fn dirs_under(dir: &Path) -> Vec<PathBuf> {
     let mut found = vec![dir.to_path_buf()];
     let mut next = 0;
@@ -139,7 +134,7 @@ fn dirs_under(dir: &Path) -> Vec<PathBuf> {
 impl Watcher {
     #[cfg(windows)]
     pub fn new() -> Self {
-        Self::with(None)
+        Self::with(HashMap::new())
     }
 
     #[cfg(unix)]
@@ -151,9 +146,15 @@ impl Watcher {
         Self::with((fd >= 0).then(|| unsafe { OwnedFd::from_raw_fd(fd) }))
     }
 
-    fn with(inotify: Option<OwnedFd>) -> Self {
+    fn with(
+        #[cfg(unix)] inotify: Option<OwnedFd>,
+        #[cfg(windows)] dirs: HashMap<i32, windows::DirWatch>,
+    ) -> Self {
         Watcher {
+            #[cfg(unix)]
             inotify,
+            #[cfg(windows)]
+            dirs,
             watches: HashMap::new(),
             trees: HashMap::new(),
             polled: HashSet::new(),
@@ -171,14 +172,6 @@ impl Watcher {
     fn fd(&self) -> Option<RawFd> {
         self.inotify.as_ref().map(AsRawFd::as_raw_fd)
     }
-
-    #[cfg(windows)]
-    fn fd(&self) -> Option<RawFd> {
-        self.inotify.as_ref().map(|never| match *never {})
-    }
-
-    #[cfg(windows)]
-    pub fn drain(&mut self) {}
 
     /// Reads the events queued since the last drain, without blocking.
     #[cfg(unix)]
@@ -232,29 +225,25 @@ impl Watcher {
         }
     }
 
+    #[cfg(unix)]
     fn unwatch(&mut self, wds: &[i32]) {
         let Some(inotify) = self.fd() else { return };
         for wd in wds {
             self.watches.remove(wd);
             // SAFETY: removing a watch only takes the two descriptors; a
             // watch the kernel already dropped returns an error, ignored.
-            #[cfg(unix)]
-            unsafe {
-                libc::inotify_rm_watch(inotify, *wd)
-            };
-            #[cfg(windows)]
-            let _ = (inotify, wd);
+            unsafe { libc::inotify_rm_watch(inotify, *wd) };
         }
     }
 
     /// Watches the tree's tracked directories and git dir, replacing any
     /// watches it had. A tree that cannot be watched in full is polled.
+    #[cfg(unix)]
     fn watch_tree(&mut self, tree: &Tree) {
         if let Some(old) = self.trees.remove(&tree.path) {
             self.unwatch(&old);
         }
-        // Without inotify, as on Windows, listing the tracked dirs would
-        // run git for nothing.
+        // Without inotify, listing the tracked dirs would run git for nothing.
         let Some(inotify) = self.fd() else {
             self.polled.insert(tree.path.clone());
             return;
@@ -292,6 +281,7 @@ impl Watcher {
     /// `packed-refs` and `FETCH_HEAD`, and every directory under `refs/heads`
     /// and `refs/remotes`. Listed again after any change there, so a new
     /// branch directory is watched too.
+    #[cfg(unix)]
     fn watch_refs(&mut self, trees: &[Tree]) {
         let Some(inotify) = self.fd() else { return };
         let Some(git_dir) = trees.iter().find_map(|t| pool::git_dir(&t.path)) else {
